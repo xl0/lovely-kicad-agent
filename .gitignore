@@ -15,3 +15,5 @@
 __pycache__/
 .venv/
 *.lck
+/kicad-pairs/
+/kicad-transact/

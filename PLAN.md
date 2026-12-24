@@ -43,17 +43,18 @@ Decisions (user, 2026-12-23):
       once KiCad saves by itself; routing, dragging and wiring by KiCad
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live` with the reviews' fixes, and the bug-fix
-      project's first 156. Tested as a whole before each publication (`agent-loop/all.sh`). To come, in this order: `agent`
-      (boards: the person wins; then `next` is for real boards), `files` with `fastsave` and the last of the bug fixes. `route`
+      project's first 156. Tested as a whole before each publication (`agent-loop/all.sh`). To come, in this order:
+      `files` with `fastsave` and the last of the bug fixes, transactions (then `next` is for real boards). `route`
       stays on its branch until it no longer takes connections apart
 - [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
-- [ ] A person edits what a client's open commit has changed: the person wins, the commit is dropped before their tool starts;
-      where that can't be, it ends as an undo step below theirs. Done for schematics; for boards on `agent`, in review.
-      Until that is in `next`, undo on a board can go wrong while an agent edits the same item, and `next` is not for real projects
-- [ ] Findings of the independent reviews: `ide`, `agent`, `live`, `schedit` done. `files`: Save As onto a project open elsewhere
-      damages the project one came from, a load of a half-written file leaves an empty editor, Assign Footprints puts outside
-      changes back. `route`: all answered, third look under way
+- [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed; the board's half on `agent` isn't merged):
+      an agent's edit is one moment for the person. 1. A whole edit in one request, all or nothing, refused if the person changed
+      one of its items meanwhile. 2. A lock while a client keeps a commit open: banner, Take over, ends by itself. 3. Long work,
+      as routing, on a copy, applied by 1. Design in `docs/transactions.md`
+- [ ] Routing by an agent: several ways compared on demos and on a made-up board (many slow nets into a BGA); short differential
+      pairs (Ethernet, USB) and length matching of groups, branch `pairs`
+- [ ] Findings of the independent reviews: `ide`, `agent`, `live`, `schedit`, `files` done. `route`: all answered, third look under way
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [ ] Cheaper saving, own branch `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
