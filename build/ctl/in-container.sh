@@ -30,7 +30,9 @@ T0=$SECONDS
 H=$(printf '%s\n' "$IMAGE" "${ARGS[@]}" | md5sum)   # a new image (other wx, say) means reconfigure
 if [ ! -f build/build.ninja ] || [ "$H" != "$(cat build/.args 2>/dev/null)" ]; then
   rm -f build/CMakeCache.txt   # stale cached finds (wx-config...) otherwise
-  cmake "${ARGS[@]}" && echo "$H" > build/.args
+  cmake "${ARGS[@]}"
+  ninja -C build -t clean >/dev/null   # by time alone, objects newer than a header of the new image would stay
+  echo "$H" > build/.args
 fi
 
 TARGETS=()

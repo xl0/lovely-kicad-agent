@@ -36,3 +36,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgtk-3-0t64 l
     libgtk-3-0t64 libgl1 libglx0 libegl1 libglu1-mesa libx11-6 libwebkit2gtk-4.1-0 libstdc++6 libgcc-s1 libc6 \
     | grep '^[a-z0-9]' | sort -u > /opt/base-pkgs.txt \
  && rm -rf /var/lib/apt/lists/*
+
+# In wx 3.4.0 wxCHECK2( ptr, continue ) goes on with the null: its do-while takes the `continue`.  As it was in 3.2; KiCad has
+# some 180 of these.
+RUN sed -i '/^#define wxCHECK2_MSG(/,/wxSTATEMENT_MACRO_END/ { /wxSTATEMENT_MACRO_BEGIN/d; s/wxSTATEMENT_MACRO_END/struct wxDummyCheckStruct/ }' \
+      /opt/wx/include/wx-3.4/wx/debug.h \
+ && printf '%s\n' '#include <wx/debug.h>' 'int main() { int n = 0; wxDisableAsserts();' \
+      'for( int i = 0; i < 2; ++i ) { wxCHECK2( i, continue ); n++; } return n != 1; }' > /tmp/check.cpp \
+ && g++ /tmp/check.cpp -o /tmp/check $(wx-config --cxxflags --libs base) && LD_LIBRARY_PATH=/opt/wx/lib /tmp/check && rm /tmp/check*
