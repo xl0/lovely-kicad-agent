@@ -27,5 +27,4 @@ since it was read, and lets `kc undo` know.
 - No selection, no zoom, no highlight, no undo. `kc stop --discard` drops all since the last save.
 
 **A project in an older format (read-only)**
-- Also one from an earlier development build. The skill compares the files with what this KiCad writes; KiCad itself would
-  convert them at the first save without a word.
+- Also one from an earlier development build. KiCad refuses to change or save it until it is converted.

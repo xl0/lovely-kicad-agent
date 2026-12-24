@@ -8,7 +8,7 @@ import subprocess
 import uuid
 from collections import Counter
 
-from support import (REPO, ApiError, Headless, Scratch, bed, differences, netlist, note, ok, own_library, part,  # first: it finds kipy
+from support import (REPO, ApiError, Headless, Scratch, bed, convert, differences, netlist, note, ok, own_library, part,  # first: it finds kipy
                      read, refused, same, write)
 
 from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, create_in, dropped, new_sheet
@@ -230,6 +230,7 @@ def every_item(project, made):
             write(getattr(h, kind), text.encode())
             for f in glob.glob(f'{os.path.dirname(KINDS[kind][0])}/{SUBSHEET}'):
                 shutil.copy(f, h.dir)
+            convert(getattr(h, kind))
 
         with Headless(project, kind, prepare=prepare if made else None) as h:
             d = h.kicad.get_board() if kind == 'board' else h.kicad.get_schematic()
@@ -476,6 +477,7 @@ def generators(project):
     for name, kind in ('tuning_generators_load_save', bt.TuningPattern), ('issue25303', bt.ViaStitchArea):
         def prepare(h):
             shutil.copy(f'{REPO}/kicad/qa/data/pcbnew/{name}.kicad_pcb', h.board)
+            convert(h.board)
 
         with Headless(project, 'board', malloc=True, prepare=prepare) as h:
             b = h.kicad.get_board()
@@ -511,6 +513,16 @@ def generators(project):
                 b.revert()
                 b = changes.b = h.kicad.get_board()
                 before = contents(b)
+            for step in update, delete:
+                c = b.begin_commit()
+                tracks = b.get_tracks()
+                for t in tracks:
+                    t.width += 100000
+                b.update_items(tracks)
+                step()
+                b.drop_commit(c)
+                # The neighbors, too: a tuning pattern takes them along
+                same(f'{kind.DESCRIPTOR.name}: every track widened, then {step.__name__}, dropped', before, contents(b))
             if kind is bt.TuningPattern:
                 ok('the refused changes left the copper of the first', left[(update, update, delete)] == left[(update, update)] == left[(update,)])
             else:
@@ -842,8 +854,12 @@ def damaged(project):
         refused('reverting to one', lambda: s.revert())
         part(lambda: ok('  the open one still works', s.run_erc() is not None))
         s = h.kicad.get_schematic()
+        bad = read(h.subsheet())
+        refused('  saving over what another program has written', lambda: s.save())
+        same('  the sheet is as that one left it', bad, read(h.subsheet()))
+        write(h.subsheet(), good)
         s.save()
-        same('  and saves the sheet whole', good, read(h.subsheet()))
+        same('  and once it is back, the sheet is whole', good, read(h.subsheet()))
 
 
 def upgrade(project):

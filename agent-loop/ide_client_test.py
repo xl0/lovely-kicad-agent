@@ -564,7 +564,7 @@ class Test:
         os.makedirs(settings)
         os.makedirs(f'{self.config}/ide')
         with open(f'{settings}/kicad_common.json', 'w') as f:
-            json.dump({'api': {'enable_server': True},
+            json.dump({'api': {'enable_server': True}, 'system': {'file_autosave': 0},
                        'graphics': {'canvas_type': {'opengl': 1, 'software': 2, 'vulkan': 3}[canvas]},
                        'do_not_show_again': {'data_collection_prompt': True, 'update_check_prompt': True},
                        'meta': {'filename': 'kicad_common.json', 'version': 7}}, f)
@@ -582,13 +582,17 @@ class Test:
         self.claude = self.kicad = None
         print(f'KiCad {version}, files in {self.dir}', flush=True)
 
-    def use(self, project, place):
-        """Work on a copy of a project: it is somebody's work."""
+    def use(self, project, place, change=lambda directory: None):
+        """Work on a copy of a project: it is somebody's work. `change` is made to the files as they come."""
         self.name = os.path.splitext(os.path.basename(project))[0]
         self.project_dir = f'{self.repo}/{place}/{self.name}'
         shutil.copytree(os.path.dirname(os.path.abspath(project)), self.project_dir,
                         ignore=shutil.ignore_patterns('*-backups', '*.lck', '.git'))
         self.pro, self.sch, self.pcb = (f'{self.project_dir}/{self.name}.kicad_{x}' for x in ('pro', 'sch', 'pcb'))
+        change(self.project_dir)
+        for kind, path in ('sch', self.sch), ('pcb', self.pcb):  # KiCad asks before it opens a file of an older format
+            subprocess.run([f'{self.prefix}/bin/kicad-cli', kind, 'upgrade', path], check=True, capture_output=True,
+                           env=dict(os.environ, KICAD_CONFIG_HOME=f'{self.dir}/cli', XDG_DATA_HOME=f'{self.dir}/cli'))
 
     def check(self, what, ok, detail=''):
         print(('PASS  ' if ok else 'FAIL  ') + what + (f'\n      {detail}' if detail and not ok else ''), flush=True)
@@ -1129,8 +1133,7 @@ class Test:
 
     def demo(self):
         # Of the names of directories, a URI has to encode all but the letters
-        self.use(f'{self.source}/demos/complex_hierarchy/complex_hierarchy.kicad_pro', 'a b#1%41\u00fc')
-        spoil_demo(self.project_dir)
+        self.use(f'{self.source}/demos/complex_hierarchy/complex_hierarchy.kicad_pro', 'a b#1%41\u00fc', spoil_demo)
         shutil.rmtree(f'{self.home}/tmp', ignore_errors=True)
         self.leave_behind()
         self.start('kicad', self.pro)

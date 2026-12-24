@@ -21,6 +21,7 @@ import sys
 import tempfile
 import time
 
+from google.protobuf.empty_pb2 import Empty
 from kipy import KiCad
 from kipy.common_types import Commit
 from kipy.errors import ApiError, ConnectionError
@@ -30,7 +31,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
-if not (hasattr(editor_commands_pb2, 'RenderArea') and 'on_opening' in editor_commands_pb2.UnsavedChange.DESCRIPTOR.fields_by_name):
+if not (hasattr(editor_commands_pb2, 'RenderArea') and hasattr(editor_commands_pb2, 'ConvertDocument')):
     sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `next`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
@@ -39,7 +40,6 @@ PCB, SCH = DocumentType.DOCTYPE_PCB, DocumentType.DOCTYPE_SCHEMATIC
 EDITOR = {PCB: FrameType.FT_PCB_EDITOR, SCH: FrameType.FT_SCHEMATIC_EDITOR}
 SUFFIX = {PCB: '.kicad_pcb', SCH: '.kicad_sch'}
 DEFAULT = '< Default >'  # KiCad's name for the default design variant. Always give jobs a name: without one some take this, some what is shown
-VERSION = re.compile(r'\(version (\d+)\)')  # of a file's format, in its first lines
 
 
 class Problem(Exception):
@@ -135,32 +135,17 @@ def install_of(path):
 # The rules about files, all of them here.
 # 1. The open document is the one source of truth. An open project is edited through KiCad's API and never through its
 #    files, by nobody: nothing in this package writes them, and `refusal` keeps a second KiCad off them.
-# 2. What reads files (git, kicad-cli) sees the document only after `Document.save`, and nothing else saves.
+# 2. What reads files (git, kicad-cli) sees the document only after a save. The person's KiCad saves by itself a moment after each
+#    edit, one without a window only by `Document.save`.
 # 3. A document in an older format than this KiCad writes is read-only: saving would convert it, and the KiCad it is from could
-#    not open it any more. Only the person decides that (`start` with convert). `Document.read_only` is to be KiCad's own answer once it has one.
-# 4. Until KiCad saves by itself, saving in the person's KiCad is theirs to decide (`may_save`). To go when it does.
+#    not open it any more. Only the person decides that (`start` with convert).
+# 4. A person who has turned that saving off wants to decide on it, and so does one who is asked about a conflict (`may_save`).
 
 def may_save(document, asked):
     if not document.session.headless and not asked:
-        raise Problem(f"nothing more saved: the {document.name} is open in the person's KiCad, and saving is for them to say. Unsaved there: "
-                      f'{document.unsaved()}. Once they agreed: `kc save --asked`')
-
-
-def older_files(project, kind, version):
-    """The files of a document (the board, or the schematic's sheets) in an older format than `version`."""
-    todo, seen, found = [project + SUFFIX[kind]], set(), []
-    while todo:
-        path = os.path.normpath(todo.pop())
-        if path in seen or not os.path.exists(path):
-            continue
-        seen.add(path)
-        with open(path, encoding='utf-8') as f:
-            text = f.read()
-        if (found_here := VERSION.search(text[:500])) and int(found_here[1]) < version:
-            found.append(path)
-        if kind == SCH:
-            todo += [os.path.join(os.path.dirname(path), s) for s in re.findall(r'\(property "Sheet ?file" "([^"]+)"', text)]
-    return sorted(found)
+        raise Problem(f"nothing more saved: the {document.name} is open in the person's KiCad, which saves by itself a moment after an edit. If "
+                      f'it does not, they have turned that off, and saving is for them to say. Unsaved there: {document.unsaved()}. '
+                      'Once they agreed: `kc save --asked`')
 
 
 def locks(project):
@@ -351,7 +336,6 @@ class Document:
 
     def __init__(self, session, api):
         self.session, self.api = session, api
-        self._writes = None
         self._read = {}  # id: {use: the item as KiCad last gave it to us}. A part on a sheet used twice has one id, and two uses
 
     def seen(self, items):
@@ -398,24 +382,21 @@ class Document:
     def kind(self):
         return PCB if self.name == 'board' else SCH
 
-    def read_only(self):
-        return bool(self._older())
+    def _ask(self, command, answer):
+        command.document.CopyFrom(self.api._doc)
+        return self.session.client._client.send(command, answer)
 
-    def _older(self):
-        if not self._writes:  # the format this KiCad writes
-            self._writes = int(VERSION.search(self.api.get_as_string()[:500])[1])
-        return older_files(self.session.project, self.kind, self._writes)
+    def read_only(self):
+        """Whether a file of it is in an older format"""
+        return self._ask(editor_commands_pb2.GetDocumentModifiedState(), editor_commands_pb2.GetDocumentModifiedStateResponse).read_only
 
     def writable(self):
         if self.read_only():
             raise Problem(f"the {self.name} is read-only: its file is in an older format, which saving from this KiCad would convert for "
-                          'good: the KiCad it is from could not open it any more. Ask the person. If they say yes: `kc start --convert`, which '
-                          'saves it as it is open, unsaved edits included')
+                          'good: the KiCad it is from could not open it any more. Ask the person. If they say yes: `kc start --convert`')
 
     def convert(self):
-        self.api.save()
-        if left := self._older():
-            raise Problem('not converted: ' + ', '.join(map(os.path.basename, left)))
+        self._ask(editor_commands_pb2.ConvertDocument(), Empty)
 
     def save(self, asked=False):
         """Writes the document to disk; False if there was nothing to write."""

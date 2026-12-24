@@ -1,9 +1,10 @@
 #!/bin/bash
-# Everything that tries out a built KiCad, before a merged branch is published: safety checks, an agent beside a person, /ide, the skill.
-#   agent-loop/all.sh BUILD SOURCE [LOGS] [SUITE...]      dist/next and the tree it was built from; about 15 minutes
+# Everything that tries out a built KiCad, before a merged branch is published: safety checks, an agent beside a person,
+# files that change under it, /ide, the skill.
+#   agent-loop/all.sh BUILD SOURCE [LOGS] [SUITE...]      dist/next and the tree it was built from; about 20 minutes
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # Works on a copy of the build, so that the next one may replace it. Logs in LOGS (default: a new directory). Two suites at a time;
-# ends with 1 if one failed. SUITE: only these of check, skill, ide, live.
+# ends with 1 if one failed. SUITE: only these of check, skill, ide, live, files.
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd); build=$(realpath "$1") source=$(realpath "$2"); logs=${3:-$(mktemp -d)}; only=" ${*:4} "
 mkdir -p "$logs"; logs=$(realpath "$logs"); copy=$root/dist/$(basename "$build")-test-$$; python=$root/skills/kicad/.venv/bin/python
@@ -22,6 +23,9 @@ rm -f "$logs/failed"; cd "$tests"; export KICAD_AGENT_PREFIX=$copy
 { suite check agent-loop/kicad/check.py --build "$copy" --jobs 2
   suite skill agent-loop/test_skill.py --out "$logs/skill"; } &
 { suite ide $python agent-loop/ide_client_test.py "$copy" "$source/demos/pic_programmer/pic_programmer.kicad_pro" --source "$source"
-  suite live $python agent-loop/live_test.py "$copy" --source "$source"; } &
+  suite live $python agent-loop/live_test.py "$copy" --source "$source"
+  # The short ones and those that lost something once; README.md has the whole
+  suite files bash -c '"$0" agent-loop/files_test.py "$1" --source "$2" --jobs 4 --only "$3" && agent-loop/files/random_runs.py "$1" --runs 4 --kicads 4' \
+    $python "$copy" "$source" reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert; } &
 wait
 [ ! -e "$logs/failed" ]

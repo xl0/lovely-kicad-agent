@@ -9,6 +9,18 @@
   `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
   empty range: the client ignores `selection: null` and later sends the old one to the model.
 - `kicad-files/`: likewise, branch `files`: reload on outside changes, autosave.
+  - `TRACKED_FILES`: what KiCad last read or wrote of each file, its bytes. Everything that writes a document asks it whether the
+    file on disk is still that one. A load uses exactly the bytes that were checked, never the file a second time.
+  - `LIVE_FILES`, one per editor frame (rules in `include/live_files.h`): polls the files, reloads, saves about a second after an
+    edit (`system.file_autosave`, on by default), and holds still while a dialog, a tool or a client's commit is open.
+    `PCB_`/`SCH_LIVE_DOCUMENT` is what it needs of an editor. A reload clears the undo list; a save keeps it.
+  - Unsaved edits and a changed file: the person chooses, nothing is merged. Until then no save, `DMS_CONFLICT` in the API.
+  - With autosave on, "unsaved" says nothing about what the person did: it is empty a moment later (`GetUnsavedChanges`).
+  - An older format is open read-only, by the API's own answer (`GetDocumentModifiedState.read_only`), until `ConvertDocument`.
+  - Save As moves the project, its lock and its project file, before any sheet or board is written: what fails after that
+    leaves the old project's files as they were.
+  - Without a window there is no poll and no autosave: `SaveDocument` is refused if a file has changed or a commit is open.
+  - `CloseEditor` with `force` drops the unsaved edits, also with autosave on (`DISCARD_UNSAVED_CHANGES`).
 - `kicad-route/`, `kicad-schedit/`, `kicad-live/`: likewise, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
   editor's do; jobs, checks, showing and undo in an open KiCad.

@@ -36,6 +36,8 @@ ignored; it comes back by itself, also if the agent's program dies.
 - Only the stock libraries the project uses are set up; `--all-libraries` costs 36 s of processor time and 3.5 GB.
 - A script that points in several steps holds the control: `with bed.control('why'):`, or `bed.py control N WHY CMD...`.
 - Needs `sudo apt install tigervnc-standalone-server tigervnc-common tigervnc-viewer openbox ffmpeg python3-xlib python3-pil`.
+- Edits stay unsaved until something saves them, which most tests count on. `KICAD_BED_AUTOSAVE=1`, for any of the tests below
+  too: KiCad saves them by itself, as it does for the user.
 - `KICAD_AGENT_PREFIX`: which KiCad (default `dist/next`). `KICAD_BEDS`: where beds live; keep the path short, a socket's
   name may have about 100 characters.
 
@@ -43,8 +45,8 @@ ignored; it comes back by itself, also if the agent's program dies.
 
 ## kicad/: is this KiCad safe to work with?
 
-    agent-loop/kicad/check.py                                # everything on dist/next, side by side, 3 to 4 minutes
-    agent-loop/kicad/check.py --build dist/NAME --only drops --only zones
+    agent-loop/kicad/check.py                                # everything on dist/next, side by side, about 10 minutes
+    agent-loop/kicad/check.py --build dist/NAME --only drops zones
     agent-loop/kicad/check.py --project ~/some/board         # any project, on a scratch copy; --project again for more
     agent-loop/kicad/check.py --list
 
@@ -55,6 +57,11 @@ failed, and opens no window on your display.
   a commit; zones, stackup, generators, symbols, libraries, damaged files, `sch upgrade`.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them.
+- `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
+  the person moves something, the point editor's handles, tools on nested groups. `chance` makes random edits of groups and
+  their members from a seed, `intact` says what is wrong with a board's groups.
+- `drawing.py`: what a client changes is drawn and can be clicked where it is, also if it was selected. Compares pictures of
+  the canvas; `Canvas` turns places on the board into places on the screen.
 - The bindings are those of the build, in its `python/`. `KICAD_PYTHON=DIR` takes others.
 - Compare with `contents()` (get_as_string), not with the saved file: a save skips a board that is not marked modified.
 - `everything.py`: puts together one board and one schematic with nearly everything the file format has, from KiCad's own
@@ -69,7 +76,7 @@ failed, and opens no window on your display.
     agent-loop/test_skill.py [--gui | --headless] [--out DIR] [--film]
 
 The skill step by step on scratch copies of two KiCad demos (pic_programmer; complex_hierarchy, whose one sheet is used
-twice), about 2 minutes. In a bed the person takes part (selects, turns a part, presses ctrl+z), and each step is undone at the
+twice), about 3 minutes. In a bed the person takes part (selects, turns a part, presses ctrl+z), and each step is undone at the
 end with `kc undo`: the documents must then be what they were before it, and the files untouched. Without a window: library
 tables, saving, renaming nets, sync, older formats. Pictures of every step in DIR. Three KiCads at once, two with `--headless`,
 one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `next`.
@@ -81,11 +88,36 @@ A person and an agent in one bed at the same time, 10 s. The person is a viewer 
     skills/kicad/.venv/bin/python agent-loop/live_test.py dist/live --source kicad-live [--only NAME,...] [--keep]
 
 An agent beside a person in an open KiCad: undo from both sides, who made the unsaved changes (or KiCad on opening), undo by
-the ids of updates and fills, keys after a job, jobs on the open document, copper after net renames and splits, zones refilled
+the ids of updates and fills, keys after a job, jobs on the open document, copper after net renames and splits and under new parts, zones refilled
 in a commit, a commit saved and then dropped, a server stopped during a check, highlighting, what the editor shows, answers
 while KiCad is behind or minimised. On copies of KiCad's demos, about 8 minutes; tests named `w_*` open a bed, one at a time.
 `--source` is the tree the build was made from, for its protocol; the default is `kicad`. On `dist/upstream`,
 `--only rename_nets_headless` shows the fault: the plain rename passes, the one with pads changing sides fails.
+
+    skills/kicad/.venv/bin/python agent-loop/files_test.py dist/files --source kicad-files [--only NAME,...] [--jobs 3] [--keep]
+
+Files that change under an open KiCad, and edits it saves by itself: git checkouts, conflicts, damaged and read-only files, a
+full disk, two KiCads on one project, `kill -9`, older formats, dialogs that hold a load up. No text put in by either side may
+be missing from both the files and the local history. `files/scenarios.py` has the scenarios, each in a bed of its own on a
+copy of a demo, `files/driver.py` what drives them, `files/preload.c` reads KiCad's info bars, finds its buttons and makes
+reads of a file fail, all or from the Nth on. A line per scenario, with all it checked if it failed; `--keep` leaves logs and
+pictures. About 25 minutes with `--jobs 4`, `all.sh` takes the short ones; `times_large` only when named.
+Needs a C compiler and protoc.
+
+    agent-loop/files/random_runs.py PREFIX [--seed 1] [--runs 8] [--take 3,8] [--without page,view]
+
+The same dangers in random order: edits by hand and by API in one or two KiCads, other programs writing, `kill -9`, and is any
+edit lost? A seed decides every step before KiCad starts. A failure prints the lost marks, the steps, and the command that
+repeats it; `--take` with ever fewer steps finds the cause. About 2 minutes a run, 3 at a time.
+
+    python3 agent-loop/files/same_bytes.py OLD_PREFIX NEW_PREFIX DIRECTORY... [--jobs 6]
+
+Do two builds write the same files? Every board, sheet, footprint and symbol library below the directories is saved by OLD, then
+that by both, and the bytes compared. Works on copies. Drawing sheets are left out, kicad-cli can't save them.
+
+    python3 agent-loop/files/same_netlists.py OLD_PREFIX NEW_PREFIX DIRECTORY... [--jobs 4]
+
+Do two builds find the same nets? Compares the exported netlists of every project below the directories: for merges.
 
     skills/kicad/.venv/bin/python agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|standalone|diagnostics|switched_off|demo]
         [--canvas software|opengl|vulkan] [--keep]
@@ -93,3 +125,7 @@ while KiCad is behind or minimised. On copies of KiCad's demos, about 8 minutes;
 KiCad's `/ide` server with the real `claude` client: what reaches the model. Prints the texts and times, saves the pictures;
 3 to 5 minutes, or run its parts side by side. `demo` checks awkward names, variants and
 sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for the API. Needs Xvfb, openbox, protoc, ImageMagick and `claude`.
+
+## routing/
+
+A router outside KiCad, jobs beside a person, and what compares ways to route: `routing/README.md`.

@@ -37,6 +37,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from bed_control import Connection, vnc  # before Xlib: it mends it
@@ -81,7 +82,8 @@ COMMON = ('Device', 'power', 'Connector_Generic', 'Capacitor_SMD', 'Resistor_SMD
 
 def settings(directory, version, project, every_library):
     """KiCad settings that ask nothing at the start: API on, no wizard, no update check. Of the stock libraries those the
-    project uses and COMMON: KiCad loads all it is given at the start, which takes 36 s of processor time and 3.5 GB."""
+    project uses and COMMON: KiCad loads all it is given at the start, which takes 36 s of processor time and 3.5 GB.
+    Edits stay unsaved until somebody saves them, unless $KICAD_BED_AUTOSAVE is set: then as KiCad does by default."""
     used = set(COMMON)
     for path in glob.glob(f'{glob.escape(os.path.dirname(os.path.abspath(project)))}/**/*.kicad_[sp]c[hb]', recursive=True):
         with open(path) as f:
@@ -99,7 +101,8 @@ def settings(directory, version, project, every_library):
                                          'env_var_overwrite_warning': True, 'zone_fill_warning': True},
                    'graphics': {'canvas_type': 1},
                    'input': {'warp_mouse_on_move': False},
-                   'session': {'remember_open_files': False}}, f)
+                   'session': {'remember_open_files': False}}
+                  | ({} if os.environ.get('KICAD_BED_AUTOSAVE') else {'system': {'file_autosave': 0}}), f)
     with open(f'{d}/kicad.json', 'w') as f:
         json.dump({'system': {'check_for_kicad_updates': False}, 'pcm': {'check_for_updates': False}}, f)
     for kind in ('sym', 'fp', 'design-block'):
@@ -155,6 +158,8 @@ class Bed:
     def up(cls, project, name=None, size='1920x1080', bare=False, every_library=False, keep_format=False):
         if not os.path.exists(f'{PREFIX}/bin/kicad'):
             sys.exit(f'no KiCad at {PREFIX}: set KICAD_AGENT_PREFIX')
+        if signal.getsignal(signal.SIGTERM) == signal.SIG_DFL and threading.current_thread() is threading.main_thread():
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that `timeout SCRIPT` takes the script's beds down too
         os.makedirs(BEDS, mode=0o700, exist_ok=True)
         name = name or next(n for n in (f'bed{i}' for i in range(1000)) if not os.path.exists(f'{BEDS}/{n}'))
         d = f'{BEDS}/{name}'

@@ -114,14 +114,19 @@ def netlist(kicad, schematic):
     return re.sub(rb'\(source "[^"]*"\)|\(date "[^"]*"\)', b'', read(out))
 
 
+def convert(path):
+    """A board or a schematic to the format of this KiCad, which opens an older one read-only"""
+    bed.cli('pcb' if path.endswith('pcb') else 'sch', 'upgrade', path)
+
+
 class Scratch:
     """A scratch copy of a project with settings of its own. `with Scratch(pro) as h:` h.dir, h.board, h.schematic"""
 
-    def __init__(self, project, prepare=None):
+    def __init__(self, project, prepare=None, keep_format=True):
         self.scratch = tempfile.mkdtemp(prefix='kicad-check-')
         for d in ('tmp', 'data', 'cache', 'files'):
             os.mkdir(f'{self.scratch}/{d}')
-        self.project = bed.copy_project(project, f'{self.scratch}/files', keep_format=True)
+        self.project = bed.copy_project(project, f'{self.scratch}/files', keep_format)
         self.dir = os.path.dirname(self.project)
         self.board, self.schematic = (self.project.removesuffix('pro') + kind for kind in ('pcb', 'sch'))
         bed.settings(f'{self.scratch}/cfg', '.'.join(bed.cli('version').split('.')[:2]), project, False)
@@ -166,10 +171,10 @@ class Scratch:
 
 class Headless(Scratch):
     """And a `kicad-cli api-server` with `document` ('board', 'schematic' or None) open. h.kicad is the client.
-    `malloc`: under glibc's heap checks, with freed memory overwritten."""
+    `malloc`: under glibc's heap checks, with freed memory overwritten. An older file that `prepare` puts there needs convert()."""
 
     def __init__(self, project, document, malloc=False, prepare=None):
-        super().__init__(project, prepare)
+        super().__init__(project, prepare, keep_format=False)
         socket = f'{self.scratch}/api.sock'
         env = dict(self.env)
         if malloc:

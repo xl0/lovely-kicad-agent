@@ -46,7 +46,7 @@ import kipy                                                                     
 from google.protobuf.empty_pb2 import Empty                                                             # noqa: E402
 from kipy.annotation import ForwardAnnotationSettings                                                   # noqa: E402
 from kipy.board_jobs import PlotSettings, PositionExportSettings                                       # noqa: E402
-from kipy.board_types import BoardSegment, Constraint                                                   # noqa: E402
+from kipy.board_types import BoardSegment, Constraint, Group                                              # noqa: E402
 from kipy.errors import ApiError                                                                        # noqa: E402
 from kipy.geometry import Vector2                                                                       # noqa: E402
 from kipy.proto.board.board_commands_pb2 import NetlistMatchMode, RefillZones                           # noqa: E402
@@ -161,11 +161,14 @@ class Server(Api):
 
 
 class Bed(Api):
-    """KiCad with both editors on a hidden display, on a copy of a project"""
-    def __init__(self, project, *options):
+    """KiCad with both editors on a hidden display, on a copy of a project.  autosave: whether edits are saved by themselves
+    a moment later, without it as $KICAD_BED_AUTOSAVE says.  With it nothing stays unsaved, so what asks for that turns it off"""
+    def __init__(self, project, *options, autosave=None):
         self.name = f'lt{os.getpid()}'
         self.beds = SCRATCH / 'b'
         self.env = dict(os.environ, KICAD_BEDS=str(self.beds), KICAD_AGENT_PREFIX=PREFIX)
+        if autosave is not None:
+            self.env['KICAD_BED_AUTOSAVE'] = '1' if autosave else ''
         with open(SCRATCH / 'up.log', 'w') as log:
             subprocess.run(['python3', REPO / 'agent-loop/bed.py', 'up', DEMOS / project, '--name', self.name, *options],
                            env=self.env, check=True, stdout=log, stderr=log)
@@ -488,15 +491,26 @@ def widen(board, width):
     board.update_items(track)
 
 
-def saved_then_dropped():
+def save_during_a_commit():
+    """Without a window there is no person who could mean the client's changes too"""
     s = Server(SMALL)
     try:
         s.open(bt.DOCTYPE_PCB)
         s.open(bt.DOCTYPE_SCHEMATIC)
         for doc, edit, suffix in ((s.board, widen, '.kicad_pcb'),
                                   (s.sch, lambda d, n: set_value(d, ('R13', 'R8')[n % 2], f'0.{n}'), '.kicad_sch')):
-            for end in ('drop', 'disconnection'):
-                check_saved_then_dropped(s, doc, edit, s.project.with_suffix(suffix), doc.save, end)
+            file = s.project.with_suffix(suffix)
+            client = Api(s.socket, 'other')
+            own = client.board if doc._doc.type == bt.DOCTYPE_PCB else client.sch
+            edit(doc, 712344)
+            commit = own.begin_commit()
+            edit(own, 812345)
+            before = file.read_text()
+            refused(lambda: doc.save(), 'while a commit is open')
+            check(file.read_text() == before, 'nothing was written')
+            own.drop_commit(commit)
+            doc.save()
+            check('0.812345' not in file.read_text() and '0.712344' in file.read_text(), 'saved after it, without the dropped edit')
     finally:
         s.close()
 
@@ -604,7 +618,7 @@ def w_keys_after_jobs():
 
 
 def w_undo_commits():
-    b = Bed(SMALL)
+    b = Bed(SMALL, autosave=False)
     try:
         for doc, change, state in (
                 (b.board, lambda: move(b.board, 'R8', 1_000_000), lambda: x_of(b.board, 'R8')),
@@ -661,8 +675,41 @@ def w_undo_commits():
         b.close()
 
 
+def w_saved_by_itself():
+    """What is unsaved tells only of the last moment then.  The undo steps outlive the save, and undoing is saved too"""
+    b = Bed(SMALL, autosave=True)
+    try:
+        board, file = b.board, next(b.dir.rglob('*.kicad_pcb'))
+
+        def saved(what):
+            wait(lambda: not b.unsaved(board).changes, what, 15)
+            check(not board.is_document_modified(), what)
+            return file.read_text()
+        start, first = x_of(board, 'R8'), saved('nothing unsaved at the start')
+        commit = board.begin_commit()
+        move(board, 'R8', 1_000_000)
+        board.push_commit(commit, 'ours')
+        second = saved('ours is saved')
+        check(second != first, 'the file has it')
+        b.bed('click', 700, 400, '--window', 'PCB Editor')
+        b.key('Escape')
+        board.clear_selection()
+        board.add_to_selection([footprint(board, 'R8')])
+        b.key('r')
+        wait(lambda: file.read_text() != second, 'the turn by hand in the file', 15)
+        saved('and so is what the person did, nothing tells of it any more')
+        refused(lambda: b.undo(board, id=commit.id), 'by the user')
+        b.key('ctrl+z')
+        b.undo(board, id=commit.id)
+        check(x_of(board, 'R8') == start, 'both undone after the saves')
+        wait(lambda: file.read_text() not in (first, second) or not b.unsaved(board).changes, 'the undoing to be saved', 15)
+        check(re.findall(r'\(at [^)]*\)', saved('the undoing is saved')) == re.findall(r'\(at [^)]*\)', first), 'all is where it was')
+    finally:
+        b.close()
+
+
 def w_user_changes_counted():
-    b = Bed(SMALL)
+    b = Bed(SMALL, autosave=False)
     try:
         board = b.board
         board.save()
@@ -704,7 +751,7 @@ def w_saved_then_dropped():
 
 def w_unsaved_changes_of_the_person():
     """What the person did is never missing, also where no undo command tells of it"""
-    b = Bed(SMALL)
+    b = Bed(SMALL, autosave=False)
     try:
         board = b.board
 
@@ -789,7 +836,7 @@ def w_undo_in_symbol_editor():
 
 
 def w_refill_in_commit():
-    b = Bed(SMALL)
+    b = Bed(SMALL, autosave=False)
     try:
         board = b.board
         commit, before = refill(b, board)
@@ -1021,8 +1068,7 @@ def w_drags():
 
 
 def w_paste_after_a_deleted_sheet():
-    """A sheet deleted through the API, something pasted by the person, both undone.
-    Not in TESTS: KiCad's paste throws away the references on deleted sheets (issue 900022)"""
+    """A sheet deleted through the API, something pasted by the person, both undone"""
     b = Bed(REUSED)
     try:
         sch = b.sch
@@ -1244,7 +1290,7 @@ def w_updates_undone_and_redone():
 
 def w_updates_and_fills_have_ids():
     """The undo steps of an update from the schematic and of a fill can be told from others by their ids"""
-    b = Bed(SMALL)
+    b = Bed(SMALL, autosave=False)
     try:
         board = b.board
         board.remove_items(footprint(board, 'R8'))
@@ -1347,7 +1393,7 @@ def w_undo_removed_footprint():
     line = '(fp_line (start 0 80) (end 2 80) (stroke (width 0.25) (type solid)) (layer "F.Cu") (net "/CLOCK-RB6"))'
     parts[part] = parts[part].replace('\n\t\t(pad "1"', f'\n\t\t{line}\n\t\t(pad "1"', 1)
     file.write_text(''.join(parts))
-    b = Bed(project / Path(SMALL).name)
+    b = Bed(project / Path(SMALL).name, autosave=False)
     try:
         board = b.board
 
@@ -1370,6 +1416,71 @@ def w_undo_removed_footprint():
         check(not any(f.reference_field.text.value == 'R13' for f in board.get_footprints()), 'R13 is removed')
         b.undo(board, message=b.unsaved(board).changes[0].message)
         check(nets() == before, 'undone, everything is on its old net')
+    finally:
+        b.close()
+
+
+def footprint_children_on_their_own():
+    """Read by its id a pad, field or shape is in board coordinates and goes back as it was.  Out of its footprint it is in
+    the footprint's, and kipy refuses it"""
+    s = Server(SMALL)
+    try:
+        s.open(bt.DOCTYPE_PCB)
+        board = s.board
+        for back in False, True:
+            for part in 'C1', 'C2':     # Turned by 180 degrees and not at all
+                if back:
+                    board.flip_items(footprint(board, part))
+                f = footprint(board, part)
+                before = str(f.proto)
+                for child, id in ((f.reference_field, f.reference_field.text.id), (f.definition.pads[0], f.definition.pads[0].id),
+                                  (f.definition.shapes[0], f.definition.shapes[0].id)):
+                    refused(lambda: board.update_items(child), 'update the footprint')
+                    board.update_items(board.get_items_by_id(id))
+                check(str(footprint(board, part).proto) == before, f'{part}, {"back" if back else "front"}: as it was')
+    finally:
+        s.close()
+
+
+def w_selection_outlives_edits():
+    """What the person has selected stays so, and no more than that, when a client changes the board"""
+    b = Bed(SMALL)
+    try:
+        board = b.board
+        wait(board.get_footprints, 'the board')
+
+        def selected():
+            return sorted(i.id.value for i in board.get_selection())
+
+        def group(name, *members):
+            g = Group()
+            g.proto.name, g.item_ids = name, [m.id for m in members]
+            return board.create_items(g)[0]
+
+        def drop_a_change():    # KiCad then collects the selection anew, by the items' flags
+            commit = board.begin_commit()
+            move(board, 'R8', 1_000_000)
+            board.drop_commit(commit)
+
+        one, two, three = board.get_tracks()[:3]
+        inner = group('inner', one)
+        outer = group('outer', inner, two)
+        board.clear_selection()
+        board.add_to_selection([outer])
+        drop_a_change()
+        check(selected() == [outer.id.value], 'a group with a group in it: only that is selected')
+        b.k.run_action('common.Interactive.ungroup')
+        wait(lambda: len(board.get_groups()) < 2, 'the group to go')
+        check([g.name for g in board.get_groups()] == ['inner'], '  ungrouped: the inner group stays')
+
+        board.clear_selection()
+        board.add_to_selection([three])
+        three.width += 100_000
+        commit = board.begin_commit()
+        board.update_items(three)
+        board.push_commit(commit, 'wider')
+        drop_a_change()
+        check(selected() == [three.id.value], 'a track that is updated stays selected')
     finally:
         b.close()
 
@@ -1555,13 +1666,14 @@ def w_answers_in_any_window_state():
 TESTS = [rename_nets_headless, jobs_use_open_document, jobs_leave_variant_and_variables,
          constraints_go_with_their_items, w_constraints_go_with_their_items,
          w_person_renumbers_a_sheet, w_drags, quit_server, quit_during_drc, commit_ends_with_client,
-         saved_then_dropped, whole_hierarchy, refill_in_commit_headless, split_net_and_other_footprints,
+         save_during_a_commit, whole_hierarchy, refill_in_commit_headless, split_net_and_other_footprints,
          plane_before_its_parts, new_parts_over_copper, w_new_parts_over_copper,
          w_jobs_use_open_document, w_keys_after_jobs,
-         w_undo_commits, w_user_changes_counted, w_saved_then_dropped, w_unsaved_changes_of_the_person,
+         w_undo_commits, w_saved_by_itself, w_user_changes_counted, w_saved_then_dropped, w_unsaved_changes_of_the_person,
          w_undo_in_symbol_editor, w_refill_in_commit, w_rename_nets, w_updates_undone_and_redone,
          w_updates_and_fills_have_ids, w_changes_on_opening,
-         w_undo_removed_footprint, w_view, w_checks_are_quick, w_answers_in_any_window_state]
+         w_undo_removed_footprint, footprint_children_on_their_own, w_selection_outlives_edits, w_view,
+         w_checks_are_quick, w_answers_in_any_window_state, w_paste_after_a_deleted_sheet]
 
 failed = []
 for test in TESTS:

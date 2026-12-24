@@ -22,17 +22,19 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 
 1. **The open document is the truth.** Never write a project's `.kicad_sch`, `.kicad_pcb` or `.kicad_pro` yourself,
    nor with another tool. Edit through `kc py`. If that can't do an edit, say so and ask the person to do it.
-2. **Only `kc save` writes the project's files.** Everything else here works on the document as it is open, unsaved edits
-   included. What reads files (git, `kicad-cli`, grep) sees edits only after a save.
-3. **Saving in the person's KiCad is their decision**: `kc save` refuses there and tells whose changes are unsaved. Once they
-   agreed: `kc save --asked`. In a KiCad without a window, which only you use, just `kc save`.
+2. **The person's KiCad saves by itself**, about a second after each edit, theirs or yours. To take an edit back: `kc undo`.
+   In a KiCad without a window, which only you use, only `kc save` writes the files. All else here works on the document as it is
+   open; what reads files (git, `kicad-cli`, grep) sees edits only after a save.
+3. **If the person has turned that off, saving is their decision**: `kc save` refuses then and tells whose changes are unsaved.
+   Once they agreed: `kc save --asked`. The same if KiCad asks them what to do with a file that another program has changed.
 4. **"Locked" means stop.** Some KiCad that can't be reached has the project. Pass on what the message says; don't delete
    lock files and don't work on the files instead.
 5. **Never convert a project on your own.** One in an older format is read-only: you can look, check and export. Editing needs
    converting it for good: the KiCad it is from can't open it any more. Tell the person that and ask; only when they said yes:
-   `kc start --convert`, which also saves what is unsaved.
+   `kc start --convert`.
 6. **The person works at the same time.** Read again before each edit, make small edits with a message that says what they
-   do (it is the name in their Undo menu), and change only what was asked for.
+   do (it is the name in their Undo menu), and change only what was asked for. "Unsaved" in `kc status` does not tell what they
+   have changed: it is about the last second.
 
 ## Start
 

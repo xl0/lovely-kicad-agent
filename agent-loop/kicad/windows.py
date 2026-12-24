@@ -22,7 +22,7 @@ MM = 1000000
 PCB, SCH = FrameType.FT_PCB_EDITOR, FrameType.FT_SCHEMATIC_EDITOR
 SYMBOL, FOOTPRINT = FrameType.FT_SYMBOL_EDITOR, FrameType.FT_FOOTPRINT_EDITOR
 PAGE = 'ctrl+alt+p'  # opens Page Settings, a modal dialog
-BOARD_SETUP, REVERT = 'ctrl+alt+b', 'ctrl+alt+r'  # for what the window in front shows, unlike run_action()
+BOARD_SETUP, REVERT, ZOOM = 'ctrl+alt+b', 'ctrl+alt+r', 'ctrl+alt+z'  # for what the window in front shows, unlike run_action()
 
 
 class Window(bed.Bed):
@@ -71,7 +71,7 @@ def window(project, *open_first):
         plain(directory, version, *more)
         with open(f'{directory}/{version}/user.hotkeys', 'w') as f:
             f.write('common.Control.pageSettings\tCtrl+Alt+P\npcbnew.EditorControl.boardSetup\tCtrl+Alt+B\n'
-                    'common.Control.revert\tCtrl+Alt+R\n')
+                    'common.Control.revert\tCtrl+Alt+R\ncommon.Control.zoomFitSelection\tCtrl+Alt+Z\n')
 
     bed.settings = with_keys
     bed.BEDS = os.environ.get('KICAD_BEDS') or f'{tempfile.gettempdir()}/kicad-check-beds'

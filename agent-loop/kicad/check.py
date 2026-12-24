@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Is this KiCad safe to work with? Our fixes and additions, checked on scratch copies of KiCad's demos, side by side.
 
-    check.py [--build DIR] [--project DIR]... [--only WORD]... [--jobs 3] [--list]
+    check.py [--build DIR] [--project DIR]... [--only WORD...] [--jobs 3] [--list]
 
 DIR of --build: an install as build/build.sh makes them (default dist/next; dist/upstream shows what upstream has wrong).
 --project: a directory with a .kicad_pro, or that file, instead of the demos; every check runs on each. --only: the checks with
@@ -54,6 +54,12 @@ CHECKS = {
     'window-opengl': ('windows', 'opengl', (), [PIC]),
     'window-editors': ('windows', 'editors', (), [PIC]),
     'window-library-editors': ('windows', 'library_editors', (), [PIC]),
+    'window-selected': ('drawing', 'selected', (), [PIC]),
+    'window-hit': ('drawing', 'hit', (), [PIC]),
+    'window-moving': ('race', 'while_moving', (), [PIC]),
+    'window-points': ('race', 'points_follow', (), [PIC]),
+    'window-nested-groups': ('race', 'nested', (), [PIC]),
+    'window-chance': ('race', 'chance', (range(10),), [PIC]),
 }
 
 
@@ -84,7 +90,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--build', default=f'{REPO}/dist/next')
     p.add_argument('--project', action='append')
-    p.add_argument('--only', action='append')
+    p.add_argument('--only', action='extend', nargs='+')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--list', action='store_true')
     p.add_argument('--one', nargs=2, help=argparse.SUPPRESS)

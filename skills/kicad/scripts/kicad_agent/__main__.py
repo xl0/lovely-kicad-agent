@@ -60,7 +60,7 @@ command('sync', 'update the board from the schematic, both as they are open', ('
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
 command('undo', 'take back what the last `kc` command that changed something did; again: the one before')
 command('redo', 'the reverse of undo')
-command('save', 'write the open documents to their files; nothing else here does', ('--asked', {**FLAG, 'help': 'the person said to save'}))
+command('save', 'write the open documents to their files, if their KiCad does not do so by itself', ('--asked', {**FLAG, 'help': 'the person said to save'}))
 command('export', 'files from the open documents: ' + ', '.join(KINDS), ('kinds', {'nargs': '+', 'choices': KINDS}),
         ('-o --out', {'required': True}), ('--variant', {'help': "the design variant, or 'default'; without it the one that is shown"}),
         ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'of the BOM'}))
