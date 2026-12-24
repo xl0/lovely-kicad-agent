@@ -30,7 +30,7 @@ Decisions (user, 2026-12-23):
 
 - [x] Build: container, runs remotely or here, result runs on this machine
 - [x] Port what is still needed of the November patches onto upstream; bindings alike
-- [x] `/ide` in KiCad, branch `ide` (still to be reviewed and merged): selection live, "send to agent", highlighted nets; DRC/ERC as
+- [x] `/ide` in KiCad, branch `ide` (reviewed, findings being fixed): selection live, "send to agent", highlighted nets; DRC/ERC as
       diagnostics
 - [x] Views as PNG, also on `ide`: the user's viewport, a crop, the whole board; from the live document; paths in the text
       with "send to agent" only, since a picture takes 75-225 ms
@@ -45,7 +45,10 @@ Decisions (user, 2026-12-23):
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes`; to come:
       the reviews' fixes, `files`, `route`
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
-- [ ] Findings of the independent reviews of `agent` and `files` fixed; the other branches reviewed before they are merged
+- [ ] Findings of the independent reviews fixed, for all of `agent`, `files`, `ide`, `schedit` and `live`: until then `next` is not
+      for real projects. The gravest: a drag through the API that cuts a net after an earlier trial, and copper of a footprint
+      moved to another net than its pad. Then the fixes are reviewed once more, and random runs mix API edits with a person's
+- [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it
 - [ ] All of it together on a copy of a real board
 - [ ] Our KiCad on the fork, branch by branch as committed (`agent`, `ide` are there); the bindings (`xl0/kicad-python`)
 - [ ] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
