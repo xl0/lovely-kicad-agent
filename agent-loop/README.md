@@ -17,6 +17,7 @@ ignored; it comes back by itself, also if the agent's program dies.
     bed.py run N skills/kicad/scripts/kc -p COPY status     # COPY: the project `up` printed
     bed.py shot N out.png "PCB Editor"
     bed.py click N 700 500 --window PCB;  bed.py key N ctrl+z --window PCB
+    bed.py drag N 300 300 900 700 --window Schematic        # with the button down: a selection box, or something moved
     bed.py film N start out.mp4;  bed.py film N stop
     bed.py down N
 
@@ -75,7 +76,9 @@ about 7 minutes; tests named `w_*` open a bed, one at a time.
 `--source` is the tree the build was made from, for its protocol; the default is `kicad`. On `dist/upstream`,
 `--only rename_nets_headless` shows the fault: the plain rename passes, the one with pads changing sides fails.
 
-    agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|standalone|diagnostics|switched_off]
+    skills/kicad/.venv/bin/python agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|standalone|diagnostics|switched_off|demo]
+        [--canvas software|opengl|vulkan] [--keep]
 
-KiCad's `/ide` server with the real `claude` client: what reaches the model. A mock stands in for the API. Needs pynng,
-protobuf, Xvfb, openbox, protoc, ImageMagick and `claude`.
+KiCad's `/ide` server with the real `claude` client: what reaches the model. Prints the texts and times, saves the pictures;
+3 to 5 minutes, or run its parts side by side. `demo` checks awkward names, variants and
+sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for the API. Needs Xvfb, openbox, protoc, ImageMagick and `claude`.
