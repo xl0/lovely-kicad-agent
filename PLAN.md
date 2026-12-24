@@ -30,11 +30,11 @@ Decisions (user, 2026-12-23):
 
 - [x] Build: container, runs remotely or here, result runs on this machine
 - [x] Port what is still needed of the November patches onto upstream; bindings alike
-- [x] `/ide` in KiCad, branch `ide` (reviewed, findings being fixed): selection live, "send to agent", highlighted nets; DRC/ERC as
+- [x] `/ide` in KiCad, branch `ide`: selection live, "send to agent", highlighted nets; DRC/ERC as
       diagnostics
 - [x] Views as PNG, also on `ide`: the user's viewport, a crop, the whole board; from the live document; paths in the text
       with "send to agent" only, since a picture takes 75-225 ms
-- [ ] Files, branch `files` (first state recorded, being reviewed): edits save themselves; an outside change (git checkout)
+- [ ] Files, branch `files` (findings of the first review fixed, not merged): edits save themselves; an outside change (git checkout)
       reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
 - [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export; only `kc save` writes files. Parts are dragged
@@ -42,14 +42,15 @@ Decisions (user, 2026-12-23):
 - [ ] Skill, after `files` and `route`: read-only and conversion as KiCad says (now told from the files' format); saving unasked
       once KiCad saves by itself; routing, dragging and wiring by KiCad
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
-- [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes-tested`; to come:
-      the reviews' fixes, `files`, `route`
+- [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live` with the reviews' fixes, and the bug-fix
+      project's first 63. Tested as a whole before each publication (`agent-loop/all.sh`). To come: the later fixes, `files`, `route`
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches, all recorded: `route`, `schedit`, `live`. Open: automatic wiring in
       schematics (`ConnectPins`), shorter tracks, rip-up inside the API, differential pairs and length tuning
-- [ ] Findings of the independent reviews fixed: `agent`, `ide` and `live` fixed, a last look at the fixes under
-      way; `schedit` fixed, to be reviewed again; `files` (seven open, two of them lose work) and `route` (ten open; its "OK" can't be
-      trusted yet) with their authors. Until then `next` (published) is not for real projects. Random runs mix API edits
-      with a person's
+- [ ] A person edits what a client's open commit has changed: the person wins, the commit is dropped before their tool starts;
+      where that can't be, it ends as an undo step below theirs. Now undo goes wrong, and eeschema can crash. Until this is in,
+      `next` is not for real projects. Random runs mix API edits with a person's
+- [ ] Findings of the independent reviews: `ide` done; `agent`, `live`, `schedit` have small ones left; `files` fixed, to be reviewed
+      again; `route` fixed but for one, routes still differ between runs and its zone check is slow
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] All of it together on a copy of a real board
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`

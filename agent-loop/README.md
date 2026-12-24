@@ -2,6 +2,13 @@
 
 Nothing here opens a window on the user's display, but `bed.py watch`: only when the user asked for it.
 
+## Everything at once
+
+    agent-loop/all.sh dist/next kicad-next [LOGS] [SUITE...]     # before a merged branch is published
+
+The suites below on a copy of the build, two at a time, about 15 minutes; one line for each, logs in LOGS. It runs the tests as last
+committed, not the working copy: that has checks for faults which only an agent's own build has fixed. So commit a check with its fix.
+
 ## Watching an agent work
 
     agent-loop/bed.py list               # the beds that are up

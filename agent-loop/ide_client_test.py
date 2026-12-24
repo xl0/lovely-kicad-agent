@@ -11,7 +11,7 @@ in a pseudo-terminal with a private configuration directory, `RawClient` is a ba
 `Display` is the virtual screen, `KiCad` one running program, `Test` the scenarios.
 The scenario `demo` works on KiCad's demo complex_hierarchy, spoiled by `spoil_demo`, whatever the project.
 """
-import argparse, base64, ctypes, fcntl, glob, http.server, importlib, json, logging, os, pty, re, shutil, signal, socket, stat
+import argparse, base64, contextlib, ctypes, fcntl, glob, http.server, importlib, json, logging, os, pty, re, shutil, signal, socket, stat
 import struct, subprocess, sys, tempfile, termios, threading, time, traceback, unicodedata, urllib.parse
 
 
@@ -336,7 +336,7 @@ class KiCad:
     """One program of KiCad (kicad, pcbnew, eeschema) on `display` with its own settings, socket and lockfile."""
 
     def __init__(self, prefix, display, protocol, home, program, *args, env={}, settings={}):
-        self.p, self.display = protocol, display
+        self.p, self.display, self.connection = protocol, display, None
         os.makedirs(f'{home}/tmp', exist_ok=True)
         self.socket = f'{home}/tmp/kicad/api.sock'
         assert len(self.socket) < 100, 'socket path too long, use a shorter TMPDIR'
@@ -350,6 +350,19 @@ class KiCad:
     def alive(self):
         return self.process.poll() is None
 
+    def connect(self):
+        import pynng
+        return pynng.Req0(dial=f'ipc://{self.socket}', recv_timeout=30000)
+
+    @contextlib.contextmanager
+    def connected(self):
+        """One connection for all calls inside: a commit is dropped with the connection that began it."""
+        with self.connect() as self.connection:
+            try:
+                yield
+            finally:
+                self.connection = None
+
     def call(self, name, reply=None, /, **fields):
         """Send a request; return the reply unpacked as message `reply`."""
         import pynng
@@ -358,7 +371,7 @@ class KiCad:
         req.header.client_name = 'ide_client_test'
         req.message.Pack(self.p.messages[name](**fields), type_url_prefix='type.googleapis.com/')
         for _ in range(100):
-            with pynng.Req0(dial=f'ipc://{self.socket}', recv_timeout=30000) as s:
+            with contextlib.nullcontext(self.connection) if self.connection else self.connect() as s:
                 s.send(req.SerializeToString())
                 rep = self.p.ApiResponse.FromString(s.recv())
             if rep.status.status not in (self.p.AS_NOT_READY, self.p.AS_BUSY):
@@ -1105,7 +1118,7 @@ class Test:
     # On the demo
 
     demo_scenarios = property(lambda self: (self.left_behind, self.connecting, self.checked, self.hostile_strings,
-                                            self.wordiness, self.variants, self.saved, self.odd_messages))
+                                            self.wordiness, self.variants, self.saved, self.edited, self.odd_messages))
 
     def demo(self):
         # Of the names of directories, a URI has to encode all but the letters
@@ -1327,6 +1340,7 @@ class Test:
         def at_root():
             self.follow_sheet()
             if len(self.schematic.sheet_path.path) > 1:
+                self.display.drag(380, 880, 380, 880)  # the canvas takes the key only with the focus
                 self.display.key('alt+backspace')
                 time.sleep(1)
                 return False
@@ -1350,6 +1364,83 @@ class Test:
         self.kicad.call('SaveDocument', document=self.schematic)
         self.check('nets of a sheet used twice after saving', 'D203-K' in str(before) and nets() == before,
                    f'{before} then {nets()}')
+
+    def edited(self):
+        """Edits that move no connection, and taking them back, leave the nets of the sheet known."""
+        self.goto_root()
+        doc = self.schematic
+        client = self.raw()
+
+        def symbol():
+            return next(s for s in self.items(doc, 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance')
+                        if s.reference_field.text.text == 'U102')
+
+        def nets(text):
+            return re.findall('  pins by net.*', text)
+
+        def commit(action, look=False):
+            header = self.header(doc)
+            token = self.kicad.call('BeginCommit', 'BeginCommitResponse', header=header).id
+            changed = symbol()
+            changed.value_field.text.position.x_nm += 2_540_000
+            message = self.protocol.UpdateItems(header=header)
+            message.items.add().Pack(changed)
+            self.kicad.call('UpdateItems', 'UpdateItemsResponse', header=header, items=message.items)
+            if look:
+                told('while a commit is open')
+            self.kicad.call('EndCommit', 'EndCommitResponse', id=token, header=header, action=action)
+
+        def told(how):
+            text = self.describe(doc)
+            if not text:  # dropping a commit drops the selection too
+                self.select(doc, symbol().id)
+                text = self.describe(doc)
+            self.check(f'nets known {how}', nets(text) == before, f'{before} then {text}')
+            pushed = [p['text'] for p in client.pushed(1.5)]
+            self.check(f'nets known {how}, as sent', not pushed or nets(pushed[-1]) == before_sent, pushed[-1:])
+
+        def key(name):
+            self.display.activate(self.sch_window)
+            self.display.key(name)
+            self.settle()
+
+        self.select(doc, symbol().id)
+        before = nets(self.describe(doc))
+        before_sent = nets(client.pushed(1.5)[-1]['text'])
+        if not self.check('nets to compare with', 'GND: 3' in str(before) and 'GND: 3' in str(before_sent), f'{before} {before_sent}'):
+            return
+        with self.kicad.connected():
+            commit(self.protocol.CMA_COMMIT, look=True)
+        told('after moving a field')
+        key('ctrl+z')
+        told('after undo')
+        key('ctrl+y')
+        told('after redo')
+        with self.kicad.connected():
+            commit(self.protocol.CMA_DROP)
+        told('after a dropped commit')
+        # The canvas takes the key only with the focus
+        self.display.drag(380, 880, 380, 880)
+        self.select(doc, symbol().id)
+        place = str(symbol().value_field.text.position)
+        key('o')
+        self.check('fields were placed', str(symbol().value_field.text.position) != place, place)
+        told('after autoplacing the fields')
+        key('ctrl+z')
+        told('after undoing that')
+        key('m')
+        self.display.move(700, 500)
+        self.settle()
+        text = self.describe(doc)
+        self.check('nets not told while the part is being moved', 'not known now' in text and 'not connected' not in text, text)
+        key('escape')
+        told('after a move was given up')
+        self.kicad.call('RevertDocument', document=doc)
+        self.settle()
+        self.follow_sheet()
+        self.select(self.schematic, symbol().id)
+        told('after reverting to the file')
+        client.socket.close()
 
     def wordiness(self):
         """Teardrops are no zones worth a word, nor is PWR_FLAG a name."""
