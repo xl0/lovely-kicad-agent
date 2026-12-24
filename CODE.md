@@ -1,7 +1,8 @@
 # Code
 
 - `kicad/`: KiCad's source, a repository of its own (ignored here). `agent`: ours, 21 commits on
-  `origin/master` a4429efdb0, being built and tested.
+  `origin/master` a4429efdb0, being built and tested. Remote `fork`: github.com/xl0/kicad-source-mirror, a fork of KiCad's
+  GitHub mirror, where our branches go once merged.
 - `kicad-ide/`: worktree of the same repository for the `/ide` work, branch `ide`.
 - `kicad-files/`: likewise, branch `files`: reload on outside changes, autosave.
 - `kicad-route/`, `kicad-schedit/`, `kicad-live/`: likewise, on top of `agent`, for the gaps in

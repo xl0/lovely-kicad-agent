@@ -42,4 +42,5 @@ Decisions (user, 2026-12-23):
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
 - [ ] Independent reviews of `agent` and `files`; the skill tried by an agent that has never seen it
 - [ ] All of it together on a copy of a real board
+- [ ] Publish our KiCad on the fork, and the bindings, once the branches are merged and read through
 - [ ] Try it from a second harness (pi)
