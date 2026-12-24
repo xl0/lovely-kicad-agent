@@ -42,7 +42,7 @@ Decisions (user, 2026-12-23):
       read-only and conversion as KiCad says (now told from the files' format);
       saving unasked once KiCad saves by itself
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
-- [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes`; to come:
+- [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes-tested`; to come:
       the reviews' fixes, `files`, `route`
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
 - [ ] Findings of the independent reviews fixed, for all of `agent`, `files`, `ide`, `schedit` and `live`: until then `next` is not
