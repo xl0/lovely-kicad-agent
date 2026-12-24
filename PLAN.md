@@ -43,8 +43,9 @@ Decisions (user, 2026-12-23):
       once KiCad saves by itself; routing, dragging and wiring by KiCad
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live` with the reviews' fixes, and the bug-fix
-      project's first 85. Tested as a whole before each publication (`agent-loop/all.sh`). To come, in this order: its 53 later
-      fixes, `agent` (boards: the person wins), `files`, `route`, `fastsave`
+      project's first 156. Tested as a whole before each publication (`agent-loop/all.sh`). To come, in this order: `agent`
+      (boards: the person wins; then `next` is for real boards), `files` with `fastsave` and the last of the bug fixes. `route`
+      stays on its branch until it no longer takes connections apart
 - [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
 - [ ] A person edits what a client's open commit has changed: the person wins, the commit is dropped before their tool starts;

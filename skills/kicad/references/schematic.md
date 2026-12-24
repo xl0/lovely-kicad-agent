@@ -32,7 +32,9 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
   by themselves; the no-connect of a pin goes when it gets a wire, label, power symbol or a new part's pin.
 - A stub leads out of the pin, and `power` points that way: ground stands upright only at a pin that points down. Elsewhere wire
   the pin to an (x, y) and put it there.
-- A sheet used twice is one drawing: an edit on it changes both, parts and nets. Only `variant=` is for the one use.
+- A sheet used twice is one drawing: an edit on it changes both, parts and nets. Only `variant=` and references are for the one
+  use. A part placed there is `U?` on the other: `place` names those, give each a free one in a block of its own:
+  `e.set(next(p for p in sch.parts('3') if p.ref == 'U?'), new_ref='U7')`, with the page number or name of that use.
 - Design variants: without `variant=`, `set` changes the default one, also while the person sees another (`kc status` tells). One
   with a value of its own keeps it: `set`, `kc describe` and `kc parts` name those. If it is not clear which they mean, ask.
 - Not done here: new sheets, buses, sheet pins, new design variants, what a variant sets on a whole sheet. Ask the person.

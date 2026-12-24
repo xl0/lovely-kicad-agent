@@ -730,6 +730,13 @@ class Test:
 
     def open_editors(self):
         manager = self.display.window(self.name)
+
+        def answers():
+            try:
+                return self.kicad.call('Ping') is None
+            except Exception:
+                return False
+        wait_for('an answer', answers, 60)  # the window is there before it takes keys
         self.display.activate(manager)
         self.display.key('ctrl+p')
         self.board = self.kicad.wait_document(self.protocol.DOCTYPE_PCB)

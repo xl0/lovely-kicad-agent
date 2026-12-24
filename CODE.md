@@ -68,3 +68,6 @@ them goes into it.
   change takes about a minute, all of it 11. KiCad's settings directory is `11.0` now. The
   container builds wxWidgets 3.4 itself: upstream no longer compiles with Ubuntu's 3.2. GTK, GL
   and `libwebkit2gtk-4.1-0` come from the machine it runs on, all else is bundled.
+  `wxCHECK2( x, continue )` does not skip in wx 3.4.0: patched in our image, and by a header on `schedit` for other builds.
+- A symbol has one instance per sheet path: what adds one to a sheet in our code must give it one on every path of that sheet
+  (`AddOtherPlacements`, `MoveInstancesIntoSheet`), or the other uses of the sheet don't list it.

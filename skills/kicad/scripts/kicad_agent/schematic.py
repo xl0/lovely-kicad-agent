@@ -489,7 +489,7 @@ class SchematicEdit(Edit):
             if new_ref is not None:
                 raise Problem('the reference is the same in all design variants')
         # KiCad takes units that differ, and then makes a bill of materials with both values and refuses to sync
-        for p in [part] + [p for p in self._parts.values() if p.ref == part.ref and p.unit != part.unit]:
+        for p in [part] + [p for p in self._parts.values() if p.ref == part.ref and p.unit != part.unit and not p.ref.endswith('?')]:
             s = p.item
             if variant:
                 texts = {k: str(v) for k, v in {'Value': value, 'Footprint': footprint, **fields}.items() if v is not None}
@@ -709,6 +709,10 @@ class SchematicEdit(Edit):
                 and not (self._before[p] or 'unconnected-').startswith('unconnected-')]
         if lost:
             self.changes.append('no longer connected: ' + ', '.join(sorted(lost, key=natural)))
+        for p in self.document.parts() if self._placed else ():
+            if p.ref.endswith('?') and p.item.id.value in self._placed:
+                self.changes.append(f'{p.ref} {p.value} on page {p.sheet.page_number} {p.sheet.name!r}, another use of this sheet: '
+                                    'it still needs a reference there')
         if self._placed or self._drawn:
             self.changes += self._lying()
 

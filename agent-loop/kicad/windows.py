@@ -22,6 +22,7 @@ MM = 1000000
 PCB, SCH = FrameType.FT_PCB_EDITOR, FrameType.FT_SCHEMATIC_EDITOR
 SYMBOL, FOOTPRINT = FrameType.FT_SYMBOL_EDITOR, FrameType.FT_FOOTPRINT_EDITOR
 PAGE = 'ctrl+alt+p'  # opens Page Settings, a modal dialog
+BOARD_SETUP, REVERT = 'ctrl+alt+b', 'ctrl+alt+r'  # for what the window in front shows, unlike run_action()
 
 
 class Window(bed.Bed):
@@ -69,7 +70,8 @@ def window(project, *open_first):
     def with_keys(directory, version, *more):
         plain(directory, version, *more)
         with open(f'{directory}/{version}/user.hotkeys', 'w') as f:
-            f.write('common.Control.pageSettings\tCtrl+Alt+P\n')
+            f.write('common.Control.pageSettings\tCtrl+Alt+P\npcbnew.EditorControl.boardSetup\tCtrl+Alt+B\n'
+                    'common.Control.revert\tCtrl+Alt+R\n')
 
     bed.settings = with_keys
     bed.BEDS = os.environ.get('KICAD_BEDS') or f'{tempfile.gettempdir()}/kicad-check-beds'
@@ -204,6 +206,7 @@ def undo_footprint(project):
     with window(project) as w:
         k = w.kicad
         k.open_editor(FOOTPRINT)
+        k.wait_for_libraries()
         k.open_library_item(*str(k.get_library_footprints()[0]).split(':', 1), DocumentType.DOCTYPE_FOOTPRINT)
         f = k.get_footprint()
         shapes = [x for x in f.get_items(types=[KiCadObjectType.KOT_PCB_SHAPE])][:3]
@@ -468,6 +471,7 @@ def library_editors(project):
         text, sheet_text = BoardText(), SchematicText()
         text.value, text.layer, sheet_text.value = 'EDITED', bt.BL_F_SilkS, 'EDITED'
         own = own_library(os.path.dirname(w.project))
+        k.wait_for_libraries()
         found = [(FOOTPRINT, DocumentType.DOCTYPE_FOOTPRINT, k.get_footprint, text, KiCadObjectType.KOT_PCB_TEXT,
                   str(k.get_library_footprints()[0]))]
         if own:

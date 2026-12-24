@@ -7,7 +7,7 @@ PREFIX is an installed KiCad (dist/agent). Tests named w_* open windows in a bed
 `kicad-cli api-server`, all on scratch copies of KiCad's demos. The Python bindings are generated from the api/proto of
 the KiCad source TREE, into the scratch directory.
 """
-import argparse, atexit, os, random, re, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
+import argparse, atexit, os, random, re, shutil, signal, subprocess, sys, tempfile, threading, time, traceback, uuid
 from collections import Counter
 from pathlib import Path
 
@@ -24,6 +24,7 @@ arguments.add_argument('--keep', action='store_true', help='leave the scratch di
 A = arguments.parse_args()
 PREFIX = os.path.abspath(A.prefix)
 SCRATCH = Path(tempfile.mkdtemp(prefix='live-', dir='/tmp'))      # short: socket paths have a limit
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))     # so that `timeout` takes the bed down too
 atexit.register(lambda: print('left in', SCRATCH) if A.keep else shutil.rmtree(SCRATCH, ignore_errors=True))
 
 
@@ -44,20 +45,23 @@ bindings()
 import kipy                                                                                             # noqa: E402
 from google.protobuf.empty_pb2 import Empty                                                             # noqa: E402
 from kipy.annotation import ForwardAnnotationSettings                                                   # noqa: E402
-from kipy.board_jobs import PlotSettings                                                               # noqa: E402
-from kipy.board_types import BoardSegment                                                               # noqa: E402
+from kipy.board_jobs import PlotSettings, PositionExportSettings                                       # noqa: E402
+from kipy.board_types import BoardSegment, Constraint                                                   # noqa: E402
 from kipy.errors import ApiError                                                                        # noqa: E402
 from kipy.geometry import Vector2                                                                       # noqa: E402
 from kipy.proto.board.board_commands_pb2 import NetlistMatchMode, RefillZones                           # noqa: E402
+from kipy.proto.board.board_jobs_pb2 import RunBoardJobExportPosition                                   # noqa: E402
 from kipy.proto.board.board_tasks_pb2 import StartDrcTask                                             # noqa: E402
-from kipy.proto.board.board_types_pb2 import BoardLayer                                                 # noqa: E402
+from kipy.proto.board.board_types_pb2 import BoardLayer, ConstraintAnchor, ConstraintType               # noqa: E402
 from kipy.proto.common import tasks_pb2 as tasks                                                        # noqa: E402
 from kipy.proto.common.commands import editor_commands_pb2 as ec, project_commands_pb2 as pc            # noqa: E402
 from kipy.proto.common.envelope_pb2 import ApiStatusCode                                                # noqa: E402
 from kipy.proto.common.types import base_types_pb2 as bt                                                # noqa: E402
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType                                           # noqa: E402
 from kipy.proto.schematic.schematic_tasks_pb2 import StartErcTask                                       # noqa: E402
-from kipy.schematic_jobs import BOMFieldSettings                                                        # noqa: E402
+from kipy.proto.schematic.schematic_types_pb2 import SchematicLineType                                  # noqa: E402
+from kipy.schematic_jobs import BOMFieldSettings, PlotSettings as SchematicPlotSettings                 # noqa: E402
+from kipy.schematic_types import LocalLabel, SchematicLine                                              # noqa: E402
 
 
 def check(condition, what):
@@ -112,6 +116,13 @@ class Api:
         return self.send(m, ec.EndCommitResponse)
 
 
+def to_current_format(path):
+    """What a scratch file needs to be written to: KiCad opens an older format read-only"""
+    with tempfile.TemporaryDirectory(dir=SCRATCH) as d:
+        subprocess.run([f'{PREFIX}/bin/kicad-cli', path.suffix.removeprefix('.kicad_'), 'upgrade', path], check=True, capture_output=True,
+                       env=dict(os.environ, KICAD_CONFIG_HOME=d, XDG_DATA_HOME=d, LD_LIBRARY_PATH=f'{PREFIX}/lib'))
+
+
 class Server(Api):
     """kicad-cli api-server on a copy of a project"""
     def __init__(self, project, document=None):
@@ -123,6 +134,8 @@ class Server(Api):
         env = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
         env.update(KICAD_CONFIG_HOME=f'{self.dir}/cfg', XDG_DATA_HOME=f'{self.dir}/data', TMPDIR=str(self.dir),
                    LD_LIBRARY_PATH=f'{PREFIX}/lib')
+        for kind in 'sch', 'pcb':
+            to_current_format(self.project.with_suffix(f'.kicad_{kind}'))
         self.process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', self.socket, self.project],
                                         env=env, stdout=open(self.log, 'w'), stderr=subprocess.STDOUT)
         wait(lambda: self.socket.exists() or self.process.poll() is not None, 'the server')
@@ -157,6 +170,10 @@ class Bed(Api):
             subprocess.run(['python3', REPO / 'agent-loop/bed.py', 'up', DEMOS / project, '--name', self.name, *options],
                            env=self.env, check=True, stdout=log, stderr=log)
         super().__init__(self.beds / self.name / 'tmp/kicad/api.sock')
+        self.dir = self.beds / self.name / 'files'
+
+    def open(self, kind):
+        """Both editors are open already"""
 
     def bed(self, *arguments):
         return subprocess.run(['python3', REPO / 'agent-loop/bed.py', arguments[0], self.name, *map(str, arguments[1:])],
@@ -286,7 +303,8 @@ def jobs_see_edits(api, board, sch, directory, file):
     check('4711R' in (directory / 'b.csv').read_text(), 'BOM has it')
     api.k.update_board_from_schematic()
     check(footprint(board, 'R8').value_field.text.value == '4711R', 'the board is updated from it')
-    check('4711R' not in file.read_text(), 'which is not in the file')
+    if not os.environ.get('KICAD_BED_AUTOSAVE'):
+        check('4711R' not in file.read_text(), 'which is not in the file')
 
 
 def jobs_use_open_document():
@@ -295,6 +313,55 @@ def jobs_use_open_document():
         s.open(bt.DOCTYPE_PCB)
         s.open(bt.DOCTYPE_SCHEMATIC)
         jobs_see_edits(s, s.board, s.sch, s.dir, s.project.with_suffix('.kicad_sch'))
+    finally:
+        s.close()
+
+
+def jobs_leave_variant_and_variables():
+    """What a job exports is up to its variant; the open project keeps the shown one and its text variables"""
+    s = Server(SMALL)
+    try:
+        s.open(bt.DOCTYPE_PCB)
+        s.open(bt.DOCTYPE_SCHEMATIC)
+        board, sch = s.board, s.sch
+        for doc in board, sch:
+            doc.add_variant('Lite')
+            doc.set_current_variant('Lite')
+        r8 = next(y for y in sch.get_symbols() if y.reference_field.text.value == 'R8')
+        lite = r8.proto.variants.variants.add(name='Lite', attributes=r8.proto.attributes)
+        lite.fields['Value'] = '22K-Lite'
+        sch.update_items(r8)
+
+        def variables():
+            return dict(board.get_project().get_text_variables().variables)
+
+        before, fields = variables(), BOMFieldSettings()
+        fields.preset_name = 'Grouped By Value'
+        on_board, on_sheets = PlotSettings(), SchematicPlotSettings()
+        on_board.layers = [BoardLayer.BL_F_Cu]
+        for ii, name in enumerate(['Lite', '< Default >', '']):
+            out = s.dir / f'variant{ii}'
+            out.mkdir()
+            on_board.variant = on_sheets.variant = name
+            for job in (lambda: board.export_gerbers(str(out), on_board),
+                        lambda: board.export_position(str(out / 'x.pos'), PositionExportSettings(
+                            RunBoardJobExportPosition(variant=name))),
+                        lambda: sch.export_svg(str(out), on_sheets),
+                        lambda: sch.export_bom(str(out / 'x.csv'), fields, variant_name=name),
+                        lambda: sch.export_netlist(str(out / 'x.net'), variant_name=name)):
+                result = job()
+                check(result.succeeded, f'{name!r}: {result.message or "exported"}')
+                check(variables() == before, f'text variables: {variables()}')
+                check(sch.get_current_variant() == board.get_current_variant() == 'Lite', 'Lite is still shown')
+            # A netlist has all variants
+            texts = {'BOM': (out / 'x.csv').read_text(), 'plot': ''.join(f.read_text() for f in out.rglob('*.svg'))}
+            for what, text in texts.items():
+                check(('22K-Lite' in text) == (name == 'Lite'), f'{what} of {name!r}')
+        result = sch.export_netlist(str(s.dir / 'x.net'), variant_name='Nope')
+        check(not result.succeeded and "'Nope'" in result.message and "'Lite'" in result.message, result.message)
+        on_board.variant = 'Nope'
+        result = board.export_gerbers(str(s.dir), on_board)
+        check(not result.succeeded and "'Nope'" in result.message and "'Lite'" in result.message, result.message)
     finally:
         s.close()
 
@@ -759,8 +826,232 @@ def w_rename_nets():
         b.close()
 
 
+def constrain(board, *members):
+    c = Constraint()
+    c.type = ConstraintType.CT_PARALLEL
+    for member in members:
+        c.proto.members.add(item=member.id, anchor=ConstraintAnchor.CA_WHOLE)
+    return board.create_items(c)[0]
+
+
+def two_lines(board):
+    lines = []
+    for y in 10, 20:
+        line = BoardSegment()
+        line.layer = BoardLayer.BL_Dwgs_User
+        line.start, line.end = Vector2.from_xy_mm(200, y), Vector2.from_xy_mm(220, y)
+        lines.append(line)
+    return board.create_items(lines)
+
+
+def check_constraints(start, can_undo):
+    """A constraint goes with the last of its items, deleted by an agent or by hand, and comes back with them"""
+    api = start(SMALL)
+    try:
+        api.open(bt.DOCTYPE_PCB)
+        board = api.board
+        a, b = two_lines(board)
+        constrain(board, a, b)
+        shapes = footprint(board, 'R8').definition.shapes[:2]
+        constrain(board, *shapes)
+        whole = board.get_as_string()
+
+        def left(count, what):
+            check(len(board.get_constraints()) == count, what)
+
+        def undone_and_redone(what, steps=1):
+            for keys, count in ('', 1), ('ctrl+z', 2), ('ctrl+y', 1), ('ctrl+z', 2):
+                for _ in range(steps if keys else 0):
+                    api.key(keys, 'PCB Editor')
+                left(count, f'{what}: {"back" if count == 2 else "gone"} {keys}')
+            check(board.get_as_string() == whole, 'all is as before')
+
+        def deleted(what, *requests):
+            commit = board.begin_commit()
+            for items in requests:
+                board.remove_items(items)
+            board.drop_commit(commit)
+            check(board.get_as_string() == whole, f'{what}, the commit dropped: back')
+            if can_undo:
+                commit = board.begin_commit()
+                for items in requests:
+                    board.remove_items(items)
+                board.push_commit(commit, 'Delete')
+                undone_and_redone(f'{what} in a commit')
+                for items in requests:
+                    board.remove_items(items)
+                undone_and_redone(what, len(requests))
+
+        deleted('both items', [a, b])
+        deleted('one item, then the other', [a], [b])
+        deleted('lines of a part', shapes)
+        deleted('the part', footprint(board, 'R8'))
+
+        commit = board.begin_commit()
+        move(board, 'R8', 1_000_000)
+        board.remove_items([a, b])
+        board.push_commit(commit, 'Several')
+        left(1, 'between lines of a part that was moved in the commit: still there')
+        if not can_undo:
+            board.remove_items(shapes[0])
+            left(1, 'one of two items deleted: it stays')
+            board.remove_items(shapes[1])
+            left(0, 'both deleted: gone')
+            return
+        undone_and_redone('several edits in a commit')
+        board.clear_selection()
+        board.add_to_selection([a, b])
+        api.key('Delete', 'PCB Editor')
+        undone_and_redone('both items by hand')
+    finally:
+        api.close()
+
+
+def constraints_go_with_their_items():
+    check_constraints(Server, False)
+
+
+def w_constraints_go_with_their_items():
+    check_constraints(Bed, True)
+
+
+REUSED = 'complex_hierarchy/complex_hierarchy.kicad_pro'       # One sheet used twice
+
+
+def every_reference(sch):
+    """{(sheet, symbol): reference}"""
+    return {(sheet.path.proto.path_human_readable, y.id.value): y.reference_field.text.value
+            for sheet in sch.iter_sheets() for y in sch.for_sheet(sheet).get_symbols()}
+
+
+def w_person_renumbers_a_sheet():
+    """The page number of a sheet changed by the person while a client's commit is open"""
+    b = Bed(REUSED)
+    try:
+        sch, eyes = b.sch, Api(b.socket, 'eyes')
+        b.board.get_footprints()        # Answered when the last window is there
+        b.bed('click', 700, 400, '--window', 'Schematic Editor')
+
+        def renumber(number):
+            b.key('alt+e', 'Schematic Editor')
+            for key in 'Up', 'Up', 'Return':        # The last but one of the menu
+                b.key(key)
+            wait(lambda: 'Edit Sheet Page Number' in b.bed('windows'), 'the dialog', 10)
+            b.key('ctrl+a', 'Edit Sheet Page Number')
+            b.bed('type', number)
+            b.key('Return', 'Edit Sheet Page Number')
+
+        def state():
+            sheets = {i.path.proto.path_human_readable: (i.name, i.proto.page_number) for i in eyes.sch.iter_sheets()}
+            return sheets, next(y for y in eyes.sch.get_symbols() if y.id == part.id).value_field.text.value
+        part = eyes.sch.get_symbols()[0]
+        before = state()
+
+        commit = sch.begin_commit()
+        part.value_field.text.value = '4711'
+        sch.update_items(part)
+        renumber('7')
+        sch.push_commit(commit, 'Value')
+        sheets, value = after = state()
+        check(sheets['/'][1] == '7' and value == '4711', 'the top-level sheet has the number, the commit on it went on')
+        for keys, expected in ('ctrl+z', (before[0] | {'/': sheets['/']}, before[1])), ('ctrl+z', before), \
+                              ('ctrl+y', None), ('ctrl+y', after), ('ctrl+z', None), ('ctrl+z', before):
+            b.key(keys, 'Schematic Editor')
+            check(expected in (None, state()), keys)
+
+        child = sch.get_sheet_symbols()[0]
+        commit = sch.begin_commit()
+        child.name_field.text.value = 'renamed'
+        sch.update_items(child)
+        eyes.sch.clear_selection()
+        eyes.sch.add_to_selection(child)
+        renumber('9')
+        refused(lambda: sch.push_commit(commit, 'Name'), 'the commit has ended')
+        check(('renamed', '9') in state()[0].values(), 'a sheet that the commit has changed: the commit ended, both edits are there')
+        b.key('ctrl+z', 'Schematic Editor')
+        check('renamed' in [name for name, _ in state()[0].values()] and '9' not in [n for _, n in state()[0].values()],
+              "ctrl+z takes back the person's")
+        b.key('ctrl+z', 'Schematic Editor')
+        check(state() == before, "then the client's")
+    finally:
+        b.close()
+
+
+def w_drags():
+    """Wires and labels dragged through the API, and by the person after a client selected them"""
+    b = Bed(REUSED)
+    try:
+        sch = b.sch.for_sheet(next(iter(b.sch.iter_sheets())))
+        b.board.get_footprints()        # Answered when the last window is there
+        b.bed('click', 700, 400, '--window', 'Schematic Editor')
+        left, corner, below, end = (Vector2.from_xy_mm(x * 1.27, y * 1.27) for x, y in ((84, 30), (100, 30), (100, 46), (116, 30)))
+
+        def wire(start, end):
+            w = SchematicLine()
+            w.type, w.start, w.end = SchematicLineType.SLT_WIRE, start, end
+            return w
+
+        def by_hand(item):
+            b.bed('click', 700, 500, '--window', 'Schematic Editor')    # Nothing there, and it is dragged from here
+            sch.clear_selection()
+            sch.add_to_selection(item)
+            b.key('g', 'Schematic Editor')
+            b.bed('click', 1100, 200, '--window', 'Schematic Editor')
+            time.sleep(1)
+
+        now = lambda item: sch.get_items_by_id(item.id)[0]
+        ends = lambda item: (now(item).start, now(item).end)
+        label = LocalLabel()
+        label.position, label.text.value = corner, 'CORNER'
+        first, second, label = sch.create_items([wire(left, corner), wire(corner, below), label])
+        for how, drag in ('through the API', lambda: sch.move_items(label, Vector2.from_xy_mm(5.08, -5.08))), \
+                         ('by the person', lambda: by_hand(label)):
+            drag()
+            check(now(label).position != corner and ends(first) == (left, corner) and ends(second) == (corner, below),
+                  f'a label dragged off a corner {how}: the corner stays')
+            b.key('ctrl+z', 'Schematic Editor')
+            check(now(label).position == corner, 'undone')
+        sch.remove_items([first, second, label])
+        line = sch.create_items(wire(left, end))[0]
+        by_hand(line)
+        moved = ends(line)
+        check(moved[0] != left and moved[1] - moved[0] == end - left, 'a wire dragged by the person')
+    finally:
+        b.close()
+
+
+def w_paste_after_a_deleted_sheet():
+    """A sheet deleted through the API, something pasted by the person, both undone.
+    Not in TESTS: KiCad's paste throws away the references on deleted sheets (issue 900022)"""
+    b = Bed(REUSED)
+    try:
+        sch = b.sch
+        before = every_reference(sch)
+        assert len({sheet for sheet, _ in before}) == 3
+        sch.clear_selection()
+        sch.add_to_selection(sch.get_symbols()[0])
+        b.key('ctrl+c', 'Schematic Editor')
+        sch.clear_selection()
+        sch.remove_items(sch.get_sheet_symbols()[0])
+        check(len({sheet for sheet, _ in every_reference(sch)}) == 2, 'one of the two uses of a sheet is deleted')
+        deleted = every_reference(sch)
+        b.key('ctrl+v', 'Schematic Editor')
+        b.bed('click', 700, 400, '--window', 'Schematic Editor')
+        time.sleep(1)
+        check(len(every_reference(sch)) == len(deleted) + 1, 'a symbol is pasted')
+        b.key('Escape', 'Schematic Editor')
+        b.key('ctrl+z', 'Schematic Editor')
+        check(every_reference(sch) == deleted, 'undone')
+        b.key('ctrl+z', 'Schematic Editor')
+        after = every_reference(sch)
+        check(after == before, 'the sheet is back with its references: '
+              + str({k: (v, after.get(k)) for k, v in before.items() if after.get(k) != v}))
+    finally:
+        b.close()
+
+
 def small_board(name, parts, copper):
-    """A project with a board of our own, of parts with one pad: {reference: (net, x, y)}.  Library T has footprints R and S"""
+    """A project with a board of our own, of parts with one pad: {reference: (net, x, y)}.  Library T has footprints R, S and L"""
     project = SCRATCH / name / Path(SMALL).parent
     shutil.copytree(DEMOS / Path(SMALL).parent, project)
 
@@ -773,12 +1064,13 @@ def small_board(name, parts, copper):
         f'(kicad_pcb {head} (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (25 "Edge.Cuts" user))\n'
         + '\n'.join(items + copper) + ')\n')
     (project / 'T.pretty').mkdir()
-    for footprint_name, size in (('R', 1), ('S', 1.5)):
+    for footprint_name, size in (('R', 1), ('S', 1.5), ('L', 10)):
         (project / f'T.pretty/{footprint_name}.kicad_mod').write_text(
             f'(footprint "{footprint_name}" {head} (layer "F.Cu") (property "Reference" "REF**" (at 0 0) (layer "F.SilkS"))'
             f' {pad(size)})\n')
-    (project / 'fp-lib-table').write_text('(fp_lib_table (version 7) (lib (name "T") (type "KiCad")'
-                                          ' (uri "${KIPRJMOD}/T.pretty") (options "") (descr "")))\n')
+    table = project / 'fp-lib-table'
+    table.write_text(table.read_text().rstrip().removesuffix(')')
+                     + '(lib (name "T") (type "KiCad") (uri "${KIPRJMOD}/T.pretty") (options "") (descr "")))\n')
     return project / Path(SMALL).name
 
 
@@ -818,6 +1110,69 @@ def split_net_and_other_footprints():
         check(footprint(s.board, 'R4').definition.id.name == 'S', 'with the other footprints')
     finally:
         s.close()
+
+
+def check_copper_under_new_parts(start, can_undo):
+    """New parts of an update leave alone the copper outside the board that they could land on.
+    Two places are known: under the middle of the outline, and the corner of the page"""
+    copper = ['(gr_rect (start 100 100) (end 150 150) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))']
+    for x, y in ((125, 160), (5, 5)):
+        for side, net in ((-1, ' (net "/A")'), (1, '')):
+            copper += [f'(via (at {x + 2 * side} {y - 2}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu"){net})',
+                       f'(segment (start {x + side} {y + 2}) (end {x + 3 * side} {y + 2}) (width 0.2) (layer "F.Cu"){net})']
+    parts = {'R1': ('/A', 110, 110), 'R2': ('/A', 120, 110)}
+    api = start(small_board(f'under-new-parts-{start.__name__}', parts, copper))
+    try:
+        api.open(bt.DOCTYPE_PCB)
+        api.open(bt.DOCTYPE_SCHEMATIC)
+        board, wrong = api.board, []
+
+        def nets():
+            return copper_nets(board)
+
+        def place():
+            return {f.id.value: (f.position.x / 1e6, f.position.y / 1e6) for f in board.get_footprints()}
+
+        def look(when):
+            changed = [(before[i], net) for i, net in nets().items() if net != before[i]]
+            print(f'     {when}: nets changed: {changed}')
+            wrong.extend([when] if changed or len(nets()) != len(before) else [])
+        before = nets()
+        assert sorted(before.values()) == 4 * [''] + 4 * ['/A']
+        new = {part: (net, 'R') for part, (net, _, _) in parts.items()} | {'N1': ('/N', 'L')}
+        keep = ForwardAnnotationSettings()
+        keep.delete_extra_footprints = False        # Those of the netlist are not in the schematic
+        for source, update in (('netlist', lambda: import_small(board, api.dir, new).proto),
+                               ('schematic', lambda: api.k.update_board_from_schematic(keep))):
+            result = update()
+            print(f'     {result.new_footprint_count} new parts from the {source}')
+            # A server has only the project's own libraries
+            assert result.new_footprint_count > (10 if source == 'schematic' else 0), result.report
+            look(f'{source}: updated')
+            if can_undo:
+                landed = place()
+                api.undo(board, id=result.commit_id)
+                look(f'{source}: undone')
+                api.redo(board, id=result.commit_id)
+                look(f'{source}: redone')
+                wrong.extend(['place after redo'] if place() != landed else [])
+                api.undo(board, id=result.commit_id)
+                look(f'{source}: undone again')
+                api.redo(board, id=result.commit_id)
+            board.save()
+            board.revert()
+            look(f'{source}: saved and loaded')
+        check(not wrong, f'all copper kept its net: {wrong}')
+    finally:
+        api.close()
+
+
+def new_parts_over_copper():
+    check_copper_under_new_parts(Server, False)
+
+
+def w_new_parts_over_copper():
+    check_copper_under_new_parts(Bed, True)
 
 
 def plane_before_its_parts():
@@ -967,8 +1322,13 @@ def w_changes_on_opening():
     finally:
         b.close()
     # Settings that are kept in the project since KiCad 6
-    b = Bed(small_board('outdated', {}, ['(setup (user_trace_width 0.3) (defaults (edge_clearance 0.5)))']),
-            '--keep-format')
+    outdated = small_board('outdated', {}, ['(setup (user_trace_width 0.3) (defaults (edge_clearance 0.5)))'])
+    file, current = outdated.with_suffix('.kicad_pcb'), SCRATCH / 'current.kicad_pcb'
+    shutil.copy(file, current)
+    to_current_format(current)      # which moves them.  With just its version number the file can be edited, and has them still
+    version = re.compile(r'\(version \d+\)')
+    file.write_text(version.sub(version.search(current.read_text())[0], file.read_text(), count=1))
+    b = Bed(outdated, '--keep-format')
     try:
         u = b.unsaved(b.board)
         check(u.other_opening_changes and not (u.changes or u.other_api_changes or u.other_user_changes),
@@ -1192,9 +1552,12 @@ def w_answers_in_any_window_state():
         b.close()
 
 
-TESTS = [rename_nets_headless, jobs_use_open_document, quit_server, quit_during_drc, commit_ends_with_client,
+TESTS = [rename_nets_headless, jobs_use_open_document, jobs_leave_variant_and_variables,
+         constraints_go_with_their_items, w_constraints_go_with_their_items,
+         w_person_renumbers_a_sheet, w_drags, quit_server, quit_during_drc, commit_ends_with_client,
          saved_then_dropped, whole_hierarchy, refill_in_commit_headless, split_net_and_other_footprints,
-         plane_before_its_parts, w_jobs_use_open_document, w_keys_after_jobs,
+         plane_before_its_parts, new_parts_over_copper, w_new_parts_over_copper,
+         w_jobs_use_open_document, w_keys_after_jobs,
          w_undo_commits, w_user_changes_counted, w_saved_then_dropped, w_unsaved_changes_of_the_person,
          w_undo_in_symbol_editor, w_refill_in_commit, w_rename_nets, w_updates_undone_and_redone,
          w_updates_and_fills_have_ids, w_changes_on_opening,

@@ -147,6 +147,12 @@ with sch.edit('Both') as e: e.set('R201', value='2K')
 with sch.edit('One') as e: e.set('R201', variant='Lite', dnp=True)
 print(*(f'{p.ref} {p.value} {p.variants()}' for p in sch.parts() if p.ref in ('R201', 'R301')))
 '''
+# A part placed on it shows on both uses, and is numbered in each
+NUMBERED = '''
+with sch.edit('Place', sheet='ampli_ht_vertical') as e: e.place('Device:LED', (254, 50.8), ref='D209')
+with sch.edit('Number') as e: e.set(next(p for p in sch.parts('ampli_ht_horizontal') if p.ref == 'D?'), new_ref='D309')
+print(*(f'{p.ref}:{p.sheet.name}' for p in sch.parts() if p.lib == 'Device:LED'))
+'''
 # Another hand changes the part while our edit of it is under way
 MEANWHILE = '''
 with sch.edit('Mine') as e:
@@ -530,6 +536,9 @@ def sheet_twice(out):
                  'other use of the sheet: /ampli_ht_horizontal/DRIVE')
         run.says('as the netlist says', run.kc('nets', '*DRIVE'), '/ampli_ht_vertical/DRIVE: P201.1 R201.2', '/ampli_ht_horizontal/DRIVE: P301.1 R301.2')
         run.says('a part of one use is edited in both', run.kc('py', stdin=USES), "R201 2K [\"'Lite': DNP\"] R301 2K []")
+        run.says('a part placed in one use is numbered in both', run.kc('py', stdin=NUMBERED),
+                 "D? LED on page 3 'ampli_ht_horizontal', another use of this sheet: it still needs a reference there",
+                 'D209:ampli_ht_vertical D309:ampli_ht_horizontal')
         for ref, theirs in ('R201', '7K'), ('R301', '8K'):
             r = run.kc('py', code=1, stdin=MEANWHILE.replace('REF', ref).replace('THEIRS', theirs)) + run.kc('parts', 'R201', 'R301')
             run.says(f'what another changed meanwhile stays, {ref}', r, f'{ref} was changed in the editor', f'R201  {theirs}', f'R301  {theirs}')

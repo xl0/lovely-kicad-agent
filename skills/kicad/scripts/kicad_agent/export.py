@@ -22,7 +22,7 @@ KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'netlist')
 
 def pick_variant(session, kinds, asked):
     """The design variant to export, by the name that jobs take, and a line that tells it: none in a project without variants.
-    KiCad does not refuse a name it does not know, it exports the default variant."""
+    Looks first: KiCad refuses a name it does not know, but does not tell which there are."""
     documents = session.documents()
     known = {d.name: [v.name for v in d.api.get_variants()] for d in documents}
     every = sorted({n for of in known.values() for n in of})
