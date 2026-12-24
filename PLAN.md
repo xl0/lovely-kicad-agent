@@ -37,11 +37,10 @@ Decisions (user, 2026-12-23):
 - [ ] Files, branch `files` (first state recorded, being reviewed): edits save themselves; an outside change (git checkout)
       reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
-- [x] Skill: open, look, select, edit, check, sync, export; now on `dist/agent`
-- [ ] Skill: `DescribeSelection`, `CaptureView`/`RenderArea`; `kc undo` and jobs on the open document from `live`, so that only
-      `kc save` writes the file;
-      read-only and conversion as KiCad says (now told from the files' format);
-      saving unasked once KiCad saves by itself
+- [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export; only `kc save` writes files. Parts are dragged
+      with their wires in the schematic
+- [ ] Skill, after `files` and `route`: read-only and conversion as KiCad says (now told from the files' format); saving unasked
+      once KiCad saves by itself; routing, dragging and wiring by KiCad
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes-tested`; to come:
       the reviews' fixes, `files`, `route`
@@ -52,9 +51,8 @@ Decisions (user, 2026-12-23):
       trusted yet) with their authors. Until then `next` (published) is not for real projects. Random runs mix API edits
       with a person's
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
-- [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it
 - [ ] All of it together on a copy of a real board
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
-- [ ] In work: the build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
+- [x] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
 - [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
 - [ ] Try it from a second harness (pi)

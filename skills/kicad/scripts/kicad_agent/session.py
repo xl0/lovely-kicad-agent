@@ -4,33 +4,37 @@ Every connection to KiCad is made here. The rules this file enforces:
 - an open project is edited through the KiCad that has it, never through its files (`connect`, `start`);
 - edits are collected first and sent in one go, one undo step, dropped whole if any fails (`Edit`);
 - what the person changed since we read it is not overwritten (`Edit`);
-- the person's documents are saved only when they said so (`may_save`).
+- only `save` writes a project's files, the person's only when they said so (`may_save`);
+- every change of ours is an undo step that `undo` takes back, unless something else changed since (`Steps`).
 """
-import contextlib
+import copy
 import glob
 import hashlib
+import json
 import os
 import re
 import shutil
 import socket as socket_module
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 
 from kipy import KiCad
-from kipy.errors import ApiError
+from kipy.common_types import Commit
+from kipy.errors import ApiError, ConnectionError
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import editor_commands_pb2
-from kipy.proto.common.types.base_types_pb2 import DocumentType, FrameType
+from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
-REPO = os.path.realpath(os.path.join(os.path.dirname(os.path.realpath(__file__)), '../../../..'))
-PREFIX = os.environ.get('KICAD_AGENT_PREFIX') or f'{REPO}/dist/agent'
+PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
+if not all(hasattr(editor_commands_pb2, m) for m in ('GetUnsavedChanges', 'RenderArea')):
+    sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `next`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
-CLIENT = 'kicad-agent'  # one name for all our clients: KiCad lets a name hold one commit at a time, so they queue up,
-                        # and one that died with a commit open can be cleaned up after
+CLIENT = 'kicad-agent'  # one name for all our clients: KiCad lets a name hold one commit at a time, so they queue up
 PCB, SCH = DocumentType.DOCTYPE_PCB, DocumentType.DOCTYPE_SCHEMATIC
 EDITOR = {PCB: FrameType.FT_PCB_EDITOR, SCH: FrameType.FT_SCHEMATIC_EDITOR}
 SUFFIX = {PCB: '.kicad_pcb', SCH: '.kicad_sch'}
@@ -56,6 +60,9 @@ def client_at(path):
             try:
                 return send(command, response_type)
             except ApiError as e:
+                if e.code == ApiStatusCode.AS_UNHANDLED:
+                    raise ApiError(f'KiCad has nobody to answer {type(command).__name__}: that editor is closed, or it is another KiCad '
+                                   'than this skill is for (references/setup.md)', code=e.code) from None
                 if e.code != ApiStatusCode.AS_BUSY:
                     raise
                 if time.time() > end:
@@ -89,7 +96,7 @@ def find_project(given=None):
 
 
 def running():
-    """[(socket, client, {project: {document types open}})] of every KiCad that answers."""
+    """[(socket, client, {project: {SCH and PCB, if open}})] of every KiCad that answers."""
     found = []
     paths = glob.glob(f'{SOCKETS}/*.sock')
     if os.environ.get('KICAD_API_SOCKET'):
@@ -100,29 +107,42 @@ def running():
                 continue
         client = client_at(path)
         projects = {}
-        for kind in (SCH, PCB):
+        for kind in (DocumentType.DOCTYPE_PROJECT, SCH, PCB):
             try:
                 documents = client.get_open_documents(kind)
             except ApiError:  # no such editor open
                 continue
             for d in documents:
-                projects.setdefault(os.path.realpath(f'{d.project.path}/{d.project.name}'), set()).add(kind)
+                projects.setdefault(os.path.realpath(f'{d.project.path}/{d.project.name}'), set()).update({kind} & {SCH, PCB})
         found.append((path, client, projects))
     return found
+
+
+def install_of(path):
+    """The install directory of the KiCad that listens at a socket, if it has bindings; else None."""
+    with socket_module.socket(socket_module.AF_UNIX) as s:
+        s.connect(path)
+        pid, _, _ = struct.unpack('3i', s.getsockopt(socket_module.SOL_SOCKET, socket_module.SO_PEERCRED, 12))
+    try:
+        program = os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')  # built anew since it was started
+    except OSError:  # out of sight of an agent in a container
+        return None
+    prefix = os.path.dirname(os.path.dirname(program))
+    return prefix if os.path.isdir(f'{prefix}/python/kipy') else None
 
 
 # The rules about files, all of them here.
 # 1. The open document is the one source of truth. An open project is edited through KiCad's API and never through its
 #    files, by nobody: nothing in this package writes them, and `refusal` keeps a second KiCad off them.
-# 2. What reads files (git, kicad-cli) sees the document only after `Session.flush`.
+# 2. What reads files (git, kicad-cli) sees the document only after `Document.save`, and nothing else saves.
 # 3. A document in an older format than this KiCad writes is read-only: saving would convert it, and the KiCad it is from could
 #    not open it any more. Only the person decides that (`start` with convert). `Document.read_only` is to be KiCad's own answer once it has one.
 # 4. Until KiCad saves by itself, saving in the person's KiCad is theirs to decide (`may_save`). To go when it does.
 
 def may_save(document, asked):
     if not document.session.headless and not asked:
-        raise Problem(f"the {document.name} is open in the person's KiCad with unsaved edits, maybe theirs too: "
-                      'saving is for them to say. Once they have: `kc save --asked`')
+        raise Problem(f"nothing more saved: the {document.name} is open in the person's KiCad, and saving is for them to say. Unsaved there: "
+                      f'{document.unsaved()}. Once they agreed: `kc save --asked`')
 
 
 def older_files(project, kind, version):
@@ -166,8 +186,8 @@ def connect(project=None):
 
 def refusal(project):
     return (f'{project} is locked ({", ".join(map(os.path.basename, locks(project)))}): a KiCad this cannot reach has it, '
-            'and two on the same files overwrite each other. Ask the person to turn on Preferences > Plugins > KiCad API '
-            'and open the schematic or board editor. If no KiCad runs (it crashed), they can delete the lock files.')
+            'and two on the same files overwrite each other. Ask the person to turn on Preferences > Plugins > KiCad API. '
+            'If no KiCad runs (it crashed), they can delete the lock files.')
 
 
 def configuration():
@@ -199,18 +219,12 @@ def start(project=None, window=False):
         return connect().open()
     try:
         return connect(project).open()
+    except Busy:
+        raise
     except Problem:
         pass
     if locks(project):
-        # A project manager with no editor open does not say which project it has. Let it open an editor, and look.
-        for path, client, projects in running():
-            if not projects:
-                with contextlib.suppress(ApiError):
-                    client.open_editor(EDITOR[SCH])
-        try:
-            return connect(project).open()
-        except Problem:
-            raise Problem(refusal(project)) from None
+        raise Problem(refusal(project))
     binary = f'{PREFIX}/bin/{"kicad" if window else "kicad-cli"}'
     if not os.path.exists(binary):
         raise Problem(f'no KiCad at {PREFIX}: set KICAD_AGENT_PREFIX to its install directory')
@@ -251,11 +265,7 @@ def stop(project=None, discard=False):
     unsaved = [d.name for d in session.documents() if d.modified()]
     if unsaved and not discard:
         raise Problem(f'unsaved edits in {" and ".join(unsaved)}: `kc save`, or `kc stop --discard`')
-    # The API has no request to end it (docs/api-wishlist.md)
-    for pid in filter(str.isdigit, os.listdir('/proc')):
-        with contextlib.suppress(OSError), open(f'/proc/{pid}/cmdline', 'rb') as f:
-            if session.socket.encode() in f.read().split(b'\0'):
-                os.kill(int(pid), 15)
+    session.client.quit_server(force=discard)
     while os.path.exists(session.socket):
         time.sleep(0.05)
 
@@ -273,12 +283,24 @@ class Session:
         self.documents()
         return self
 
-    def flush(self, asked=False):
-        """Brings the files on disk up to the open documents. Returns [(document name, whether there was anything to write)]."""
-        return [(d.name, d.save(asked)) for d in self.documents()]
+    @property
+    def steps(self):
+        return Steps(self)
 
     def documents(self):
+        """The project's schematic and board, their editors opened if they are closed."""
         return [self._document(kind) for kind in (SCH, PCB) if os.path.exists(self.project + SUFFIX[kind])]
+
+    def opened(self):
+        """Those of them that are open."""
+        found = []
+        for kind in (SCH, PCB):
+            try:
+                self.client.get_open_documents(kind)
+            except ApiError:
+                continue
+            found.append(self._document(kind))
+        return found
 
     def _document(self, kind):
         if kind not in self._documents:
@@ -334,14 +356,24 @@ class Document:
     def seen(self, items):
         """Remembers items as read, so that an edit can tell whether the person changed them since."""
         for i in items:
-            copy = type(i.proto)()
-            copy.CopyFrom(i.proto)
-            self._read[i.id.value] = copy
+            self._read[i.id.value] = copy.deepcopy(i.proto)
         return items
 
     def modified(self):
-        # Nothing here edits a read-only document; some KiCads call one modified as soon as it is open
-        return self.api.is_document_modified() and not (self.session.headless and self.read_only())
+        return self.api.is_document_modified()
+
+    def unsaved(self):
+        """What is unsaved and whose, in words; '' if nothing is. Without a window it is ours."""
+        u = self.api.get_unsaved_changes()
+        told = []
+        for who, ours, more in ('through the API', True, u.other_api_changes), ('by the person', False, u.other_user_changes):
+            changes = [c for c in u.changes if c.by_api == ours]
+            if changes:
+                names = [('undone: ' if c.undone else '') + repr(c.message) for c in changes if c.message]
+                told.append(f'{len(changes)} {who} (' + ', '.join(names[:5] + ['...'] * (len(names) > 5)) + ')')
+            if more:
+                told.append(f'{"more " if changes else ""}changes {who}')
+        return ', '.join(told)
 
     @property
     def kind(self):
@@ -366,18 +398,6 @@ class Document:
         if left := self._older():
             raise Problem('not converted: ' + ', '.join(map(os.path.basename, left)))
 
-    def for_jobs(self):
-        """`api`, ready for KiCad's jobs: plots, netlist, fabrication files. With a window they see the document as it is. Without
-        one they read the file, and only once until the document is closed (docs/api-wishlist.md): so save and reopen it.
-        To be `self.api` and nothing else once jobs take the open document: only `save` should write the file."""
-        if self.session.headless and not self.read_only():
-            if self.save():
-                print(f'(the {self.name} was saved for this: without a window KiCad reads the file)', file=sys.stderr)
-            self.session.client.close_document(self.api.document)
-            self.session.client.open_document(self.session.project + SUFFIX[self.kind], self.kind)
-            self.api = self.session.client.get_board() if self.kind == PCB else self.session.client.get_schematic()
-        return self.api
-
     def save(self, asked=False):
         """Writes the document to disk; False if there was nothing to write."""
         if not self.modified():
@@ -388,6 +408,73 @@ class Document:
         return True
 
 
+class Steps:
+    """The undo steps we made in a project, for `undo`: in a file, since each `kc` is a process of its own. What one process
+    did belongs together (a net renamed in the schematic, and the board brought along)."""
+
+    def __init__(self, session):
+        self.session = session
+        session.client.ping()  # brings the token, which is another when KiCad was started anew and has forgotten its undo steps
+        key = f'{session.project} {session.client._client._kicad_token}'
+        self.path = f'{SOCKETS}/steps-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json'
+        self.done, self.undone = [], []  # groups, the last one last: [process, [[kind of document, commit id, message], ...]]
+        if os.path.exists(self.path):
+            with open(self.path) as f:
+                self.done, self.undone = json.load(f)
+
+    def _write(self):
+        with open(f'{self.path}.{os.getpid()}', 'w') as f:
+            json.dump([self.done[-100:], self.undone], f)
+        os.replace(f.name, self.path)
+
+    def add(self, document, commit, message):
+        if document.session.headless:  # has no undo
+            return
+        if not self.done or self.done[-1][0] != os.getpid():
+            self.done.append([os.getpid(), []])
+        self.done[-1][1].append([document.kind, commit, message])
+        self.undone = []
+        self._write()
+
+    def add_last(self, document):
+        """A request that makes its undo step itself."""
+        changes = [] if document.session.headless else document.api.get_unsaved_changes().changes
+        if changes and changes[0].by_api and not changes[0].undone and changes[0].id.value not in {s[1] for _, g in self.done for s in g}:
+            self.add(document, changes[0].id.value, changes[0].message)
+
+    def undo(self, redo=False):
+        """Takes back the last group, or with `redo` makes the last one taken back again: all of it or, if something else has changed
+        in one of the documents since, nothing. Returns what was done, in words."""
+        word, source, target = ('redo', self.undone, self.done) if redo else ('undo', self.done, self.undone)
+        if self.session.headless:
+            raise Problem('a KiCad without a window has no undo: make the reverse edit. `kc stop --discard` drops everything since the last save')
+        documents, ours = {d.kind: d for d in self.session.opened()}, {commit for _, group in source for _, commit, _ in group}
+        while source:
+            process, group = source[-1]
+            if any(kind not in documents for kind, *_ in group):
+                raise Problem('the editor of that change was closed since, and its undo steps are gone with it: make the reverse edit')
+            calls = []
+            for kind, commit, message in group if redo else reversed(group):
+                api = documents[kind].api
+                there, back = (api.redo_commit, api.undo_commit) if redo else (api.undo_commit, api.redo_commit)
+                try:
+                    there(Commit(KIID(value=commit)))
+                except (ApiError, Busy) as e:
+                    following = re.search(r'through the API \((\S+)\)', str(e))
+                    if following and following[1] in ours or not redo and 'nothing to undo' in str(e):
+                        continue  # the person did this one already
+                    for again, c, _ in reversed(calls):
+                        again(c)
+                    raise Problem(f'nothing {word}ne: {message!r} in the {documents[kind].name}: {e}. If the change after it is the '
+                                  "person's, ask them; or make the reverse edit") from None
+                calls.append((back, Commit(KIID(value=commit)), f'{word}ne: {message} ({documents[kind].name})'))
+            target.append(source.pop())
+            self._write()
+            if calls:
+                return [told for *_, told in calls]
+        raise Problem(f'nothing to {word} that was done with `kc`')
+
+
 class Edit:
     """A block of edits: one undo step, or nothing. Changes are collected and sent when the block ends, so KiCad is
     never left with a commit open, whatever happens in the block. Subclassed by the schematic's and the board's."""
@@ -396,6 +483,8 @@ class Edit:
         document.writable()
         self.document, self.message = document, message
         self.created, self.updated, self.removed = [], {}, {}  # [(scope, item)], id: (scope, item), id: (scope, item)
+        self.before = []  # [(created, updated, removed, request)]: earlier ones of these, and what to ask KiCad after them (`then`)
+        self.asked = {}  # id: (scope, item) that those requests change
         self.changes = []  # what happened, in words, after the block
         self._open = False
 
@@ -427,8 +516,17 @@ class Edit:
         self.updated.pop(item.id.value, None)
         self.removed[item.id.value] = (scope or self.document.api, item)
 
+    def then(self, request, items, scope):
+        """A change to `items` that KiCad works out itself: `request()` is called when all collected so far is sent, as it is now, and
+        before what follows."""
+        self._check()
+        self.before.append(([(s, copy.deepcopy(i)) for s, i in self.created], {k: (s, copy.deepcopy(i)) for k, (s, i) in self.updated.items()},
+                            self.removed, request))
+        self.asked.update({i.id.value: (scope, i) for i in items})
+        self.created, self.updated, self.removed = [], {}, {}
+
     def empty(self):
-        return not (self.created or self.updated or self.removed)
+        return not (self.created or self.updated or self.removed or self.before)
 
     def finish(self):
         """Last additions before sending."""
@@ -445,7 +543,10 @@ class Edit:
         if self.empty():
             return False
         api, read = self.document.api, self.document._read
-        touched = {**self.updated, **self.removed}
+        rounds = [*self.before, (self.created, self.updated, self.removed, self.within)]
+        ours = {i.id.value for created, *_ in rounds for _, i in created}
+        touched = {**self.asked, **{k: v for _, updated, removed, _ in rounds for k, v in {**updated, **removed}.items()}}
+        touched = {k: v for k, v in touched.items() if k not in ours}
         now = {}
         for scope in {id(s): s for s, _ in touched.values()}.values():
             mine = [i.id for s, i in touched.values() if s is scope]
@@ -455,12 +556,14 @@ class Edit:
                 raise Problem(f'{describe(item)} was changed in the editor since it was read: nothing done, read again')
         commit = self._begin(api)
         try:
-            for call, todo in (('remove_items', self.removed.values()), ('update_items', self.updated.values()),
-                               ('create_items', self.created)):
-                for scope in {id(s): s for s, _ in todo}.values():
-                    getattr(scope, call)([i for s, i in todo if s is scope])
-            self.within()
-            api.push_commit(commit, self.message)
+            for created, updated, removed, request in rounds:
+                for call, todo in ('remove_items', removed.values()), ('update_items', updated.values()), ('create_items', created):
+                    for scope in {id(s): s for s, _ in todo}.values():
+                        getattr(scope, call)([i for s, i in todo if s is scope])
+                request()
+            api.push_commit(commit, self.message, refill_zones=self.document.kind == PCB)
+        except ConnectionError as e:  # that drops the commit, unless it was through already
+            raise Problem(f'{e}. Whether the edit was made is not known: look (`kc status`) before anything else') from None
         except BaseException:
             for _ in range(60):  # left open it would block the person's saving
                 try:
@@ -469,6 +572,7 @@ class Edit:
                 except Busy:
                     pass
             raise
+        self.document.session.steps.add(self.document, commit.id.value, self.message)
         for key in touched:
             read.pop(key, None)
         self.report()
@@ -487,11 +591,7 @@ class Edit:
                 if 'already has a commit' not in str(e):
                     raise
             time.sleep(0.1)
-        # Ours last a second at most. This one was left by a process that died in the middle; dropping needs no id.
-        drop = editor_commands_pb2.EndCommit(action=editor_commands_pb2.CommitAction.CMA_DROP)
-        drop.header.document.CopyFrom(api.document)
-        api.client.send(drop, editor_commands_pb2.EndCommitResponse)
-        return api.begin_commit()
+        raise Busy('another agent is in the middle of an edit of this document. Nothing was changed; try later')
 
 
 def describe(item):
@@ -505,21 +605,28 @@ def describe(item):
 
 
 def state(project=None):
-    """The lines of `kc status`."""
+    """The lines of `kc status`: whose changes are unsaved and what the person sees."""
     lines = []
     here = running()
     for path, client, projects in here:
-        kind = 'no window' if os.path.basename(path).startswith('agent-') else 'window'
         for p, kinds in projects.items():
             session = Session(p, path, client)
-            parts = []
+            lines.append(f'{p}  ({"a KiCad without a window" if session.headless else "open in KiCad"})')
             for k in (SCH, PCB):
                 if k in kinds:
                     d = session._document(k)
-                    parts.append(d.name + (', unsaved edits' if d.modified() else '') + (', read-only: older format' if d.read_only() else ''))
-            lines.append(f'{p}  ({kind}; {"; ".join(parts)})')
+                    try:
+                        unsaved = d.unsaved()
+                    except ApiError as e:  # an older KiCad beside the others
+                        lines.append(f'  {d.name}: {e}')
+                        continue
+                    lines.append(f'  {d.name}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if d.read_only() else ''))
+                    if not session.headless:
+                        lines.append('    the person sees: ' + '; '.join(d.api.get_view().text.splitlines()))
+                elif os.path.exists(p + SUFFIX[k]):
+                    lines.append(f'  {"board" if k == PCB else "schematic"}: its editor is closed')
         if not projects:
-            lines.append(f'a KiCad with no editor open ({kind})')
+            lines.append('a KiCad with no project open')
     if project and os.path.realpath(project) not in {p for _, _, ps in here for p in ps}:
         lines.append(f'{project}  (not open{"; locked: " + ", ".join(map(os.path.basename, locks(project))) if locks(project) else ""})')
     return lines or ['no KiCad with its API on']

@@ -31,9 +31,9 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
 
     for kind in kinds:
         if kind == 'pdf':
-            done(session.sch.for_jobs().export_pdf(f'{out}/{name}.pdf'), f'{out}/{name}.pdf')
+            done(session.sch.api.export_pdf(f'{out}/{name}.pdf'), f'{out}/{name}.pdf')
         elif kind == 'netlist':
-            done(session.sch.for_jobs().export_netlist(f'{out}/{name}.net'), f'{out}/{name}.net')
+            done(session.sch.api.export_netlist(f'{out}/{name}.net'), f'{out}/{name}.net')
         elif kind == 'bom':
             settings = BOMFieldSettings()
             columns = []
@@ -43,20 +43,20 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
                 column.proto.group_by = f not in ('Reference', '${QUANTITY}')
                 columns.append(column)
             settings.fields = columns
-            done(session.sch.for_jobs().export_bom(f'{out}/{name}-bom.csv', settings, exclude_dnp=True, group_symbols=True), f'{out}/{name}-bom.csv')
+            done(session.sch.api.export_bom(f'{out}/{name}-bom.csv', settings, exclude_dnp=True, group_symbols=True), f'{out}/{name}-bom.csv')
         elif kind == 'pos':
             settings = PositionExportSettings()
             settings.side = PositionSide.PS_BOTH
             settings.format = PositionFormat.PF_CSV
             settings.units = Units.U_MM
             settings.single_file = settings.naked_filename = True
-            done(session.pcb.for_jobs().export_position(f'{out}/{name}-pos.csv', settings), f'{out}/{name}-pos.csv')
+            done(session.pcb.api.export_position(f'{out}/{name}-pos.csv', settings), f'{out}/{name}-pos.csv')
         elif kind == 'step':
             settings = Export3DSettings()
             settings.format = Board3DFormat.B3D_STEP
             settings.export_board_body = settings.export_components = True
             settings.include_unspecified = settings.substitute_models = settings.overwrite = True
-            done(session.pcb.for_jobs().export_3d(f'{out}/{name}.step', settings), f'{out}/{name}.step')
+            done(session.pcb.api.export_3d(f'{out}/{name}.step', settings), f'{out}/{name}.step')
         elif kind == 'gerbers':
             d = f'{out}/gerbers'
             if os.path.exists(d):  # a layer that is gone must not stay in the zip
@@ -68,7 +68,7 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings.scale = 1
             settings.plot_reference_designators = True
             settings.subtract_solder_mask_from_silk = True
-            done(session.pcb.for_jobs().export_gerbers(d + '/', settings), d)
+            done(session.pcb.api.export_gerbers(d + '/', settings), d)
             session.pcb.api.export_drill_excellon(d + '/', combine_pth_npth=False)
             with zipfile.ZipFile(f'{out}/{name}-gerbers.zip', 'w', zipfile.ZIP_DEFLATED) as z:
                 for f in sorted(os.listdir(d)):

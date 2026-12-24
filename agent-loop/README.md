@@ -29,14 +29,14 @@ ignored; it comes back by itself, also if the agent's program dies.
 - Only the stock libraries the project uses are set up; `--all-libraries` costs 36 s of processor time and 3.5 GB.
 - A script that points in several steps holds the control: `with bed.control('why'):`, or `bed.py control N WHY CMD...`.
 - Needs `sudo apt install tigervnc-standalone-server tigervnc-common tigervnc-viewer openbox ffmpeg python3-xlib python3-pil`.
-- `KICAD_AGENT_PREFIX`: which KiCad (default `dist/agent`). `KICAD_BEDS`: where beds live; keep the path short, a socket's
+- `KICAD_AGENT_PREFIX`: which KiCad (default `dist/next`). `KICAD_BEDS`: where beds live; keep the path short, a socket's
   name may have about 100 characters.
 
 `bed_control.py` is the process that holds the control and draws the agent's pointer and the sign.
 
 ## kicad/: is this KiCad safe to work with?
 
-    agent-loop/kicad/check.py                                # everything on dist/agent, side by side, 3 to 4 minutes
+    agent-loop/kicad/check.py                                # everything on dist/next, side by side, 3 to 4 minutes
     agent-loop/kicad/check.py --build dist/NAME --only drops --only zones
     agent-loop/kicad/check.py --project ~/some/board         # any project, on a scratch copy; --project again for more
     agent-loop/kicad/check.py --list
@@ -48,7 +48,7 @@ failed, and opens no window on your display.
   a commit; zones, stackup, generators, symbols, libraries, damaged files, `sch upgrade`.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them.
-- `KICAD_PYTHON=DIR` takes other bindings than `kicad-python/`, for a build that is not as far as those are.
+- The bindings are those of the build, in its `python/`. `KICAD_PYTHON=DIR` takes others.
 - Compare with `contents()` (get_as_string), not with the saved file: a save skips a board that is not marked modified.
 - `everything.py`: puts together one board and one schematic with nearly everything the file format has, from KiCad's own
   test files and a few items of ours. `every-item-everything` sends all of it back unchanged and prints how many items of
@@ -62,9 +62,10 @@ failed, and opens no window on your display.
     agent-loop/test_skill.py [--gui | --headless] [--out DIR] [--film]
 
 The skill step by step on scratch copies of two KiCad demos (pic_programmer; complex_hierarchy, whose one sheet is used
-twice), about 1 to 2 minutes. In a bed each step is undone at the end with the editor's own undo, and the documents must
-then be what they were before it. Without a window: library tables, saving, renaming nets, sync, older formats. Pictures of every
-step in DIR. Three KiCads at once; needs nothing but `kicad/demos` and the stock libraries.
+twice), about 2 minutes. In a bed the person takes part (selects, turns a part, presses ctrl+z), and each step is undone at the
+end with `kc undo`: the documents must then be what they were before it, and the files untouched. Without a window: library
+tables, saving, renaming nets, sync, older formats. Pictures of every step in DIR. Three KiCads at once, two with `--headless`,
+one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `next`.
 
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 

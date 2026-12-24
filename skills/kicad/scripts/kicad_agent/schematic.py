@@ -6,9 +6,8 @@ import uuid
 
 from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import ElectricalPinType
-from kipy.proto.common.types.enums_pb2 import HorizontalAlignment
 from kipy.proto.schematic import schematic_types_pb2 as st
-from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, Junction, LocalLabel, NoConnectMarker, SchematicField,
+from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SheetSymbol)
 
 from .session import Document, Edit, Problem, describe
@@ -18,6 +17,8 @@ OUT = {st.SPO_RIGHT: (-1, 0), st.SPO_LEFT: (1, 0), st.SPO_UP: (0, 1), st.SPO_DOW
 TURN = {st.SSO_90: lambda x, y: (y, -x), st.SSO_180: lambda x, y: (-x, -y), st.SSO_270: lambda x, y: (-y, x)}
 ANGLES = {0: st.SSO_0, 90: st.SSO_90, 180: st.SSO_180, 270: st.SSO_270}
 SPIN = {(-1, 0): st.SLSS_LEFT, (1, 0): st.SLSS_RIGHT, (0, -1): st.SLSS_UP, (0, 1): st.SLSS_BOTTOM}
+
+APART = 'move and remove in blocks of their own; `kc undo` takes back both, if one `kc py` made them'  # what hangs loose is found before a move
 
 
 def mm(v):
@@ -76,8 +77,9 @@ class Part:
 
     @property
     def pins(self):
+        style = self.item.body_style or 1  # none yet on one just made
         return [Pin(self, c.item) for c in self.item.definition.items
-                if isinstance(c.item, SchematicPin) and c.unit in (None, 0, self.unit)]
+                if isinstance(c.item, SchematicPin) and c.unit in (None, 0, self.unit) and c.body_style in (None, 0, style)]
 
     def pin(self, key):
         """By number, else by name if only one pin has it."""
@@ -201,8 +203,8 @@ class SchematicEdit(Edit):
         self.sheet = document.sheet(sheet) if sheet is not None or len(document.sheets()) == 1 else None
         self._parts = {(p.ref, p.unit): p for p in document.parts(power=True)}
         self._before = self._pin_nets()
-        self._wires, self._pins = [], []  # new ones, for the junctions
-        self._left = {}  # part's id: (reference, where its pins were, take along what hangs there)
+        self._left = {}  # id of a removed part: (reference, where its pins were, take along what hangs there)
+        self._moved = False
         self.renamed = {}  # net: its new name
 
     def _pin_nets(self):
@@ -281,9 +283,9 @@ class SchematicEdit(Edit):
         if footprint is not None:
             s.footprint_field.text.value = footprint
         self._fields(part, fields)
-        self._captions(part)
+        for f in (s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field):
+            f.text.position = s.position  # all of them there: KiCad finds their places
         self._parts[part.ref, unit] = part
-        self._pins += part.pins
         self.create(s, self.scope)
         self.changes.append(f'+ {part.ref} {part.value} ({part.lib}) at {part.at[0]:g},{part.at[1]:g}')
         return part
@@ -307,30 +309,6 @@ class SchematicEdit(Edit):
         if fields:
             part.item.user_fields = list(have.values())
 
-    @staticmethod
-    def _captions(part):
-        """Reference and value where they are free of the pins: above and below the middle on the right if the pins leave
-        up and down, else above the body. KiCad's own placing is not to be had here (docs/api-wishlist.md)."""
-        s, (x, y) = part.item, part.at
-        for f in (s.footprint_field, s.datasheet_field, s.description_field):
-            f.text.position = s.position
-        ends = [p.at for p in part.pins] or [(x, y)]
-        sideways = any(p.out[0] for p in part.pins)
-        if part.power:
-            out = part.pins[0].out if part.pins else (0, -1)
-            s.reference_field.text.position = s.position
-            s.value_field.text.position = vec((x - out[0] * 5.08, y - out[1] * 3.81))
-        elif sideways:
-            top = min(q[1] for q in ends) - (2.54 if len(ends) < 3 else 5.08)
-            s.reference_field.text.position, s.value_field.text.position = vec((x, top - 1.905)), vec((x, top))
-        else:
-            for f, dy in ((s.reference_field, -1.27), (s.value_field, 1.27)):
-                f.text.position = vec((x + 2.54, y + dy))
-        for f in (s.reference_field, s.value_field):
-            a = f.text.proto.attributes
-            a.angle.value_degrees = 90 if part.angle in (90, 270) else 0  # KiCad turns it with the symbol: this keeps it lying
-            a.horizontal_alignment = HorizontalAlignment.HA_CENTER if sideways or part.power else HorizontalAlignment.HA_LEFT
-
     def wire(self, *points):
         """Wires from point to point, with a corner where two are not in line: it leaves a pin the way the pin points."""
         ends = [self._point(p) for p in points]
@@ -345,7 +323,6 @@ class SchematicEdit(Edit):
                 w = SchematicLine()
                 w.proto.id.value = str(uuid.uuid4())
                 w.start, w.end, w.type = vec(a), vec(b), st.SLT_WIRE
-                self._wires.append((a, b))
                 self.create(w, self.scope)
         line = [p for p, before in zip(line, [None] + line) if p != before]
         self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) if len(line) > 1 else
@@ -479,22 +456,44 @@ class SchematicEdit(Edit):
         self.changes.append(f'net {full} renamed to {self.renamed[full]}: {count} label{"s" if count > 1 else ""} and sheet pins' +
                             (f'; with it, on the other use of the sheet: {others}' if others else '') + (f'; other labels on it stay: {" ".join(sorted(kept))}' if kept else ''))
 
-    def move(self, ref, by=None, to=None, stubs=False):
-        """Moves a part by (dx, dy) or its origin to a point. Its wires stay: what then hangs loose is told or, with `stubs`,
-        removed."""
-        part = self._part(ref)
-        self._on(part.sheet)
-        self._leave(part, stubs)
-        dx, dy = by or (to[0] - part.at[0], to[1] - part.at[1])
-        self._point((round(part.at[0] + dx, 4), round(part.at[1] + dy, 4)))
-        s, d = part.item, vec((dx, dy))
-        s.position += d
-        for f in [s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field, *s.user_fields]:
-            f.text.position += d
-        self._pins += part.pins
-        self.update(s, self.scope)
-        self.changes.append(f'{part.ref} to {part.at[0]:g},{part.at[1]:g}')
-        return part
+    def move(self, refs, by=None, to=None, wires=True, nets=False):
+        """Moves a part, or a list of them, by (dx, dy), or the first one's origin to a point. Wires follow and labels stay on them, as when
+        the person drags. Would that connect or part any pins, the edit is refused and says which; `nets=True` moves all the same, as
+        to put a part into a wire. `wires=False` leaves the wires where they are."""
+        from kipy.proto.schematic.schematic_editing_pb2 import MS_NETS_WOULD_CHANGE  # not in every KiCad's bindings
+        parts = [self._part(r) for r in ([refs] if isinstance(refs, (str, Part)) else refs)]
+        for p in parts:
+            self._on(p.sheet)
+        if self._left:
+            raise Problem(APART)
+        (x, y), _ = self._point(by or to)
+        dx, dy = (x, y) if by else (x - parts[0].at[0], y - parts[0].at[1])
+        scope, items, d = self.scope, [p.item for p in parts], vec((dx, dy))
+
+        def request():
+            result = scope.move_items(items, d, drag=wires, allow_net_changes=nets)
+            if result.status == MS_NETS_WOULD_CHANGE:
+                raise Problem('nothing done: the move would change what is connected: ' + '; '.join(
+                    f'{c.description}: {c.old_net or "no net"} -> {c.new_net or "no net"}' for c in result.net_changes) +
+                    '. Another place, or `nets=True` if that is meant')
+
+        self.then(request, items, scope)
+        self._moved = True
+        for s in items:  # as KiCad will do, for what follows in the block
+            s.position += d
+            for f in [s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field, *s.user_fields]:
+                f.text.position += d
+        self.changes += [f'{p.ref} to {p.at[0]:g},{p.at[1]:g}' for p in parts]
+        return parts[0]
+
+    def autoplace(self, *refs):
+        """Lets KiCad find places for the texts of parts anew, also where they were placed by hand."""
+        items = [self._part(r).item for r in refs]
+        for r in refs:
+            self._on(self._part(r).sheet)
+        scope = self.scope
+        self.then(lambda: scope.autoplace_fields(items), items, scope)
+        self.changes.append(f'texts of {" ".join(map(describe, items))} placed anew')
 
     def remove(self, what, stubs=False):
         """A part by reference, or any item read from `sch.api` (a wire, a label). A part's wires, labels and power symbols stay:
@@ -502,14 +501,12 @@ class SchematicEdit(Edit):
         if isinstance(what, (str, Part)):
             part = self._part(what)
             self._on(part.sheet)
-            self._leave(part, stubs)
+            if self._moved:
+                raise Problem(APART)
+            self._left[part.item.id.value] = part.ref, [p.at for p in part.pins], stubs
             what = part.item
         self.delete(what, self.scope)
         self.changes.append(f'- {describe(what)}')
-
-    def _leave(self, part, stubs):
-        ref, places, before = self._left.get(part.item.id.value, (part.ref, [p.at for p in part.pins], False))
-        self._left[part.item.id.value] = ref, places, before or stubs
 
     def _hanging(self):
         """What served only pins that are gone: [(item, the part's reference, take along)]. From where a pin was, along wires that touch
@@ -527,17 +524,15 @@ class SchematicEdit(Edit):
                     labels[p.item.id.value] = p.pins[0].at, p.item
                 else:
                     fixed |= {q.at for q in p.pins}
-        junctions = {mm(i.position): i for i in items if isinstance(i, Junction)}
         found = []
 
         def on(p, wire):
             return p in wire[:2] or inside(p, *wire[:2])
 
         for ref, places, stubs in sorted(self._left.values(), key=lambda l: not l[2]):
-            todo, visited = list(places), set()
+            todo = list(places)
             while todo:
                 p = todo.pop()
-                visited.add(p)
                 for key, wire in list(wires.items()):
                     if p in wire[:2]:
                         others = [w for k, w in wires.items() if k != key]
@@ -549,46 +544,17 @@ class SchematicEdit(Edit):
                 if p not in fixed and not any(on(p, w) for w in wires.values()):
                     for key in [k for k, l in labels.items() if l[0] == p]:
                         found.append((labels.pop(key)[1], ref, stubs))
-            for p in visited & set(junctions):
-                if sum(2 if inside(p, *w[:2]) else p in w[:2] for w in wires.values()) + (p in fixed or any(l[0] == p for l in labels.values())) < 3:
-                    found.append((junctions.pop(p), ref, True))  # of no use, and KiCad's editor would take it off too
         return found
 
     def finish(self):
-        self._tidy()
-        self._junctions()
-
-    def _tidy(self):
-        if not self._left:
-            return
         told = {}
-        for item, ref, stubs in self._hanging():
+        for item, ref, stubs in self._hanging() if self._left else ():
             if stubs:
                 self.delete(item, self.scope)
-            if not isinstance(item, Junction):
-                told.setdefault((ref, stubs), []).append(getattr(getattr(item, 'value_field', None), 'text', item))
+            told.setdefault((ref, stubs), []).append(getattr(getattr(item, 'value_field', None), 'text', item))
         for (ref, stubs), items in told.items():
             what = ', '.join(i.value if hasattr(i, 'value') else f'label {i.text.value}' if hasattr(i, 'text') else describe(i) for i in items)
             self.changes.append(f'  removed with {ref}: {what}' if stubs else f'  left hanging by {ref}: {what} (stubs=True takes them along)')
-
-    def _junctions(self):
-        """Junctions, which KiCad's editor adds by itself and its API does not: where new wires or pins make a point where
-        three or more meet."""
-        if not self._wires and not self._pins:
-            return
-        gone = set(self.removed)
-        old = [l for l in self.scope.get_lines() if l.type == st.SLT_WIRE and l.id.value not in gone]
-        wires = self._wires + [(mm(l.start), mm(l.end)) for l in old]
-        pins = [q.at for p in self._parts.values() if p.sheet.path.proto == self.sheet.path.proto
-                and p.item.id.value not in gone for q in p.pins]
-        have = {mm(j.position) for j in self.scope.get_junctions() if j.id.value not in gone}
-        for p in {q for w in self._wires for q in w} | {q.at for q in self._pins}:
-            meeting = sum(2 if inside(p, a, b) else p in (a, b) for a, b in wires) + (p in pins)
-            if meeting > 2 and p not in have:
-                j = Junction()
-                j.proto.id.value = str(uuid.uuid4())
-                j.position = vec(p)
-                self.create(j, self.scope)
 
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""

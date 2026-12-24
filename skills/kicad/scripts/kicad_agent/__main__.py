@@ -11,9 +11,8 @@ from kipy.proto.common.types.library_types_pb2 import LibraryType
 
 from . import facts, session as sessions
 from .export import KINDS, export
-from .look import look
-from .overlaps import overlaps
-from .pointing import highlight, show
+from .look import look, view
+from .pointing import editors, highlight, show
 from .schematic import natural
 from .session import Problem
 
@@ -31,17 +30,17 @@ def command(name, help, *arguments):
 
 
 FLAG = {'action': 'store_true'}
-command('status', 'which projects are open where, and what is unsaved')
+command('status', 'which projects are open where, whose changes are unsaved, and what the person sees')
 command('start', 'connect to the KiCad that has the project, opening its editors; if none has, start one without a window',
         ('--window', {**FLAG, 'help': "start it with a window, on the person's display"}),
         ('--convert', {**FLAG, 'help': "the person said yes: save a project of an older format in this KiCad's, for good"}))
 command('stop', 'end a KiCad without a window', ('--discard', {**FLAG, 'help': 'even with unsaved edits'}))
-command('selection', 'what the person has selected')
-command('show', 'select, zoom to and highlight things in the person\'s editors',
+command('selection', 'what the person has selected and highlighted, and what they see')
+command('show', 'zoom to things in the person\'s editors, select parts and highlight nets',
         ('targets', {'nargs': '+', 'help': 'U1, U1.3, /SCL'}), ('--no-zoom', FLAG))
 command('highlight', 'highlight nets in the person\'s editors, without moving their view', ('nets', {'nargs': '*'}),
         ('--off', FLAG))
-command('look', "a PNG: with no argument the person's view, else what is around the targets",
+command('look', "a PNG: with no argument what the person sees in each editor, else what is around the targets",
         ('targets', {'nargs': '*', 'help': 'U1, U1.3, /SCL'}), ('--sch', {**FLAG, 'help': 'of the schematic (default: the board)'}),
         ('--all', {**FLAG, 'help': 'the whole board or sheet'}), ('--area', {'help': 'x1,y1,x2,y2 in mm'}),
         ('--sheet', {'help': 'page number, name or path'}), ('--side', {'choices': ['front', 'back'], 'default': 'front'}),
@@ -55,12 +54,13 @@ command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG,
 command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help': 'warnings in full too'}),
         ('--parity', {**FLAG, 'help': 'compare with the schematic too'}))
 command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}))
-command('refill', 'fill the zones anew after edits, if KiCad does not do it by itself')
+command('refill', 'fill all zones anew: after `sync`, or when `drc` says that they are out of date')
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}))
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
-command('undo', 'the last edit: not possible yet, tells what is')
-command('save', 'bring the files on disk up to the open documents, for git, kicad-cli and other readers of files', ('--asked', {**FLAG, 'help': 'the person said to save'}))
+command('undo', 'take back what the last `kc` command that changed something did; again: the one before')
+command('redo', 'the reverse of undo')
+command('save', 'write the open documents to their files; nothing else here does', ('--asked', {**FLAG, 'help': 'the person said to save'}))
 command('export', 'files from the open documents: ' + ', '.join(KINDS), ('kinds', {'nargs': '+', 'choices': KINDS}),
         ('-o --out', {'required': True}), ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'of the BOM'}))
 command('py', 'run Python with sch, pcb, session, show, look and describe at hand; from standard input by default',
@@ -71,14 +71,24 @@ def matches(name, patterns):
     return any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
+def bindings_for(sockets):
+    """Starts `kc` again with the bindings of the KiCad there if it is of another install than PREFIX, and none of PREFIX is."""
+    installs = [i for i in map(sessions.install_of, sockets) if i]
+    if installs and os.path.realpath(sessions.PREFIX) not in installs:
+        kc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'kc')
+        os.execve(kc, [kc, *sys.argv[1:]], dict(os.environ, KICAD_AGENT_PREFIX=installs[0]))
+
+
 def run(a):
     if a.command == 'status':
+        bindings_for([path for path, *_ in sessions.running()])
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
         return 0
     if a.command == 'stop':
         sessions.stop(a.project, a.discard)
         return 0
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
+    bindings_for([s.socket])
     if a.command == 'start':
         print(f'{s.project}: {"a KiCad without a window" if s.headless else "in the open KiCad"}')
         for d in s.documents():
@@ -94,14 +104,18 @@ def run(a):
     elif a.command == 'highlight':
         if not a.nets and not a.off:
             raise Problem('name nets, or --off')
-        highlight(s, [s.pcb.net(n) if facts.has_board(s) else s.sch.net(n) for n in a.nets])
+        print('\n'.join(highlight(s, a.nets)) or 'nothing is highlighted')
     elif a.command == 'look':
         area = tuple(map(float, a.area.split(','))) if a.area else None
-        if not (a.targets or area or a.all or a.sheet):
-            print("(this KiCad does not tell what the person sees: all of it instead)", file=sys.stderr)
-        path, area, scale, what = look(s.sch if a.sch or a.sheet else s.pcb, a.targets, area, a.sheet,
-                                       a.layers.split(',') if a.layers else None, a.side, a.out, a.width)
-        print(f'{path}\n{what}; x {area[0]:.2f}..{area[2]:.2f}, y {area[1]:.2f}..{area[3]:.2f} mm, {scale:.2f} pixels per mm')
+        if s.headless or a.targets or area or a.all or a.sheet or a.layers or a.side == 'back':
+            taken = [look(s.sch if a.sch or a.sheet else s.pcb, a.targets, area, a.sheet, a.layers.split(',') if a.layers else None, a.side, a.out, a.width)]
+        else:
+            shown = [d for d in editors(s) if d.name == 'schematic' or not a.sch]
+            if a.out and len(shown) > 1:
+                raise Problem('-o takes one picture: --sch, or --all for the whole board')
+            taken = [view(d, a.out) for d in shown]
+        for path, area, scale, what in taken:
+            print(f'{path}\n{what}; x {area[0]:.2f}..{area[2]:.2f}, y {area[1]:.2f}..{area[3]:.2f} mm, {scale:.2f} pixels per mm')
     elif a.command == 'parts':
         board = {p.ref: p for p in s.pcb.parts()} if facts.has_board(s) else {}
         rows, shown = {}, False
@@ -143,18 +157,15 @@ def run(a):
         print('\n'.join(found[:60]) + (f'\n... {len(found)} in all' if len(found) > 60 else '') if found else 'none')
     elif a.command in ('erc', 'drc'):
         document = s.sch if a.command == 'erc' else s.pcb
-        markers = document.erc() if a.command == 'erc' else document.drc(a.parity)
+        markers, filled = (document.erc(), True) if a.command == 'erc' else document.drc(a.parity)
         lines, errors = facts.violations(document, markers, a.all)
-        if a.command == 'drc':
-            bare = document.unfilled()
-            print((f'zones WITHOUT COPPER: {", ".join(bare)}. ' if bare else '') + (
-                'Zones were refilled first' if s.headless and not document.read_only() else
-                'Zones are judged as they were last filled: after edits `kc refill` first'))
+        if not filled:
+            print('WARNING: the zones are not filled up to date, so this can be wrong about them: `kc refill`, then again')
         print('\n'.join([f'{a.command.upper()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] + lines))
         return 1 if errors else 0
     elif a.command == 'overlaps':
         for sheet in [a.sheet] if a.sheet else [n for n, *_ in s.sch.sheets()]:
-            print(f'sheet {sheet}:' + (''.join(f'\n  {x:.1f},{y:.1f} {what}' for x, y, what in overlaps(s.sch, sheet)) or ' nothing'))
+            print(f'sheet {sheet}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet)) or ' nothing'))
     elif a.command == 'refill':
         s.pcb.refill()
     elif a.command == 'sync':
@@ -169,22 +180,19 @@ def run(a):
         with s.sch.edit(f'Rename net {old} to {a.new}') as e:
             e.rename_net(old, a.new)
         if ahead:
-            print('The board is as it was: other changes of the schematic wait for it too. `kc sync --dry` tells them, `kc sync` brings all')
+            print('NOT renamed on the board: other changes of the schematic wait to go there too, see `kc sync --dry`. `kc sync` brings them all '
+                  'and the new name: do it if they are yours, else ask the person')
         elif facts.has_board(s):
-            print('\n'.join('board: ' + l for l in s.pcb.sync()[0]))
-            for o, new in e.renamed.items():
-                if o in s.pcb.lost:
-                    with s.pcb.edit(f'Copper of {o} to {new}') as copper:
-                        copper.assign(s.pcb.lost[o], new)
-    elif a.command == 'undo':
-        raise Problem('KiCad cannot be asked to undo yet. Make the reverse edit (`kc rename` back, `e.move` back, `e.remove(..., stubs=True)`). ' + (
-            '`kc stop --discard` drops everything since the last save' if s.headless else
-            'Or ask the person for ctrl+z in that editor: each edit is one step, under the name you gave it'))
+            known = 'Add net', 'Removed unused net', 'Reconnected', 'No net found for component'
+            lines = [l for l in s.pcb.sync()[0] if not l.startswith(known)]
+            print('\n'.join('board: ' + l for l in ['renamed there too', *lines]))
+    elif a.command in ('undo', 'redo'):
+        print('\n'.join(s.steps.undo(redo=a.command == 'redo')))
     elif a.command == 'save':
-        for name, written in s.flush(a.asked):
-            print(f'{name}: {"saved" if written else "nothing to save"}')
+        for d in s.opened():
+            print(f'{d.name}: {"saved" if d.save(a.asked) else "nothing to save"}')
     elif a.command == 'export':
-        if not s.headless and any(d.modified() for d in s.documents()):
+        if any(d.modified() for d in s.documents()):
             print('(with unsaved edits: these files are ahead of the ones on disk)', file=sys.stderr)
         print('\n'.join(export(s, a.kinds, a.out, a.fields.split(','))))
     elif a.command == 'py':

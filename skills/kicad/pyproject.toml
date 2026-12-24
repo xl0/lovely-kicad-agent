@@ -1,5 +1,5 @@
 # The Python environment of the skill: what KiCad's bindings (kipy) need. The bindings themselves are not a package here:
-# scripts/kc puts ../../kicad-python on the path, so they are always those of the KiCad next to them.
+# scripts/kc takes them from KiCad's install, so they always fit it.
 [project]
 name = "kicad-agent"
 version = "0"

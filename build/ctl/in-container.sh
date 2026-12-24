@@ -50,5 +50,7 @@ DESTDIR=/work/stage cmake --install build --strip >/dev/null
 OUT=/work/stage$PREFIX
 python3 -I /ctl/finish.py bundle "$OUT"
 python3 -I /ctl/finish.py relocate "$OUT" "$DIST_PATH" "$PREFIX"
+# A build that waits for its slot may have been started by an older build.sh, which mounts no bindings
+[ ! -d /work/python ] || python3 -I /ctl/bindings.py /work/src /work/python "$OUT/python"
 echo "== install+bundle+relocate: $((SECONDS - T1))s"
 ln -sfn "${OUT#/work/stage/}" /work/stage/dist   # the host fetches stage/dist/

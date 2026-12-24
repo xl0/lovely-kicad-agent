@@ -23,7 +23,7 @@ number run at once. Nothing here but `watch` touches the user's display, setting
 A person can watch a bed and take part; closing the viewer leaves the bed alone. While the agent clicks or types, theirs is
 ignored and the screen says so (bed_control.py). `shot` leaves out the agent's pointer unless --pointer; `film` has it.
 
-KiCad comes from $KICAD_AGENT_PREFIX (default: dist/agent of this repository), as in the skill.
+KiCad comes from $KICAD_AGENT_PREFIX (default: dist/next of this repository), as in the skill.
 Runs on the system's python3 for Xlib and PIL. Importable: Bed(name) has the same verbs.
 """
 import argparse
@@ -46,9 +46,27 @@ from Xlib.ext import xtest
 from Xlib.protocol import event
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-PREFIX = os.environ.get('KICAD_AGENT_PREFIX') or f'{REPO}/dist/agent'
+PREFIX = os.environ.get('KICAD_AGENT_PREFIX') or f'{REPO}/dist/next'
 SKILL = f'{REPO}/skills/kicad/scripts/kc'
 BEDS = os.environ.get('KICAD_BEDS') or f'{tempfile.gettempdir()}/kicad-beds-{os.getuid()}'
+
+OPEN = '''
+import sys, time
+from kipy import KiCad
+from kipy.errors import ApiError
+from kipy.proto.common import ApiStatusCode
+from kipy.proto.common.types.base_types_pb2 import FrameType
+kicad, end = KiCad(socket_path=sys.argv[1], timeout_ms=120000), time.time() + 60
+for frame in sys.argv[2:]:
+    while True:
+        try:
+            kicad.open_editor(FrameType.Value(frame))
+            break
+        except ApiError as e:
+            if e.code != ApiStatusCode.AS_BUSY or time.time() > end:
+                raise
+        time.sleep(0.2)
+'''
 
 OPENBOX = '''<?xml version="1.0"?>
 <openbox_config xmlns="http://openbox.org/3.4/rc">
@@ -177,11 +195,18 @@ class Bed:
             bed.wait(lambda: os.path.exists(bed.control_socket) and os.path.exists(f'{d}/tmp/kicad/api.sock') and bed.windows(),
                      'KiCad to come up')
             if not bare:
-                subprocess.run([SKILL, 'start', '-p', copied], env=bed.env(), check=True, stdout=subprocess.DEVNULL)
+                bed.open_editors(copied)
         except BaseException:
             stop(d)
             raise
         return bed
+
+    def open_editors(self, project):
+        """With this KiCad's own bindings and nothing of the skill, which may ask for more than an older KiCad has."""
+        frames = [f for f, suffix in (('FT_SCHEMATIC_EDITOR', 'sch'), ('FT_PCB_EDITOR', 'pcb'))
+                  if os.path.exists(f'{os.path.splitext(project)[0]}.kicad_{suffix}')]
+        subprocess.run([f'{REPO}/skills/kicad/.venv/bin/python', '-c', OPEN, f'ipc://{self.dir}/tmp/kicad/api.sock', *frames],
+                       env=dict(self.env(), PYTHONPATH=f'{PREFIX}/python'), check=True)
 
     def env(self):
         """The environment of the bed's processes. KICAD_BED marks them for `down`."""
@@ -339,10 +364,10 @@ class Bed:
                 time.sleep(0.5)  # it begins where the pointer is when KiCad handles the press, not where it was pressed
                 for step in range(1, 11):  # KiCad starts a drag at the first motion that is far enough
                     self.x.sync()
-                    time.sleep(0.03)
+                    time.sleep(0.1)
                     xtest.fake_input(self.x, X.MotionNotify, x=x + (to_x - x) * step // 10, y=y + (to_y - y) * step // 10)
                 self.x.sync()
-                time.sleep(0.1)
+                time.sleep(1)  # ends where KiCad last drew it, and a box takes long to draw
                 xtest.fake_input(self.x, X.ButtonRelease, button)
                 self.x.sync()
 

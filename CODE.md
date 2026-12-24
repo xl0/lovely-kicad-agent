@@ -17,12 +17,17 @@
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
 - `build/`: container and scripts that build KiCad into `dist/` (ignored).
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
-  library behind it: `session.py` (finding KiCad, the rules about files, the edit block), `schematic.py`, `board.py`, `facts.py`
-  (what is told about parts, nets, a selection), `look.py`, `pointing.py`, `export.py`, `overlaps.py`.
-  Edits are collected and sent when the block ends, so no commit stays open. The frame of a footprint's children is known to
+  library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
+  `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`.
+  Edits are collected and sent when the block ends, so no commit stays open. What KiCad works out itself (`MoveItems`) comes
+  between them as a request of its own in the same commit (`Edit.then`). `kc undo` goes by commit ids noted in
+  `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together. The frame of a footprint's children is known to
   `board.in_board`/`from_board` only. Nets go by sheet and id (`schematic.sheet_key`): a sheet used twice has the same ids
   twice. A KiCad without a window gets library tables of its own if the person's settings have none.
-  Python environment: `uv.lock` there; the bindings come from `kicad-python/` by path.
+  Python environment: `uv.lock` there.
+- Bindings: every install has those that fit it in `dist/NAME/python/kipy`, made by the build (`build/ctl/bindings.py`) from
+  `kicad-python/kipy` and the messages of the tree built. `kc`, `bed.py` and `agent-loop/kicad/` take those of the KiCad they
+  talk to; the generated files in `kicad-python/` itself serve only its own tests.
 - `agent-loop/`: test beds and tests, with a README. `test_skill.py` is the skill's end-to-end test, on KiCad's demos.
 - `docs/api-wishlist.md`: what the skill lacks in KiCad's API, by how much it would help.
 

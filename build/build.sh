@@ -49,6 +49,10 @@ if [ $SHELL_ONLY = 0 ]; then
   # By content, and a changed file gets the time of the copy: with its own time, a file edited while a build ran would look
   # older than what that build compiled from its previous state, and ninja would skip it.
   sync --checksum --no-times --delete --exclude=.git "$SRC/" "$RP/src/$NAME/"
+  # The Python bindings; the build adds this KiCad's messages (ctl/bindings.py).
+  [ -n "$TESTS" ] || { on "mkdir -p $B/python/$NAME"
+    sync --delete --exclude='*_pb2*' --exclude=__pycache__ "$ROOT/kicad-python/"{kipy,tools} "$RP/python/$NAME/"
+    PYMNT="-v $B/python/$NAME:/work/python:ro"; }
 fi
 SRCMNT=$B/src/$NAME
 
@@ -57,7 +61,7 @@ TAG=lovely-kicad-build:$(sha256sum "$HERE/ctl/Dockerfile" | cut -c1-12)
 on "docker image inspect $TAG >/dev/null 2>&1 || { echo 'building image $TAG'; docker build -t $TAG $B/ctl; }"
 
 RUN="docker run --rm --init ${CPUS:+--cpuset-cpus $CPUS} --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
-  -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro"
+  -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro ${PYMNT:-}"
 if [ $SHELL_ONLY = 1 ]; then
   if [ -n "$CMD" ]; then on "$RUN -w /work/build $TAG bash -c '$CMD'"; else ontty "$RUN -it -w /work/build $TAG bash"; fi
   exit

@@ -62,6 +62,14 @@ Everything else is bundled (78 libs): wx 3.4, OCCT, protobuf, nng, libgit2, popp
 spnav, and `libngspice.so.0` (Ubuntu's, loaded by name at run time, so listed in `finish.py`).
 The build fails if any library stays unresolved.
 
+## The Python bindings
+
+`dist/<name>/python/kipy`: `kicad-python/kipy` as it is in the working copy, with the messages of the source tree that was built
+(`ctl/bindings.py`, by the container's `protoc`). They always fit that KiCad. After a change to `kicad-python/` alone, or for an install
+that has none, no build is needed; the directory is replaced in one step:
+
+    python3 -I build/ctl/bindings.py <source tree> kicad-python dist/<name>/python
+
 ## QA tests
 
 Off in normal builds. `--test t1,t2` turns them on, builds just those targets and runs them with

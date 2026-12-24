@@ -1,32 +1,21 @@
 """What parts, nets, selections and rule violations are, in lines a model can use: references, pins and net names, never
 ids or single tracks."""
 import collections
-import re
 
-from kipy.board_types import ArcTrack, FootprintInstance, Pad, Track, Via, Zone
+from kipy.board_types import ArcTrack, FootprintInstance, Track, Via, Zone
 from kipy.proto.board import board_rules_pb2
 from kipy.proto.common.types.base_types_pb2 import ElectricalPinType, RuleSeverity
 from kipy.proto.schematic import schematic_rules_pb2
-from kipy.schematic_types import SchematicPin, SchematicSymbolInstance
 
 from .board import layer_name
+from .pointing import editors
 from .schematic import mm, natural, sheet_key
-from .session import Problem
-
-FEW = 6  # so many parts or nets of a selection are told in full; more are grouped
+from .session import Problem, describe as describe_item
 
 
 def names(items, limit=40):
     items = [str(i) for i in items]
     return ' '.join(items[:limit]) + (f' ... ({len(items)})' if len(items) > limit else '')
-
-
-def groups(refs):
-    """`C1 C2 C3 R7` as `3 C: C1 C2 C3; 1 R: R7`."""
-    kinds = collections.defaultdict(list)
-    for r in sorted(set(refs), key=natural):
-        kinds[re.match(r'\D*', r).group()].append(r)
-    return '; '.join(f'{len(v)} {k}: {names(v, 12)}' for k, v in kinds.items())
 
 
 def part_lines(session, ref):
@@ -163,57 +152,25 @@ def describe(session, target):
 
 
 def selection(session):
-    """What the person has selected, in either editor: parts and nets first, the rest counted.
+    """What the person has selected and highlighted and what they see, in KiCad's words, of each open editor."""
+    lines = []
+    for document in editors(session):
+        if document.name == 'schematic':
+            document.nets(fresh=True)  # after an undo KiCad says "not connected" of parts until it is asked for its nets
+        told = document.api.describe_selection().splitlines() or ['nothing is selected']
+        lines += [f'{document.name}:'] + ['  ' + l for l in told + document.api.get_view().text.splitlines()]
+    return lines
 
-    To be KiCad's own request once it exists (docs/api-wishlist.md): it will know highlighted nets too."""
-    if session.headless:
-        raise Problem('this KiCad has no window, so nobody selects in it')
-    lines, told_parts = [], set()
-    for document in session.documents():
-        items = document.api.get_selection()
-        if not items:
-            continue
-        refs, nets, pins, other = [], collections.defaultdict(collections.Counter), [], collections.Counter()
-        ids = collections.defaultdict(set)  # of a sheet used twice KiCad does not tell which one the person is on: the nets of both
-        for (_, key), net in document.nets(fresh=True).items() if document.name == 'schematic' else ():
-            ids[key].add(net)
-        for i in items:
-            if isinstance(i, (SchematicSymbolInstance, FootprintInstance)):
-                refs.append(i.reference_field.text.value)
-            elif isinstance(i, (Pad, SchematicPin)):
-                pins.append(i.id.value)
-            elif isinstance(i, (Track, ArcTrack, Via, Zone)):
-                nets[i.net.name if not isinstance(i, Zone) or i.net else ''][type(i).__name__.replace('Arc', '').lower()] += 1
-            elif i.id.value in ids:
-                kind = type(i).__name__.replace('Schematic', '').replace('Line', 'wire').lower()
-                for net in ids[i.id.value]:
-                    nets[net][kind.replace('locallabel', 'label')] += 1
-            else:
-                text = getattr(getattr(i, 'text', None), 'value', None) or getattr(i, 'value', None)
-                other[f'text {text!r}' if isinstance(text, str) and text else type(i).__name__] += 1
-        lines.append(f'selected on the {document.name}:')
-        if pins:
-            every = ([(p, q) for p in document.parts(True) for q in p.pins] if ids else
-                     [(p, q) for p in document.parts() for q in p.pads])
-            for p, q in every:
-                if q.id in pins:
-                    lines.append(f'  pin {q}{" " + q.name if ids else ""}: net {short(q.net)}')
-        if len(set(refs)) <= FEW:
-            for r in dict.fromkeys(refs):
-                lines += ['  ' + l for l in part_lines(session, r)] if r not in told_parts else [f'  part {r}: as above']
-                told_parts.add(r)  # KiCad passes a selection on to the other editor
-        else:
-            lines.append(f'  {len(set(refs))} parts: {groups(refs)}')
-        for name, kinds in sorted(nets.items(), key=lambda n: natural(n[0] or '')):
-            picked = ', '.join(f'{n} {k}{"s" if n > 1 else ""}' for k, n in kinds.items())
-            if len(nets) <= FEW and name:
-                told = net_lines(session, name) if not name.startswith('unconnected-') else ['no net']
-                lines += [f'  {told[0]}', f'    (by {picked} of it)'] + ['  ' + l for l in told[1:]]
-            else:
-                lines.append(f'  net {name or "none"}: {picked}')
-        if other:
-            lines.append('  also: ' + ', '.join(f'{n} {k}' if n > 1 else k for k, n in other.items()))
-    return lines or ['nothing is selected']
+
+def overlaps(schematic, sheet):
+    """Texts of a sheet that sit on another or that a line runs through. KiCad's checks do not look at this."""
+    scope = schematic.api.for_sheet(schematic.sheet(sheet))
+    found = scope.get_text_overlaps()
+    ids = {i.value: i for o in found for i in (o.item, o.other_item)}
+    name = {i.id.value: describe_item(i) for i in scope.get_items_by_id(list(ids.values()))} if ids else {}
+    return [f'{o.box.position.x_nm / 1e6:.1f},{o.box.position.y_nm / 1e6:.1f} {" ".join(filter(None, (name[o.item.value], o.field, repr(o.text))))} ' +
+            (f'is on {" ".join(filter(None, (name[o.other_item.value], o.other_field, repr(o.other_text))))}' if o.other_text else
+             f'has a line of {name[o.other_item.value]} through it') for o in found]
 
 
 def violations(document, markers, everything=False):

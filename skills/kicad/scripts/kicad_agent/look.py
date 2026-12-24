@@ -1,7 +1,7 @@
 """Pictures of the open documents, unsaved edits included.
 
-`look` is the one door. Today it is KiCad's PDF export of the live document, cut to the area by pdftoppm (poppler). KiCad is
-to get a request of its own for this (docs/api-wishlist.md); only this file changes then."""
+KiCad draws them itself where it can: `view`, and in `look` what the person's window can show, in their layers and colours. The rest
+(another sheet, chosen layers, the back, a KiCad without a window) is its PDF plot, cut to the area by pdftoppm (poppler)."""
 import contextlib
 import glob
 import hashlib
@@ -14,10 +14,11 @@ import time
 
 from kipy.board_jobs import PlotSettings
 from kipy.board_types import ArcTrack, Track, Via
+from kipy.geometry import Box2
 from kipy.proto.board.board_jobs_pb2 import PlotDrillMarks
 
-from .board import around, layer_of
-from .schematic import mm, sheet_key
+from .board import around
+from .schematic import mm, sheet_key, vec
 from .session import Problem
 
 SIDES = {'front': ['F.Cu', 'F.Mask', 'F.SilkS', 'F.CrtYd', 'Edge.Cuts'], 'back': ['B.Cu', 'B.Mask', 'B.SilkS', 'B.CrtYd', 'Edge.Cuts']}
@@ -71,33 +72,55 @@ def sheet_area(schematic, targets, sheet):
     return widened(boxes, 12), sheet
 
 
+def view(document, out=None):
+    """What the person sees of a document, as `look` returns it."""
+    return taken(document, document.api.capture_view(), out, f"the person's view of the {document.name}")
+
+
+def taken(document, snapshot, out, what):
+    out = target(document, out)
+    shutil.copyfile(snapshot.path, out)  # KiCad removes its own after a while
+    (x, y), (w, h) = (((v.x_nm / 1e6, v.y_nm / 1e6)) for v in (snapshot.area.position, snapshot.area.size))
+    return out, (x, y, x + w, y + h), snapshot.width / w, what
+
+
 def look(document, targets=(), area=None, sheet=None, layers=None, side='front', out=None, width=1600):
     """Writes a PNG and returns (path, (x1, y1, x2, y2) in mm, pixels per mm, what it shows). Of the board or a sheet: what
     is around `targets` (references, pins, nets), or `area` in mm, or all of it."""
+    window = not document.session.headless
+    if document.name == 'board':
+        what = 'board'
+        area = area or (board_area(document, targets) if targets else widened([document.outline()], 2) if document.outline() else None)
+        drawn = window and not layers and side == 'front'
+    else:
+        if targets and not area:
+            area, sheet = sheet_area(document, targets, document.sheet(sheet) if sheet else None)
+        shown = tuple(i.value for i in document.api.get_view().sheet.path) if window else None
+        sheets = [s[3] for s in document.sheets()]
+        sheet = document.sheet(sheet) if isinstance(sheet, (str, int)) else sheet or next((s for s in sheets if sheet_key(s) == shown), sheets[0])
+        what = f'sheet {sheet.name!r}'
+        drawn = window and sheet_key(sheet) == shown
+    if drawn:
+        box = Box2.from_pos_size(vec(area[:2]), vec((area[2] - area[0], area[3] - area[1]))) if area else None
+        layers_shown = ', the layers the person has visible' if document.name == 'board' else ''
+        size = {'height': width} if area and area[3] - area[1] > area[2] - area[0] else {'width': width}  # no side is longer than that
+        return taken(document, document.api.render_area(box, **size), out, what + layers_shown)
     if not shutil.which('pdftoppm'):
         raise Problem('pdftoppm is missing (package poppler-utils)')
-    out = os.path.abspath(out or fresh(document))
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    out = target(document, out)
     with tempfile.TemporaryDirectory() as tmp:
         pdf = f'{tmp}/plot.pdf'
         if document.name == 'board':
             layers = layers or SIDES[side]
-            area = area or (board_area(document, targets) if targets else
-                            widened([document.outline()], 2) if document.outline() else None)
             settings = PlotSettings()
-            settings.layers = [layer_of(l) for l in layers]
+            settings.layers = [document.layer(l) for l in layers]
             settings.scale = 1
             settings.plot_reference_designators = True
             settings.proto.drill_marks = PlotDrillMarks.PDM_FULL
-            result = document.for_jobs().export_pdf(pdf, settings, single_document=False)  # True: a page for each layer
-            what = 'board, ' + ' '.join(layers)
+            result = document.api.export_pdf(pdf, settings, single_document=False)  # True: a page for each layer
+            what += ', ' + ' '.join(layers)
         else:
-            if targets and not area:
-                area, sheet = sheet_area(document, targets, document.sheet(sheet) if sheet else None)
-            else:
-                sheet = document.sheet(sheet) if sheet else document.sheets()[0][3]
-            result = document.for_jobs().for_sheet(sheet).export_pdf(pdf)
-            what = f'sheet {sheet.name!r}'
+            result = document.api.for_sheet(sheet).export_pdf(pdf)
         if not os.path.exists(pdf):
             raise Problem(f'KiCad exported nothing: {result.proto.message}')
         size = page(pdf)
@@ -112,15 +135,22 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     return out, area, scale, what
 
 
-def fresh(document):
-    """A new file name in the project's own directory: whoever else looks at it keeps their picture. Those of yesterday go."""
-    project = document.session.project
-    d = f'{tempfile.gettempdir()}/kicad-look/{os.path.basename(project)}-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:6]}'
-    for old in glob.glob(f'{glob.escape(d)}/*.png'):
-        with contextlib.suppress(FileNotFoundError):  # another one tidies up too
-            if os.path.getmtime(old) < time.time() - 86400:
-                os.remove(old)
-    return f'{d}/{document.name}-{time.strftime("%H%M%S")}-{os.getpid()}-{next(COUNT)}.png'
+def target(document, out):
+    """The file to write. Unnamed, it is a new one in the project's own directory: whoever else looks at it keeps their picture.
+    Those of yesterday go."""
+    if not out:
+        project = document.session.project
+        d = f'{tempfile.gettempdir()}/kicad-look/{os.path.basename(project)}-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:6]}'
+        for old in glob.glob(f'{glob.escape(d)}/*.png'):
+            with contextlib.suppress(FileNotFoundError):  # another one tidies up too
+                if os.path.getmtime(old) < time.time() - 86400:
+                    os.remove(old)
+        out = f'{d}/{document.name}-{time.strftime("%H%M%S")}-{os.getpid()}-{next(COUNT)}.png'
+    out = os.path.abspath(out)
+    if not out.endswith('.png'):
+        raise Problem(f'{out}: the picture is a PNG, name it .png')
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    return out
 
 
 def page(pdf):

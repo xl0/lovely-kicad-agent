@@ -13,11 +13,16 @@ import traceback
 
 LOOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(LOOP)
-# The system's Python has Xlib and PIL for the beds; the bindings and what they need are the skill's
-sys.path[:0] = [LOOP, os.environ.get('KICAD_PYTHON') or f'{REPO}/kicad-python']
+sys.path.insert(0, LOOP)
+import bed  # noqa: E402
+
+# The bindings are those of the KiCad under test; what they need is the skill's. The system's Python has Xlib and PIL for the beds
+BINDINGS = os.environ.get('KICAD_PYTHON') or f'{bed.PREFIX}/python'
+if not os.path.isdir(f'{BINDINGS}/kipy'):
+    sys.exit(f'no bindings in {BINDINGS}: build that KiCad anew, or build/ctl/bindings.py makes them (build/README.md)')
+sys.path.insert(0, BINDINGS)
 sys.path += glob.glob(f'{REPO}/skills/kicad/.venv/lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages')
 
-import bed  # noqa: E402
 import kipy  # noqa: E402
 from kipy.errors import ApiError  # noqa: E402
 

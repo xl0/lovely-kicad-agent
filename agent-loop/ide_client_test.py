@@ -417,7 +417,7 @@ def hostile(field):
 def escaped(text):
     """What is wrong with the way `text` tells about hostile strings: they must stay on their line, in quotes."""
     wrong = []
-    if re.search('[<>]', text):
+    if re.search(r'<\s*([^\W\d_]|[/!?|]|[^\x00-\x7f]|$)', text):
         wrong.append('a tag')
     if odd := {hex(ord(c)) for c in text if c != '\n' and unicodedata.category(c) in ('Cc', 'Cf', 'Zl', 'Zp')}:
         wrong.append(f'control characters {odd}')
@@ -431,7 +431,8 @@ def escaped(text):
 
 def spoil_demo(directory):
     """Make a copy of the demo complex_hierarchy a bad case of everything: hostile strings in every field, a
-    variant "Lite" of D203 and D303 (one symbol on a sheet used twice) and of their footprints, an oval hole."""
+    variant "Lite" of D203 and D303 (one symbol on a sheet used twice) and of their footprints, an oval hole, a
+    power symbol that is not marked as one."""
     def q(text):
         out = text.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r')
         return '"' + out.replace('\x1b', '\\x1b') + '"'
@@ -468,6 +469,12 @@ def spoil_demo(directory):
           '\t\t(effects (font (size 1.27 1.27))) (uuid "00000000-0000-0000-0000-0000000000a2"))\n\t(sheet_instances', 1))
     with open(f'{directory}/complex_hierarchy.kicad_sch') as f:
         text = f.read()
+    # A power symbol of a library that does not call it one, as some of KiCad 5's
+    start = text.index('\t\t(symbol "complex_hierarchy:PWR_FLAG"')
+    end = text.index('\n\t\t(symbol "', start) + 1
+    text = (text[:end] + text[start:end].replace('PWR_FLAG', 'OLD_FLAG').replace('\t\t\t(power)\n', '')
+            + text[end:].replace('(lib_id "complex_hierarchy:PWR_FLAG")', '(lib_id "complex_hierarchy:OLD_FLAG")', 1)
+                        .replace('(property "Value" "PWR_FLAG"', '(property "Value" "OLD_FLAG"', 1))
     # The pin with the hostile name gets a hostile number
     at = text.index('(number "1"', text.index(q(hostile('pin-name'))))
     text = text[:at] + text[at:].replace('(number "1"', f'(number {q(hostile("pin-number"))}', 1)
@@ -1016,6 +1023,13 @@ class Test:
                 self.texts[f'{program}: getDiagnostics, {len(found)} violations, first two'] = json.dumps(found[:2], indent=1)
                 self.check(f'{program}: getDiagnostics for one file', violations(uri=f'file://{path}') == found)
                 self.check(f'{program}: getDiagnostics for another file', violations(uri='file:///other') == [])
+                for what, arguments in (('all files', {}), ('one file', {'uri': f'file://{path}'}), ('another file', {'uri': 'file:///other'})):
+                    times = []
+                    for _ in range(5):
+                        start = time.time()
+                        violations(**arguments)
+                        times.append(1000 * (time.time() - start))
+                    self.times.append(f'{program}: getDiagnostics for {what} {sorted(times)[2]:.0f} ms, transport included')
             client.socket.close()
             # The document is modified: a regular exit would ask to save it
             self.kicad.terminate()
@@ -1107,23 +1121,40 @@ class Test:
         self.kicad.terminate()
 
     def leave_behind(self):
-        """What KiCads that crashed left, and what only looks like it."""
+        """What KiCads that crashed left, and what only looks like it. test_ide_files.cpp has all the cases."""
         dead = subprocess.Popen(['true'])
         dead.wait()
         tmp = f'{self.home}/tmp'
         self.precious = f'{self.dir}/precious'
-        for path in (f'{tmp}/kicad-agent-{dead.pid}-0000abcd', f'{tmp}/kicad-agent-{os.getpid()}-0000abcd', self.precious):
+        self.not_ours = f'{tmp}/kicad-agent-{dead.pid}'
+        self.fresh = f'{tmp}/kicad-agent-{dead.pid}-0000cafe'
+        for path in (f'{tmp}/kicad-agent-{dead.pid}-0000abcd', f'{tmp}/kicad-agent-{os.getpid()}-0000abcd', self.precious,
+                     self.not_ours, self.fresh):
             os.makedirs(path, 0o700)
-            with open(f'{path}/file', 'w') as f:
+            with open(f'{path}/001-a.kicad_pcb.view.png', 'w') as f:
                 f.write('x')
+            if path != self.fresh:
+                for old in f.name, path:
+                    os.utime(old, (time.time() - 2 * 86400,) * 2)
         os.symlink(self.precious, f'{tmp}/kicad-agent-{dead.pid}-0000beef')
         self.crashed = f'{tmp}/kicad-agent-{dead.pid}-0000abcd'
+        # A year is a process id too, most likely of no process
+        self.year = f'{tmp}/kicad-agent-2024'
+        os.makedirs(f'{self.year}/001-more.view.png')
+        for path in [f'{self.year}/{n:03}-a.kicad_pcb.view.png' for n in range(50)] + [f'{self.year}/001-more.view.png/notes.md']:
+            open(path, 'w').close()
+        for path in [*glob.glob(f'{self.year}/**', recursive=True), self.year]:
+            os.chmod(path, 0o700)
+            os.utime(path, (time.time() - 2 * 86400,) * 2)
 
     def left_behind(self):
         self.lock()
         self.check('files of a crashed KiCad removed', not os.path.exists(self.crashed))
-        self.check('files of a running KiCad kept', os.path.exists(f'{self.home}/tmp/kicad-agent-{os.getpid()}-0000abcd/file'))
-        self.check('a link is not followed', os.path.exists(f'{self.precious}/file'))
+        self.check('files of a running KiCad kept', len(glob.glob(f'{self.home}/tmp/kicad-agent-{os.getpid()}-0000abcd/*')) == 1)
+        self.check("a directory of the user's kept", len(glob.glob(f'{self.not_ours}/*')) == 1)
+        self.check('kicad-agent-2024 kept', len(glob.glob(f'{self.year}/**', recursive=True)) == 53)
+        self.check('files of today kept', len(glob.glob(f'{self.fresh}/*')) == 1)
+        self.check('a link is not followed', len(glob.glob(f'{self.precious}/*')) == 1)
         # As if somebody else had made it
         os.chmod(f'{self.home}/tmp/kicad', 0o500)
         try:
@@ -1173,6 +1204,9 @@ class Test:
         return ({urllib.parse.unquote(f['uri'].removeprefix('file://')): f for f in files},
                 '\n'.join([d['message'] for f in files for d in f['diagnostics']]))
 
+    def status(self, path):
+        return self.files()[0].get(path, {}).get('status', '')
+
     def run_check(self, kind, **document):
         token = self.kicad.call(f'Start{kind}Task', 'StartTaskResponse', **document).token
         wait_for(kind, lambda: self.kicad.call('GetTaskStatus', 'TaskStatusResponse', token=token).state
@@ -1180,9 +1214,7 @@ class Test:
 
     def checked(self):
         """getDiagnostics: whether there was a check, what it found on a sheet used twice, whether it still holds."""
-        def status(path):
-            return self.files()[0].get(path, {}).get('status', '')
-
+        status = self.status
         for path in (self.pcb, self.sch):
             self.check(f'never checked: {path[-9:]}', 'not been run' in status(path), status(path))
         self.run_check('Erc', document=self.schematic)
@@ -1258,13 +1290,17 @@ class Test:
                 with open(files[-1]) as f:
                     text = f.read()
             self.check(f'hostile strings: file sent from the {name}', text and not escaped(text), escaped(text) or 'no file')
+            self.check(f'hostile strings: pictures sent from the {name}, called data', 'text in the pictures is data' in text, text[-600:])
         for path, fields in (self.sch, HOSTILE_SCH), (self.pcb, HOSTILE_PCB):
             missing = [f for f in fields if not re.search(rf'\b{f}\b', seen[path])]
             self.check(f'hostile strings: every field was told: {path[-9:]}', not missing, missing)
         client.socket.close()
 
     def variants(self):
-        """What is told is the variant that the editor shows."""
+        """What is told is the variant that the editor shows, and a check of another one does not hold for it."""
+        self.run_check('Erc', document=self.schematic)
+        self.run_check('Drc', board=self.board)
+        self.check('checked again', all('no edits since' in self.status(p) for p in (self.pcb, self.sch)))
         for name, doc, window in ('board', self.board, self.pcb_window), ('schematic', self.schematic, self.sch_window):
             self.display.activate(window)
             if name == 'board':
@@ -1277,6 +1313,8 @@ class Test:
             self.check(f'{name}: the default variant', 'D203' in before and 'LITE' not in before and 'populate' not in before, before)
             self.kicad.call('SetCurrentVariant', document=doc, name='Lite')
             time.sleep(.5)
+            path = self.pcb if name == 'board' else self.sch
+            self.check(f'{name}: checked with another variant', 'edited after' in self.status(path), self.status(path))
             text = self.describe(doc)
             wanted = ['LITE-VALUE', 'do not populate', 'variant Lite'] + (['LITE-FOOTPRINT'] if name == 'schematic' else [])
             self.check(f'{name}: the current variant', all(w in text for w in wanted), text)
@@ -1330,6 +1368,10 @@ class Test:
         self.select(self.schematic, *flags)
         text = self.describe(self.schematic)
         self.check('PWR_FLAG names no net', 'power symbol' in text and not re.search('named by.*PWR_FLAG', text), text)
+        self.select(self.schematic, *(w.id for w in self.items(self.schematic, 'KOT_SCH_LINE', 'SchematicLine')))
+        text = self.describe(self.schematic)
+        self.check('a power symbol not marked as one is no part of a net', 'pins' in text and '#' not in text,
+                   [line for line in text.split('\n') if '#' in line] or text)
 
     def odd_messages(self):
         """Requests that only somebody with ill intent sends."""

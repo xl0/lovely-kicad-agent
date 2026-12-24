@@ -2,11 +2,11 @@
 degrees, counterclockwise."""
 import collections
 import math
-import tempfile
 
+from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.board_types import ArcTrack, BoardLayer, Net, Pad, Track, Via, Zone, to_concrete_board_shape
+from kipy.errors import KiCadError
 from kipy.geometry import Angle
-from kipy.proto.board.board_commands_pb2 import NetlistMatchMode
 
 from .schematic import match_net, mm, natural, vec
 from .session import Document, Edit, Problem, describe
@@ -16,13 +16,6 @@ F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
 
 def layer_name(layer):
     return BoardLayer.Name(layer)[3:].replace('_', '.')
-
-
-def layer_of(name):
-    try:
-        return BoardLayer.Value('BL_' + name.replace('.', '_'))
-    except ValueError:
-        raise Problem(f'no layer {name!r}: KiCad\'s own names, such as F.Cu, In1.Cu, B.SilkS, Edge.Cuts') from None
 
 
 def in_board(footprint, point):
@@ -127,6 +120,13 @@ class Board(Document):
     def net(self, name):
         return match_net(name, {n.name for n in self.api.get_nets()})
 
+    def layer(self, name):
+        """By KiCad's own name (F.Cu, In1.Cu, B.SilkS, Edge.Cuts) or the one it has on this board."""
+        layer = self.api.get_layer_by_name(name)
+        if layer == BoardLayer.BL_UNDEFINED:
+            raise Problem(f'no layer {name!r}: ' + ' '.join(map(layer_name, self.api.get_enabled_layers())))
+        return layer
+
     def routing(self, name):
         """What the net `name` is made of: dict(pads, groups (lists of pad names that copper joins), length, widths, layers,
         vias, zones, items)."""
@@ -155,58 +155,46 @@ class Board(Document):
         return BoardEdit(self, message)
 
     def refill(self):
-        """Fills the zones anew, which edits leave to do unless the person's KiCad refills by itself (its preferences). An
-        undo step of its own."""
+        """Fills all zones anew. An edit does that for those it touches: this is for after `sync` and for what the person left to do."""
         self.writable()
         self.api.refill_zones(poll_interval_seconds=0.1)
-
-    def unfilled(self):
-        """The copper zones without any fill: a check or picture shows no plane there."""
-        return [f'{z.net.name if z.net else "no net"} on {" ".join(map(layer_name, z.layers))}' for z in self.api.get_zones()
-                if not z.is_rule_area() and not any(z.filled_polygons.values())]
+        self.session.steps.add_last(self)
 
     def no_net(self):
         """Tracks, vias and copper zones without a net."""
-        return [i for i in self._copper().values() if not (i.net and i.net.name)]
-
-    def _copper(self):
-        return {i.id.value: i for i in [*self.api.get_tracks(), *self.api.get_vias(), *(z for z in self.api.get_zones() if not z.is_rule_area())]}
+        return [i for i in [*self.api.get_tracks(), *self.api.get_vias(), *(z for z in self.api.get_zones() if not z.is_rule_area())]
+                if not (i.net and i.net.name)]
 
     def drc(self, parity=False):
-        """The markers of KiCad's rule check of the board as it stands. Without a window, zones are refilled first,
-        unless the board is read-only."""
-        if self.session.headless and not self.read_only():
-            self.refill()
-        return self.api.run_drc(test_schematic_parity=parity)
+        """The markers of KiCad's rule check of the board as it stands, and whether the zones' fills are up to date: if not, the check
+        judged them as they are."""
+        try:
+            return self.api.run_drc(test_schematic_parity=parity, require_zones_filled=True), True
+        except KiCadError as e:
+            if 'zone fills are not up to date' not in str(e):
+                raise
+        return self.api.run_drc(test_schematic_parity=parity), False
 
     def sync(self, dry_run=False, by_reference=False):
-        """KiCad's "Update PCB from Schematic", from the schematic as it stands in the editor. Returns (what changed, in
-        KiCad's words, and what became of the copper; the new footprints' references). `lost`: {net: the tracks, vias and zones that
-        had it and have none now}."""
+        """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
+        footprints' references)."""
         if not dry_run:
             self.writable()
-        before, copper = {p.ref for p in self.parts()}, self._copper()
-        with tempfile.TemporaryDirectory() as tmp:
-            self.session.sch.for_jobs().export_netlist(f'{tmp}/n.net')
-            result = self.api.import_netlist(f'{tmp}/n.net', dry_run=dry_run, match_mode=(
-                NetlistMatchMode.NMM_REFERENCE if by_reference else NetlistMatchMode.NMM_UUID))
-        lines = [l for l in result.report.splitlines() if l.strip() and not l.startswith(('Processing', 'Total'))]
+        before = {p.ref for p in self.parts()}
+        settings = ForwardAnnotationSettings()
+        settings.match_mode = AnnotationMatchMode.AMM_REFERENCE if by_reference else AnnotationMatchMode.AMM_UUID
+        settings.dry_run = dry_run
+        settings.delete_extra_footprints = settings.update_footprints = settings.update_fields = settings.transfer_groups = True
+        result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
+        lines = [l for l in dict.fromkeys(result.report.splitlines()) if l.strip() and not l.startswith(('Processing', 'Total'))]
         if result.error_count:
             lines.append(f'{result.error_count} errors')
-        after, went, self.lost = self._copper(), collections.defaultdict(list), {}
-        for key, item in copper.items():
-            old, new = item.net.name if item.net else '', after[key].net.name if key in after and after[key].net else ''
-            if old != new or key not in after:
-                went[old, new if key in after else None].append(item)
-        for (old, new), items in went.items():
-            if new:
-                lines.append(f'copper of {old or "no net"} is now {new}: {counted(items)}')
-            elif new is None:
-                lines.append(f'WARNING: copper of {old} is gone: {counted(items)}')
-            else:
-                self.lost[old] = [after[i.id.value] for i in items]
-                lines.append(f'WARNING: copper of {old} has NO NET now: {counted(items)}, at {places(items)}. '
-                             'Give it one: e.assign(pcb.no_net(), NET), or remove it')
+        if result.copper_net_changed_count:
+            lines.append(f'{result.copper_net_changed_count} tracks, vias and zones went to another net with their pads')
+        if result.copper_net_lost_count:
+            lines.append(f'WARNING: {result.copper_net_lost_count} of them have NO NET now: give them one, `e.assign(pcb.no_net(), NET)`, or remove them')
+        if not dry_run:
+            self.session.steps.add_last(self)
         return lines, sorted({p.ref for p in self.parts()} - before, key=natural)
 
 
@@ -319,10 +307,10 @@ class BoardEdit(Edit):
         that of the net's class."""
         net = self._net(points, net)
         line = [self._point(p) for p in points]
-        width = width or self._class(net).track_width / 1e6
+        width, on = width or self._class(net).track_width / 1e6, self.document.layer(layer)
         for a, b in zip(line, line[1:]):
             t = Track()
-            t.start, t.end, t.layer, t.net = vec(a), vec(b), layer_of(layer), net
+            t.start, t.end, t.layer, t.net = vec(a), vec(b), on, net
             t.width = round(width * 1e6)
             self.create(t)
         self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))

@@ -12,7 +12,6 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.remove('TP3', stubs=True)
         e.assign(pcb.no_net(), 'SCL')               # tracks, vias, zones: here those without a net
         e.flip('C6')                                # to the other side; after its other edits
-    pcb.refill()                                    # or `kc refill`: zones do not follow edits by themselves
 
 - `move` says which parts it now overlaps and how many track ends no longer meet its pads. Tracks do not follow a part.
 - `move` and `remove` list the tracks and vias left hanging: those that lead from the pad to nothing else than one more pad,
@@ -22,17 +21,15 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 - `near` looks at courtyards only, not at tracks: look at the result.
 - `track` draws straight lines where told and checks nothing: `kc drc` does. There is no router. For more than short hops
   ask the person to route, after showing them the net (`kc show NET`).
-- Zones: refill before `kc look`, `kc drc` or gerbers matter. It is an undo step of its own. A zone that was never filled looks
-  like no zone: `pcb.unfilled()`.
+- Zones that an edit touches are filled anew in the same undo step. After `kc sync`, or where the person left it undone, they
+  may be out of date: `kc drc` says so, `kc refill` fills all.
 
 ## From the schematic
 
 `kc sync` is "Update PCB from Schematic" with both documents as they are open; nothing needs saving. It names the new parts,
-which KiCad drops beside the board: place them. It is one undo step. Parts are matched by their link to the symbol;
-`--by-reference` for boards that lost it.
-
-KiCad gives a net's new name to the copper that touches a pad. Loose copper ends without a net: `sync` warns, with places.
-`kc rename` gives it the new one.
+which KiCad drops beside the board: place them. Footprints whose symbol is gone are removed: see `kc sync --dry` first. Parts
+are matched by their link to the symbol; `--by-reference` for boards that lost it. Copper goes to another net with its pads;
+if some is left without a net, `sync` warns.
 
 ## Reading
 

@@ -3,7 +3,7 @@
 
     check.py [--build DIR] [--project DIR]... [--only WORD]... [--jobs 3] [--list]
 
-DIR of --build: an install as build/build.sh makes them (default dist/agent; dist/upstream shows what upstream has wrong).
+DIR of --build: an install as build/build.sh makes them (default dist/next; dist/upstream shows what upstream has wrong).
 --project: a directory with a .kicad_pro, or that file, instead of the demos; every check runs on each. --only: the checks with
 WORD in their name. Ends with 1 if something failed. Nothing opens a window on your display.
 """
@@ -82,7 +82,7 @@ def run(job, build):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--build', default=f'{REPO}/dist/agent')
+    p.add_argument('--build', default=f'{REPO}/dist/next')
     p.add_argument('--project', action='append')
     p.add_argument('--only', action='append')
     p.add_argument('--jobs', type=int, default=3)
