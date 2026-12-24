@@ -1,0 +1,148 @@
+# Lovely KiCad agent
+
+Design a board together with a coding agent, in the same KiCad window. You click a wire and ask "is this one all right?",
+and the agent knows which net you mean. It moves a part, and you see it move. You don't like it? Ctrl+Z.
+
+![A USB net selected in the schematic, its pair highlighted on the board, and below it what the agent reads about the selection](docs/images/select-net.png)
+
+*Top: the person has clicked a wire, and the agent has highlighted the USB pair on the board. Bottom: what the agent gets to
+know about the selection. That it is half of a differential pair, and which three pins it joins, comes from KiCad, not from
+guessing at a picture.*
+
+## Why
+
+Agents can already edit KiCad's files: they are text. But that isn't working together:
+
+- The agent doesn't see what you see. You end up typing "the 100n next to U3, no, the other one".
+- While the file is open in KiCad, there are two versions of the truth. Whoever saves last wins, and the other's work is gone.
+- Writing a schematic as text goes wrong quietly. A wire that ends 0.01 mm beside a pin looks fine and connects nothing.
+
+So here the agent doesn't touch the files. **It works inside the KiCad you have open**, through KiCad's API, on the same
+document, with KiCad's own rules for what is connected. There is one version, and both of you see it.
+
+## How it works
+
+There are two parts:
+
+1. **A patched KiCad.** KiCad 11 (in development) has an API for other programs. It was missing a lot of what this needs: telling what is
+   selected, undo that fits in with yours, drawing wires the way the editor does, taking pictures. We added that, on
+   [a branch of our own](https://github.com/xl0/kicad-source-mirror/tree/next). A stock KiCad won't do.
+2. **A skill for the agent**, in [`skills/kicad`](skills/kicad/SKILL.md): instructions, and one command, `kc`. Any agent that can
+   read a file and run a command can use it. It was made with Claude Code.
+
+What you can count on:
+
+- **Each edit is one step in your undo list**, with a name that says what it did. If any part of it fails, none of it happens.
+- **Your work isn't overwritten.** If you changed something since the agent last looked at it, its edit is refused and it has to
+  look again.
+- **Saving is up to you.** The agent asks before it saves in a KiCad you have open.
+- **Nothing is converted behind your back.** A project from an older KiCad opens read-only for the agent, until you agree.
+
+![The Edit menu of the schematic editor offers "Undo Decouple U2.1", after the agent has added a capacitor](docs/images/edit-undo.png)
+
+*The agent has added a decoupling capacitor, C39. Bottom: the code it ran, and what it was told: what is new, and which net each
+pin ended up on. Top: the same edit in your Edit menu.*
+
+## What to ask for
+
+In the project's directory, with the project open in KiCad:
+
+> What is this net for? *(with a wire selected)*
+>
+> Show me everything that hangs on the 3.3 V rail.
+>
+> Add a 100n at every supply pin of U4, and place them on the board next to it.
+>
+> Rename SDA to I2C_SDA, on the board as well.
+>
+> Run ERC and DRC and explain what is left.
+>
+> Export Gerbers, drill files, positions and the BOM.
+
+You can go on clicking and drawing meanwhile. It works without an open KiCad, too: the agent then starts one without a window. That
+one has no undo, but nothing is written until it saves.
+
+## Setup
+
+You need Linux on x86-64 (it is tried on Ubuntu 24.04 only), `docker`, `git`, [`uv`](https://docs.astral.sh/uv/), and KiCad's
+symbol and footprint libraries. There are no ready-made packages, so KiCad is built from source, in a container.
+
+**1. Get it and build KiCad**
+
+```bash
+git clone https://github.com/xl0/lovely-kicad-agent
+cd lovely-kicad-agent
+git clone --depth 1 --branch next https://github.com/xl0/kicad-source-mirror kicad-next
+git clone --branch agent https://github.com/xl0/kicad-python
+
+# where your libraries are: the directory that has symbols/ and footprints/
+export KICAD_LIBRARY_DATA=/usr/share/kicad
+
+build/build.sh kicad-next next          # --jobs N; the default is 8
+```
+
+The first build is long: 11 minutes on a server with 40 jobs, so expect much more on a laptop. Later ones only build what changed. The
+result is in `dist/next`; nothing is installed on your system. More in [`build/README.md`](build/README.md).
+
+**2. Set up the skill**
+
+```bash
+uv sync --locked --project skills/kicad
+ln -s "$PWD/skills/kicad" ~/.claude/skills/kicad     # Claude Code; for another agent, wherever it looks for skills
+```
+
+**3. Switch it on in KiCad**
+
+Start `dist/next/bin/kicad`, open *Preferences > Plugins* and tick:
+
+- **Enable KiCad API**: needed for everything here.
+- **Connect coding agents**: optional, for Claude Code. Type `/ide` there and pick KiCad. Your selection then reaches the agent with each
+  message, like the selected lines in a code editor. Without it, the agent has to look (`kc selection`).
+
+This KiCad is a development version: **once it has saved a project, older versions can't open it any more.** Work on a copy, or
+commit your project to git first. For a project in an older format KiCad asks whether to convert it or to open it read-only.
+
+## Using `kc` yourself
+
+It is made for agents, but it is a plain command:
+
+```bash
+kc status                  # what is open, what is unsaved
+kc selection               # what is selected
+kc describe U1 SCL         # facts about a part or a net
+kc show U1                 # zoom to it in your editors
+kc look --all              # a picture of the board
+kc drc
+kc undo                    # takes back the agent's last edit
+```
+
+It lives in `skills/kicad/scripts/kc`. The full list is in [`SKILL.md`](skills/kicad/SKILL.md).
+
+## Where it stands
+
+This is an experiment that works, not a product. Keep your projects in git.
+
+- **Schematics**: looking, editing, undo and checks work, also while you edit yourself.
+- **Boards**: the same, with one reservation: let the agent finish an edit before you make yours, or press Ctrl+Z. An edit that
+  arrives as a single step ([design](docs/transactions.md)) will do away with that.
+- **Being worked on**: KiCad loading files again that were changed by another program, and saving by itself; routing by the agent, with
+  differential pairs and matched lengths.
+- **What the agent sees goes to its model.** With a hosted model, that includes your design.
+
+None of this is part of the KiCad project, nor endorsed by it. Please report faults of this version here, not to KiCad.
+
+## What is where
+
+| | |
+|---|---|
+| [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
+| [`build/`](build/README.md) | builds KiCad in a container |
+| [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
+| [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |
+| [`CODE.md`](CODE.md), [`PLAN.md`](PLAN.md) | how it is made, what comes next |
+
+## License
+
+This repository is under the [MIT license](LICENSE). KiCad and our changes to it are under the GPL, version 3 or later. The board in the pictures is
+[StickHub](https://github.com/xl0/kicad-source-mirror/tree/next/demos/stickhub) by [Stefan Hamminga](https://rbts.co), one of KiCad's demo projects, under CC BY-NC-SA 4.0; so are
+the pictures.
