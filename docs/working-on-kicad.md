@@ -25,6 +25,8 @@ net names, no pictures. Examples and tests that stay use KiCad's demos.
   `XDG_DATA_HOME`.
 - This machine is shared by many agents: at most three KiCads of yours at once, take down what you started, keep test runs
   to about a minute, independent ones side by side. Disk is short (73 GB): remove your scratch copies.
+- KiCad's repository is a partial clone: `git log -S` or `-G` fetches old files one by one. Set `GIT_NO_LAZY_FETCH=1`, or limit it to a path and
+  a range.
 - The scratch folder is shared too: write only into a directory of your own there (`mktemp -d`), never into one you found.
 - Add tests: unit tests where the logic allows, else a script that can be run again.
 - A hook refuses shell commands with the words for recording and sending changes in git, also in heredocs: use the file
