@@ -7,6 +7,7 @@ Containerised, incremental build of a KiCad source tree. The result runs on this
 build/build.sh [--host <ssh host>|local] [--jobs N] <source tree> <name>   # -> dist/<name>/
 build/build.sh [--host ...] --test qa_api,qa_common <source tree> <name>  # build + run QA tests
 build/build.sh [--host ...] --shell <name> [command]                 # shell (gdb, ninja ...) in the build container
+build/build.sh [--host ...] --remove <name>                          # delete all of <name> on the build host, not dist/<name>
 build/smoke.sh dist/<name> [project.kicad_pro] [shot.png]            # kicad + pcbnew on a private Xvfb
 build/check.sh [--host ...] [--test] <source tree> <name> [file.cpp ...] # compile errors in under a minute, without a slot
 ```
@@ -18,7 +19,8 @@ source, so it can run beside a build. It finds no link errors, and no changes to
 Defaults: the host named in `build/host` (ignored by git; without it `local`), 40 jobs (local: 8).
 `build/cpus`, likewise ignored, names the CPUs a build may use on that host, such as `0-7,16-119`; here it is those of the calling shell.
 Several names build side by side; each has its own source copy, build dir and install, all share one ccache. A remote host has 2 slots of 40 jobs, others queue (`ctl/slot.sh`). Local: 1 slot. `CCACHE_DISABLE=1 build.sh ...` for a cold build.
-Source trees may have uncommitted changes; `.git` is not sent (version shows as 11.0.0).
+Source trees may have uncommitted changes; `.git` is not sent (version shows as 11.0.0). `dist/<name>/SOURCE` says what was built:
+the commit, the changed files, and the checksum of `git diff HEAD`.
 
 ## How it works
 
