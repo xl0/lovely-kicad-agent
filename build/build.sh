@@ -22,8 +22,10 @@ elif [ $REMOVE = 1 ]; then [ $# -eq 1 ] || usage; NAME=$1; else [ $# -eq 2 ] || 
 [[ $NAME =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "bad name: $NAME" >&2; exit 2; }
 case $HOST in
   local) Z= H= SLOTS=1 JOBS=${JOBS:-8}; on() { bash -c "$*"; }; ontty() { bash -c "$*"; };;
-  *) Z=-z H=$HOST: SLOTS=2 JOBS=${JOBS:-40}; on() { ssh "$HOST" "$@"; }; ontty() { ssh -t "$HOST" "$@"; };;
+  *) Z=-z H=$HOST: SLOTS=2 JOBS=${JOBS:-40}; on() { $RSYNC_RSH "$HOST" "$@"; }; ontty() { $RSYNC_RSH -t "$HOST" "$@"; };;
 esac
+# A lost connection is an error after two minutes, not a hang
+export RSYNC_RSH="ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8"
 # The CPUs to use: build/cpus for the host in build/host; here those this shell may use. Empty: all.
 CPUS=
 if [ $HOST = local ]; then CPUS=$(awk '/^Cpus_allowed_list/ {print $2}' /proc/self/status)
@@ -49,7 +51,8 @@ rsync -a --delete "$HERE/ctl/" "$RP/ctl/"
 # The build writes generated files into the source tree, so each name has a private copy.
 if [ $SHELL_ONLY = 0 ]; then
   # From here to the end nobody else touches this name: a source that changes under a running compile gives a mixed install.
-  coproc HOLD { on "$B/ctl/hold.sh $B $NAME"; }
+  # A sign of life every 5 s: without it for two minutes the host lets go of the name.
+  coproc HOLD { while kill -0 $$ && echo && sleep 5; do :; done 2>/dev/null | on "$B/ctl/hold.sh $B $NAME"; }
   while read -r line <&"${HOLD[0]}" || { echo "lost the lock on $NAME" >&2; exit 1; }; do
     [ "$line" = locked ] && break; step "$line"
   done
