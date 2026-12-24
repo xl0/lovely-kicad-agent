@@ -141,6 +141,33 @@ def undo_board(project):
 
         part(forgotten)
 
+        def redo_survives():
+            """A person deletes a shape in a footprint and undoes it; an agent's commit on the footprint is dropped"""
+            footprint = changes.footprint(5)
+            shape = footprint.definition.shapes[0]
+            before = contents(b)
+            b.clear_selection()
+            b.add_to_selection(shape)
+            w.key('Delete', 'PCB Editor')
+            time.sleep(0.5)
+            w.kicad.ping()
+            after = contents(b)
+            ok('a shape in a footprint deleted by hand', before != after)
+            w.undo('PCB Editor')
+            same('  undone', before, contents(b))
+            for change in changes.shape_deleted_twice, changes.edit_field_5, changes.update_then_shape_deleted:
+                c = b.begin_commit()
+                change()
+                b.drop_commit(c)
+                what = change.__name__.replace('_', ' ')
+                same(f"  an agent's commit dropped: {what}", before, contents(b))
+                w.undo('PCB Editor', redo=True)
+                same('    and the deletion done again', after, contents(b))
+                w.undo('PCB Editor')
+                same('    and undone', before, contents(b))
+
+        part(redo_survives)
+
 
 def undo_generator(project):
     """An area of stitching vias, changed several times in one commit"""
@@ -197,6 +224,27 @@ def undo_footprint(project):
         ok('  done again: it forgets it', members() == rest, members())
         w.undo('Footprint Editor')
         ok('  and undone', members() == everything, members())
+
+        def properties_after_text():
+            """Setting the footprint's properties exchanges all its children: the step before must still find its text"""
+            title, text = 'Footprint Editor', BoardText()
+            text.value, text.layer = 'ADDED', bt.BL_F_SilkS
+            there = lambda: sum('ADDED' in str(i.proto) for i in f.get_items(types=[KiCadObjectType.KOT_PCB_TEXT]))
+            f.create_items(text)
+            w.place(title, 0, 0, 1900, 1000)
+            time.sleep(1)
+            w.click(700, 850, title)  # nothing there: the properties are the footprint's
+            time.sleep(0.5)
+            w.dialog('Footprint Properties', 'e', title)
+            w.key('ctrl+Return', 'Footprint Properties')
+            w.wait(lambda: 'Footprint Properties' not in w.titles(), 'the dialog to close', 15)
+            counts = [there()]
+            for redo in False, False, True, True, False, False:
+                w.undo(title, redo=redo)
+                counts.append(there())
+            ok('text, properties: undone twice, done again twice, undone twice', counts == [1, 1, 0, 1, 1, 1, 0], counts)
+
+        part(properties_after_text)
         k.close_editor(FOOTPRINT, force=True)
 
 
@@ -207,6 +255,28 @@ def undo_schematic(project):
         s.save()  # merges wires that lie in one line
         changes = SheetChanges(s)
         undone(w, 'Schematic Editor', s, changes)
+
+        def after_undo():
+            """What undo put back must be a member for the next edit too, not only in the file"""
+            title = 'Schematic Editor'
+            wires = [i.value for i in changes.wire_ids]
+            members = lambda name: [i.value for i in changes.group(name).item_ids]
+            for how in 'undone', 'undone, done again and undone':
+                changes.grouped_wire()
+                w.undo(title)
+                w.undo(title)
+                if 'again' in how:
+                    for redo in True, True, False, False:
+                        w.undo(title, redo=redo)
+                changes.regroup('two', changes.ids[2:4] + changes.wire_ids[:1])
+                ok(f'grouped wires edited, {how}, one moved to another group: only that lists it',
+                   members('wires') == wires[1:] and wires[0] in members('two'), (members('wires'), members('two')))
+                w.undo(title)
+                s.remove_items(changes.wires()[:1])
+                ok('  deleted: no group lists it', wires[0] not in members('wires') + members('two'))
+                w.undo(title)
+
+        part(after_undo)
 
 
 def drops_window(project):

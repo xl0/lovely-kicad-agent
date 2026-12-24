@@ -96,6 +96,18 @@ class BoardChanges:
         self.b.update_items(outer)
         self.regroup('inner', [self.ids[7]])
 
+    def nesting_turned_round(self):
+        outer, inner = self.group('outer'), self.group('inner')
+        self.regroup('outer', [self.ids[7]])
+        self.regroup('inner', [self.ids[6], outer.id])
+
+    def nesting_turned_round_at_once(self):
+        """In one request, and in the order that would have each contain the other for a moment"""
+        outer, inner = self.group('outer'), self.group('inner')
+        inner.item_ids = [self.ids[6], outer.id]
+        outer.item_ids = [self.ids[7]]
+        self.b.update_items([inner, outer])
+
     def delete_group_and_regroup_member(self):
         self.delete_group()
         self.regroup('two', self.ids[2:4] + self.ids[:1])
@@ -174,6 +186,9 @@ class BoardChanges:
         field.text.value = 'ZZ9'
         self.b.update_items(field)
 
+    def edit_field_5(self):
+        self.edit_field(5)
+
     def shape_deleted_then_field(self):
         self.b.remove_items([self.footprint(5).definition.shapes[0]])
         self.edit_field(5)
@@ -218,7 +233,7 @@ class BoardChanges:
            shape_made_in_footprint, members_to_the_inner_group, delete_group_and_regroup_member,
            regroup_member_and_delete_group, shape_deleted_then_field, field_then_shape_deleted, shape_deleted_twice,
            pad_deleted, update_then_shape_deleted, member_deleted_and_group_flipped, field_then_refused_request,
-           member_then_refused_request)
+           member_then_refused_request, nesting_turned_round, nesting_turned_round_at_once)
 
 
 def create_in(document, item, container):
@@ -289,6 +304,9 @@ class SheetChanges:
     def __init__(self, schematic):
         self.s = s = schematic
         self.ids = [x.id for x in sorted(s.get_symbols(), key=lambda x: x.id.value)[:8]]
+        root = s.for_sheet(next(iter(s.iter_sheets())))
+        self.wire_ids = [x.id for x in sorted(root.get_lines(), key=lambda x: x.id.value)[:2]]
+        s.create_items(self.new_group('wires', self.wire_ids))
         for name, members in ('one', self.ids[:2]), ('two', self.ids[2:4]):
             s.create_items(self.new_group(name, members))
         inner = s.create_items(self.new_group('inner', self.ids[6:7]))[0].id
@@ -336,9 +354,43 @@ class SheetChanges:
         self.s.update_items(outer)
         self.regroup('inner', [self.ids[7]])
 
+    def nesting_turned_round(self):
+        outer, inner = self.group('outer'), self.group('inner')
+        self.regroup('outer', [self.ids[7]])
+        self.regroup('inner', [self.ids[6], outer.id])
+
+    def nesting_turned_round_at_once(self):
+        """In one request, and in the order that would have each contain the other for a moment"""
+        outer, inner = self.group('outer'), self.group('inner')
+        inner.item_ids = [self.ids[6], outer.id]
+        outer.item_ids = [self.ids[7]]
+        self.s.update_items([inner, outer])
+
+    def nesting_turned_round_and_one_deleted(self):
+        """The group to delete gets its members back first, and is in one of them"""
+        outer = self.group('outer')
+        self.nesting_turned_round()
+        self.s.remove_items([outer])
+
     def delete_group_and_regroup_member(self):
         self.delete_group()
         self.regroup('two', self.ids[2:4] + self.ids[:1])
+
+    def grouped_wire(self):
+        for wire in self.wires():
+            wire.proto.stroke.width.value_nm += MM // 10
+            self.s.update_items(wire)
+
+    def grouped_wire_deleted(self):
+        self.grouped_wire()
+        self.s.remove_items(self.wires()[:1])
+
+    def grouped_wire_to_another(self):
+        self.grouped_wire()
+        self.regroup('two', self.ids[2:4] + [self.wires()[0].id])
+
+    def wires(self):
+        return self.s.get_items_by_id(self.wire_ids)
 
     def regroup_member_and_delete_group(self):
         self.regroup('two', self.ids[2:4] + self.ids[:1])
@@ -390,7 +442,9 @@ class SheetChanges:
     ALL = (member, member_three_times, rename_group, swap_members, group_anew, delete_group, delete_group_and_members,
            swap_members_and_delete_group, member_then_delete, wire_then_delete, sheet_on_a_file_in_use,
            members_to_the_inner_group, delete_group_and_regroup_member, regroup_member_and_delete_group,
-           member_then_refused_request, group_names_an_item_of_another_sheet)
+           member_then_refused_request, group_names_an_item_of_another_sheet, nesting_turned_round,
+           nesting_turned_round_at_once, nesting_turned_round_and_one_deleted, grouped_wire, grouped_wire_deleted,
+           grouped_wire_to_another)
 
 
 def dropped(document, changes, after=lambda: None):

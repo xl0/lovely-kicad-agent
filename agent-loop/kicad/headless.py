@@ -4,10 +4,12 @@ import glob
 import os
 import re
 import shutil
+import subprocess
+import uuid
 from collections import Counter
 
-from support import (REPO, ApiError, Headless, Scratch, differences, netlist, note, ok, own_library, part, read,  # first: it finds kipy
-                     refused, same, write)
+from support import (REPO, ApiError, Headless, Scratch, bed, differences, netlist, note, ok, own_library, part,  # first: it finds kipy
+                     read, refused, same, write)
 
 from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, create_in, dropped, new_sheet
 from everything import KINDS, SUBSHEET, make
@@ -15,11 +17,13 @@ from kipy import KiCad, kicad
 from kipy.board import BoardStackup
 from kipy.board_types import BoardText, Group, Track, Via
 from kipy.geometry import Angle, Vector2
+from google.protobuf.any_pb2 import Any
 from google.protobuf.empty_pb2 import Empty
 from kipy.proto.board import board_pb2, board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as commands
-from kipy.proto.common.types import DocumentType, FrameType
+from kipy.proto.common.types import KIID, DocumentType, FrameType
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType
+from kipy.schematic_types import Group as SheetGroup, SchematicText
 
 MM = 1000000
 
@@ -161,6 +165,49 @@ def sheets(project):
             ok('  the first one is there', [i.name for i in s.iter_sheets()].count('WinV') == 1)
 
         part(in_each_other)
+
+        def turned_round():
+            x, y = (s.for_sheet(next(i for i in s.iter_sheets() if i.name == name)) for name in 'XY')
+            before = contents(s), sorted(i.name for i in s.iter_sheets())
+            for end in s.drop_commit, s.push_commit:
+                c = s.begin_commit()
+                x.remove_items([sheet for sheet in x.get_sheet_symbols() if sheet.proto.name_field.text.text == 'YinX'])
+                y.create_items(new_sheet('XinY', 'x.kicad_sch', 50, 50))
+                refused('one sheet in another taken out and the other put into it: no more than that',
+                        lambda: x.create_items(new_sheet('YinX', 'y.kicad_sch', 50, 50)))
+                end(c)
+                if end == s.drop_commit:
+                    ok('  dropped: as before', before == (contents(s), sorted(i.name for i in s.iter_sheets())))
+            names = [i.name for i in s.iter_sheets()]
+            ok('  pushed: there', 'XinY' in names and 'YinX' not in names, names)
+
+        part(turned_round)
+
+        def members_in_one_request():
+            text = SchematicText()
+            text.value, text.position = 'member', Vector2.from_xy_mm(50, 50)
+            text.proto.id.value, inner, outer = str(uuid.uuid4()), SheetGroup(), SheetGroup()
+            inner.name, outer.name = 'in', 'out'
+            inner.proto.id.value = str(uuid.uuid4())
+            inner.item_ids, outer.item_ids = [text.id], [inner.id]
+            made = s.create_items([outer, inner, text])
+            ok('a group, a group in it and its text in one request, the text last: all are members, answers in order',
+               [getattr(m, 'name', m.id.value) for m in made] == ['out', 'in', text.id.value]
+               and {g.name: [i.value for i in g.item_ids] for g in s.get_groups()} == {'in': [text.id.value], 'out': [inner.id.value]})
+            outer, inner, _ = made
+            inner.item_ids = [text.id, outer.id]
+            refused('a group that would contain itself', lambda: s.update_items(inner))
+            inner.item_ids = [text.id, KIID(value=str(uuid.uuid4()))]
+            packed = Any()
+            packed.Pack(inner.proto)
+            command = commands.UpdateItems(items=[packed])
+            command.header.document.CopyFrom(s._doc)
+            status = s.client.send(command, commands.UpdateItemsResponse).updated_items[0].status
+            ok('a member that is not there: left out, and the status says so',
+               status.code == commands.ISC_OK and inner.item_ids[1].value in status.error_message, status)
+            s.remove_items(made)
+
+        part(members_in_one_request)
         s.create_items([new_sheet('NEW1', 'new.kicad_sch', 580), new_sheet('NEW2', 'new.kicad_sch', 620)])
         inside = next(i for i in s.iter_sheets() if i.name == 'NEW1')
         text = s.get_items(types=[KiCadObjectType.KOT_SCH_TEXT]) or None
@@ -846,6 +893,21 @@ def upgrade_at_once(project):
             os.rename(h.project + '.away', h.project)
         r = h.cli('sch', 'upgrade', '--force', h.schematic)
         ok('upgraded', r.returncode == 0, r.stdout + r.stderr)
+        same('  same netlist', before, netlist(h, h.schematic))
+        if not shutil.which('strace'):
+            note('no strace to stop an upgrade half way: left out')
+            return
+        root, strays = read(h.schematic), lambda: glob.glob(f'{glob.escape(h.dir)}/**/*.kicad-save-*', recursive=True)
+        write(h.schematic, root + b'\n')  # else the upgrade leaves it the same
+        write(f'{h.schematic}.kicad-save-1-0', b'(kicad_sch what an editor had not finished')
+        killed = subprocess.run(['strace', '-f', '-o', '/dev/null', '-e', 'trace=rename,renameat,renameat2',
+                                 '-e', 'inject=rename,renameat,renameat2:signal=KILL:when=2',
+                                 f'{bed.PREFIX}/bin/kicad-cli', 'sch', 'upgrade', '--force', h.schematic], env=h.env, capture_output=True)
+        ok('killed between two sheets: the root, which older versions keep the others\' data in, is still the old one',
+           killed.returncode != 0 and len(strays()) > 1 and read(h.schematic) == root + b'\n', (killed.returncode, strays()))
+        h.cli('sch', 'upgrade', '--force', h.schematic)
+        ok('  again: done, and nothing left of the first run, but what is not its own', read(h.schematic) == root and
+           [os.path.basename(f) for f in strays()] == [f'{os.path.basename(h.schematic)}.kicad-save-1-0'], strays())
         same('  same netlist', before, netlist(h, h.schematic))
 
 
