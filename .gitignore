@@ -1,0 +1,14 @@
+/kicad/
+/kicad-ide/
+/kicad-files/
+/kicad-route/
+/kicad-schedit/
+/kicad-live/
+/kicad-python/
+/dist/
+/private/
+/build/host
+/.cache/
+__pycache__/
+.venv/
+*.lck

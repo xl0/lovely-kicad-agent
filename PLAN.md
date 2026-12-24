@@ -1,0 +1,45 @@
+# Plan
+
+A person and a coding agent work in the same open KiCad: the agent edits schematic and
+board live, points at things, and sees what the person has selected. Usable from any
+board repository and any agent harness.
+
+Two deliverables:
+- **Our KiCad**: upstream's development branch plus our changes. We change it freely:
+  a missing or bad API is fixed in KiCad, not worked around in scripts. No plan to
+  submit upstream.
+- **A skill** (`skills/kicad`: SKILL.md and scripts), harness-independent. It assumes our
+  KiCad. No separate bridge process and no MCP server of ours.
+
+Decisions (user, 2026-12-23):
+- KiCad itself serves `/ide` (Claude Code's IDE protocol). Without it everything still
+  works: a script asks KiCad for the selection.
+- KiCad is built in a container, never against a host's packages; big builds on a remote host.
+- Demonstrations and tests run on a virtual display (TigerVNC's Xvnc). No windows on the
+  user's desktop, but for a viewer they ask for: they can watch, take part, or be locked
+  out while the agent drives.
+- The open KiCad document is the one source of truth. Agents edit through KiCad's API,
+  never the files of an open project; each edit is one undo step. An edit the API can't
+  make is a gap to fix in KiCad.
+  No scripts that redraw a whole schematic over the user's edits.
+- The layout harness and benchmark is a separate project, later a test case for this one.
+
+## TODO
+
+- [x] Build: container, runs remotely or here, result runs on this machine
+- [ ] Port what is still needed of the November patches onto upstream; bindings alike
+- [ ] `/ide` in KiCad: selection live, "send to agent", highlighted nets; DRC/ERC as
+      diagnostics
+- [ ] Views as PNG: the user's viewport, a crop, the whole board; paths in the selection
+      text; from the live document
+- [ ] Files: edits save themselves; an outside change (git checkout) reloads the document.
+      No merging: with unsaved edits the user picks a side, the other goes to local history
+- [x] Skill: open, look, select, edit, check, sync, export; now on `dist/agent`
+- [ ] Skill on our KiCad: `HighlightNets`' new place, the footprint's own frame, `DescribeSelection`, `CaptureView`/`RenderArea`;
+      read-only and conversion as KiCad says (now told from the files' format);
+      saving unasked once KiCad saves by itself
+- [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
+- [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
+- [ ] Independent reviews of `agent` and `files`; the skill tried by an agent that has never seen it
+- [ ] All of it together on a copy of a real board
+- [ ] Try it from a second harness (pi)

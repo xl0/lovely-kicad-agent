@@ -1,0 +1,63 @@
+#!/bin/bash
+# Builds a KiCad source tree in a container (on a remote host or here) and brings the install to dist/<name>/.
+# See README.md.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(dirname "$HERE")
+
+HOST=$(cat "$HERE/host" 2>/dev/null || echo local) JOBS= TESTS= SHELL_ONLY=0
+# The one setting for the stock symbol/footprint/3D/template libraries (baked into the build).
+LIB_DATA=${KICAD_LIBRARY_DATA:-/usr/share/kicad-nightly}
+usage() { echo "usage: build.sh [--host <ssh host>|local] [--jobs N] [--test t1,t2] <source tree> <name> | --shell <name> [command]" >&2; exit 2; }
+while [ $# -gt 0 ]; do case $1 in
+  --host) HOST=$2; shift 2;;
+  --jobs) JOBS=$2; shift 2;;
+  --test) TESTS=$2; shift 2;;
+  --shell) SHELL_ONLY=1; shift;;
+  -h|--help) usage;;
+  *) break;;
+esac; done
+if [ $SHELL_ONLY = 1 ]; then [ $# -ge 1 ] || usage; NAME=$1; shift; CMD=$*; SRC=; else [ $# -eq 2 ] || usage; SRC=$(realpath "$1"); NAME=$2; fi
+[[ $NAME =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad name: $NAME" >&2; exit 2; }
+case $HOST in
+  local) Z= H= SLOTS=1 JOBS=${JOBS:-8}; on() { bash -c "$*"; }; ontty() { bash -c "$*"; };;
+  *) Z=-z H=$HOST: SLOTS=2 JOBS=${JOBS:-40}; on() { ssh "$HOST" "$@"; }; ontty() { ssh -t "$HOST" "$@"; };;
+esac
+R=work/projects/lovely-kicad-agent-build        # relative to $HOME on the build host
+DIST=$ROOT/dist/$NAME
+if [ $HOST = local ]; then B=${LOCAL_BASE:-$HOME/$R} RP=$B; else B='$HOME/'$R RP=$HOST:$R; fi   # B: path in the host's shell; RP: for rsync
+t0=$(date +%s); step() { echo "[$(( $(date +%s) - t0 ))s] $*"; }
+# rsync with a one-line summary of what moved
+sync() { local o; o=$(rsync -a $Z --info=stats2 "$@") || return; echo "$o" | grep -E "^(Number of regular files transferred|Total transferred file size|Total bytes (sent|received))" | tr '\n' ' '; echo; }
+
+BN=$NAME${TESTS:+-qa}   # QA builds get their own build dir: the options differ
+on "mkdir -p $B/{ctl,src,ccache} $B/build/$BN $B/install/$BN"
+
+step "sync ctl"
+rsync -a --delete "$HERE/ctl/" "$RP/ctl/"
+# The build writes generated files into the source tree, so each name has a private copy.
+if [ $SHELL_ONLY = 0 ]; then
+  step "sync source $SRC"
+  sync --delete --exclude=.git "$SRC/" "$RP/src/$NAME/"
+fi
+SRCMNT=$B/src/$NAME
+
+# Image tag follows the Dockerfile; built on first use per host.
+TAG=lovely-kicad-build:$(sha256sum "$HERE/ctl/Dockerfile" | cut -c1-12)
+on "docker image inspect $TAG >/dev/null 2>&1 || { echo 'building image $TAG'; docker build -t $TAG $B/ctl; }"
+
+RUN="docker run --rm --init --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
+  -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro"
+if [ $SHELL_ONLY = 1 ]; then
+  if [ -n "$CMD" ]; then on "$RUN -w /work/build $TAG bash -c '$CMD'"; else ontty "$RUN -it -w /work/build $TAG bash"; fi
+  exit
+fi
+
+step "build ($HOST, $JOBS jobs)"
+# Per host: SLOTS builds at once (remote: 2 x 40 jobs), one per name; see ctl/slot.sh.
+on "SLOTS=$SLOTS $B/ctl/slot.sh $B $BN nice -n 15 $RUN $TAG nice -n 15 /ctl/in-container.sh"
+[ -z "$TESTS" ] || exit 0
+
+step "fetch install"
+mkdir -p "$DIST"
+sync --delete "$RP/install/$NAME/dist/" "$DIST/"
+step "done: $DIST/bin/kicad"

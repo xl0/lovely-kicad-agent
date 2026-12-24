@@ -1,0 +1,495 @@
+"""The open board: parts, pads and nets, and edits. Millimetres on the page, y down, as KiCad shows them; angles in
+degrees, counterclockwise."""
+import collections
+import math
+import tempfile
+
+from kipy.board_types import ArcTrack, BoardLayer, Net, Pad, Track, Via, Zone, to_concrete_board_shape
+from kipy.geometry import Angle
+from kipy.proto.board.board_commands_pb2 import NetlistMatchMode
+
+from .schematic import match_net, mm, natural, vec
+from .session import Document, Edit, Problem, describe
+
+F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
+
+
+def layer_name(layer):
+    return BoardLayer.Name(layer)[3:].replace('_', '.')
+
+
+def layer_of(name):
+    try:
+        return BoardLayer.Value('BL_' + name.replace('.', '_'))
+    except ValueError:
+        raise Problem(f'no layer {name!r}: KiCad\'s own names, such as F.Cu, In1.Cu, B.SilkS, Edge.Cuts') from None
+
+
+def in_board(footprint, point):
+    """Where a point of one of a footprint's children (pad, field, shape) is on the board, mm. The one place that knows their
+    frame: the footprint's own, unturned; on the back it is mirrored already."""
+    (x, y), (px, py), a = mm(point), mm(footprint.position), math.radians(footprint.orientation.degrees)
+    return (round(px + x * math.cos(a) + y * math.sin(a), 6), round(py - x * math.sin(a) + y * math.cos(a), 6))
+
+
+def from_board(footprint, xy):
+    """The reverse of `in_board`."""
+    (px, py), a = mm(footprint.position), math.radians(footprint.orientation.degrees)
+    x, y = xy[0] - px, xy[1] - py
+    return vec((x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)))
+
+
+class PadOf:
+    """A pad of a placed footprint: `part`, `number`, `net`, `at`; `item`: kicad-python's Pad."""
+
+    def __init__(self, part, item):
+        self.part, self.item, self.id = part, item, item.id.value
+        self.number, self.net, self.at = item.number, item.net.name, in_board(part.item, item.position)
+
+    def __str__(self):
+        return f'{self.part.ref}.{self.number}'
+
+    __repr__ = __str__
+
+
+class Footprint:
+    """A placed footprint. `item`: kicad-python's object."""
+
+    def __init__(self, item):
+        self.item = item
+
+    ref = property(lambda s: s.item.reference_field.text.value)
+    value = property(lambda s: s.item.value_field.text.value)
+    at = property(lambda s: mm(s.item.position))
+    angle = property(lambda s: round(s.item.orientation.degrees, 3))
+    side = property(lambda s: 'back' if s.item.layer == B_CU else 'front')
+
+    text_at = property(lambda s: in_board(s.item, s.item.reference_field.text.position))  # the reference's
+
+    @property
+    def lib(self):
+        i = self.item.definition.id
+        return f'{i.library}:{i.name}'
+
+    @property
+    def pads(self):
+        return sorted((PadOf(self, i) for i in self.item.definition.items if isinstance(i, Pad)),
+                      key=lambda p: natural(p.number))
+
+    def box(self):
+        """(x1, y1, x2, y2) around its courtyard, or around its pads if it has none."""
+        yard = (BoardLayer.BL_F_CrtYd, BoardLayer.BL_B_CrtYd)
+        boxes = []
+        for i in self.item.definition.items:
+            if getattr(i, 'layer', None) in yard and hasattr(i, 'attributes'):
+                shape = to_concrete_board_shape(i)
+                if shape and hasattr(shape, 'bounding_box'):
+                    b = shape.bounding_box()
+                    (x1, y1), (x2, y2) = mm(b.pos), mm(b.pos + b.size)
+                    for corner in ((x1, y1), (x2, y1), (x1, y2), (x2, y2)):
+                        boxes.append(in_board(self.item, vec(corner)) * 2)
+        if not boxes:
+            boxes = [(p.at[0] - r, p.at[1] - r, p.at[0] + r, p.at[1] + r) for p in self.pads for r in (reach(p.item),)]
+        if not boxes:
+            return (*self.at, *self.at)
+        return around(boxes)
+
+    def __repr__(self):
+        return f'{self.ref} {self.value}'
+
+
+def reach(pad):
+    """Half the longest side of a pad, mm."""
+    sizes = [max(mm(l.size)) for l in pad.padstack.copper_layers]
+    return max(sizes, default=0) / 2
+
+
+class Board(Document):
+    name = 'board'
+
+    def parts(self):
+        return sorted(map(Footprint, self.seen(self.api.get_footprints())), key=lambda p: natural(p.ref))
+
+    def part(self, ref):
+        for p in self.parts():
+            if p.ref == ref:
+                return p
+        raise Problem(f'no {ref} on the board' + ('' if not self.session.sch else ' (`kc sync` brings it from the schematic)'))
+
+    def pad(self, name):
+        ref, _, number = name.partition('.')
+        part = self.part(ref)
+        for p in part.pads:
+            if p.number == number:
+                return p
+        raise Problem(f'{ref} has no pad {number!r}: ' + ' '.join(p.number for p in part.pads))
+
+    def net(self, name):
+        return match_net(name, {n.name for n in self.api.get_nets()})
+
+    def routing(self, name):
+        """What the net `name` is made of: dict(pads, groups (lists of pad names that copper joins), length, widths, layers,
+        vias, zones, items)."""
+        net = Net()
+        net.name = name
+        items = self.api.get_items_by_net(net)
+        pads = [p for part in self.parts() for p in part.pads if p.net == name]
+        groups, left = [], {p.id: p for p in pads}
+        while left:
+            first = next(iter(left.values()))
+            joined = {i.id.value for i in self.api.get_connected_items(first.item)} | {first.id}
+            groups.append([str(left.pop(i)) for i in list(left) if i in joined])
+        tracks = [i for i in items if isinstance(i, (Track, ArcTrack))]
+        return dict(pads=pads, groups=groups, length=sum(t.length() for t in tracks) / 1e6,
+                    widths=sorted({t.width / 1e6 for t in tracks}), layers=sorted({t.layer for t in tracks}),
+                    vias=sum(isinstance(i, Via) for i in items), items=items,
+                    zones=sorted({l for z in items if isinstance(z, Zone) for l in z.layers}))
+
+    def outline(self):
+        """(x1, y1, x2, y2) around what is on Edge.Cuts, or None."""
+        boxes = [s.bounding_box() for s in self.api.get_shapes() if s.layer == BoardLayer.BL_Edge_Cuts]
+        return around([upright(*mm(b.pos), *mm(b.pos + b.size)) for b in boxes]) if boxes else None
+
+    def edit(self, message):
+        """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit."""
+        return BoardEdit(self, message)
+
+    def refill(self):
+        """Fills the zones anew, which edits leave to do unless the person's KiCad refills by itself (its preferences). An
+        undo step of its own."""
+        self.writable()
+        self.api.refill_zones(poll_interval_seconds=0.1)
+
+    def unfilled(self):
+        """The copper zones without any fill: a check or picture shows no plane there."""
+        return [f'{z.net.name if z.net else "no net"} on {" ".join(map(layer_name, z.layers))}' for z in self.api.get_zones()
+                if not z.is_rule_area() and not any(z.filled_polygons.values())]
+
+    def no_net(self):
+        """Tracks, vias and copper zones without a net."""
+        return [i for i in self._copper().values() if not (i.net and i.net.name)]
+
+    def _copper(self):
+        return {i.id.value: i for i in [*self.api.get_tracks(), *self.api.get_vias(), *(z for z in self.api.get_zones() if not z.is_rule_area())]}
+
+    def drc(self, parity=False):
+        """The markers of KiCad's rule check of the board as it stands. Without a window, zones are refilled first,
+        unless the board is read-only."""
+        if self.session.headless and not self.read_only():
+            self.refill()
+        return self.api.run_drc(test_schematic_parity=parity)
+
+    def sync(self, dry_run=False, by_reference=False):
+        """KiCad's "Update PCB from Schematic", from the schematic as it stands in the editor. Returns (what changed, in
+        KiCad's words, and what became of the copper; the new footprints' references). `lost`: {net: the tracks, vias and zones that
+        had it and have none now}."""
+        if not dry_run:
+            self.writable()
+        before, copper = {p.ref for p in self.parts()}, self._copper()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.session.sch.for_jobs().export_netlist(f'{tmp}/n.net')
+            result = self.api.import_netlist(f'{tmp}/n.net', dry_run=dry_run, match_mode=(
+                NetlistMatchMode.NMM_REFERENCE if by_reference else NetlistMatchMode.NMM_UUID))
+        lines = [l for l in result.report.splitlines() if l.strip() and not l.startswith(('Processing', 'Total'))]
+        if result.error_count:
+            lines.append(f'{result.error_count} errors')
+        after, went, self.lost = self._copper(), collections.defaultdict(list), {}
+        for key, item in copper.items():
+            old, new = item.net.name if item.net else '', after[key].net.name if key in after and after[key].net else ''
+            if old != new or key not in after:
+                went[old, new if key in after else None].append(item)
+        for (old, new), items in went.items():
+            if new:
+                lines.append(f'copper of {old or "no net"} is now {new}: {counted(items)}')
+            elif new is None:
+                lines.append(f'WARNING: copper of {old} is gone: {counted(items)}')
+            else:
+                self.lost[old] = [after[i.id.value] for i in items]
+                lines.append(f'WARNING: copper of {old} has NO NET now: {counted(items)}, at {places(items)}. '
+                             'Give it one: e.assign(pcb.no_net(), NET), or remove it')
+        return lines, sorted({p.ref for p in self.parts()} - before, key=natural)
+
+
+class BoardEdit(Edit):
+    """What can be done inside `with pcb.edit(...) as e`. A point is `'U2.1'` (a pad) or (x, y) in mm."""
+
+    def __init__(self, document, message):
+        super().__init__(document, message)
+        self._parts = {p.ref: p for p in document.parts()}
+        self._flips = []
+        self._left = {}  # part's id: (reference, its pads as they were, take along what hangs there)
+        self._tracks = document.api.get_tracks()
+
+    def _part(self, ref):
+        if isinstance(ref, Footprint):
+            return ref
+        if ref not in self._parts:
+            raise Problem(f'no {ref} on the board')
+        return self._parts[ref]
+
+    def _pad(self, name):
+        ref, _, number = name.partition('.')
+        for p in self._part(ref).pads:
+            if p.number == number:
+                return p
+        raise Problem(f'{ref} has no pad {number!r}')
+
+    def _point(self, p):
+        return self._pad(p).at if isinstance(p, str) else (p[0], p[1])
+
+    def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False):
+        """Moves a part: `to` a point, `by` (dx, dy), or to the free place `near`est a point; turns it to `angle`.
+        Tracks stay where they are: what then hangs loose is told or, with `stubs`, removed. Says what it now overlaps."""
+        part = self._part(ref)
+        self._leave(part, stubs)
+        joined = self._ends_at(part)
+        if angle is not None:
+            part.item.orientation = Angle.from_degrees(angle)
+        if near is not None:
+            to = self._free(part, self._point(near))
+        if by is not None:
+            to = part.at[0] + by[0], part.at[1] + by[1]
+        if to is not None:
+            part.item.position = vec(self._point(to))
+        self.update(part.item)
+        self.changes.append(f'{part.ref} to {part.at[0]:g},{part.at[1]:g} {part.angle:g}°')
+        over = [o.ref for o in self._parts.values() if o is not part and o.side == part.side and meet(part.box(), o.box())]
+        if over:
+            self.changes.append(f'  overlaps {", ".join(over)} (by the boxes around their courtyards)')
+        loose = joined - self._ends_at(part)
+        if loose:
+            self.changes.append(f'  {len(loose)} track ends that were on its pads are not any more')
+        return part
+
+    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference'):
+        """The text of a part's 'reference' or 'value': moves it `to` a point or `by` (dx, dy), turns it, shows or hides it."""
+        part, name = self._part(ref), field.lower()
+        if name not in ('reference', 'value'):
+            raise Problem(f"only the texts 'reference' and 'value' can be moved, not {field!r}")
+        field = part.item.reference_field if name == 'reference' else part.item.value_field
+        if by is not None:
+            x, y = in_board(part.item, field.text.position)
+            to = x + by[0], y + by[1]
+        if to is not None:
+            field.text.position = from_board(part.item, self._point(to))
+        if angle is not None:
+            field.text.attributes.angle = angle
+        if visible is not None:
+            field.visible = visible
+        self.update(part.item)  # never the field alone: KiCad would read its position in another frame
+        x, y = in_board(part.item, field.text.position)
+        self.changes.append(f'{name} {part.ref} at {x:g},{y:g}' + ('' if field.visible else ', hidden'))
+
+    def flip(self, ref):
+        """Puts a part on the other side, where it is, mirrored left to right. In a block of its own if it is also moved."""
+        self._check()
+        self._flips.append(self._part(ref))
+
+    def _ends_at(self, part):
+        pads = [(p.at, reach(p.item)) for p in part.pads]
+        return {(t.id.value, e) for t in self._tracks for e in ('start', 'end') for at, r in pads if math.dist(mm(getattr(t, e)), at) < r}
+
+    def _free(self, part, point):
+        """The place nearest `point` where the part's courtyard meets no other and stays in the outline's box."""
+        x1, y1, x2, y2 = part.box()
+        dx, dy = part.at[0] - (x1 + x2) / 2, part.at[1] - (y1 + y2) / 2
+        w, h = (x2 - x1) / 2, (y2 - y1) / 2
+        others = [o.box() for o in self._parts.values() if o is not part and o.side == part.side]
+        edge = self.document.outline()
+        for ring in range(1, 200):
+            r = ring * 0.25
+            steps = max(8, int(2 * math.pi * r / 0.25))
+            for k in range(steps):
+                x, y = point[0] + r * math.cos(2 * math.pi * k / steps), point[1] + r * math.sin(2 * math.pi * k / steps)
+                x, y = round((x + dx) / 0.05) * 0.05 - dx, round((y + dy) / 0.05) * 0.05 - dy
+                box = (x - w, y - h, x + w, y + h)
+                if edge and not (edge[0] < box[0] and edge[1] < box[1] and box[2] < edge[2] and box[3] < edge[3]):
+                    continue
+                if not any(meet(box, o) for o in others):
+                    return round(x + dx, 4), round(y + dy, 4)
+        raise Problem(f'no free place for {part.ref} within 50 mm')
+
+    def track(self, *points, layer='F.Cu', width=None, net=None):
+        """Track from point to point, straight, on one layer. The net is that of the first pad named, or `net`; the width
+        that of the net's class."""
+        net = self._net(points, net)
+        line = [self._point(p) for p in points]
+        width = width or self._class(net).track_width / 1e6
+        for a, b in zip(line, line[1:]):
+            t = Track()
+            t.start, t.end, t.layer, t.net = vec(a), vec(b), layer_of(layer), net
+            t.width = round(width * 1e6)
+            self.create(t)
+        self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))
+
+    def via(self, at, net=None, diameter=None, drill=None):
+        net = self._net([at], net)
+        c = self._class(net)
+        v = Via()
+        v.position, v.net = vec(self._point(at)), net
+        v.diameter = round(diameter * 1e6) if diameter else c.via_diameter
+        v.drill_diameter = round(drill * 1e6) if drill else c.via_drill
+        self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}')
+        return self.create(v)
+
+    def _net(self, points, name):
+        if name is None:
+            name = next((self._pad(p).net for p in points if isinstance(p, str)), None)
+        if name is None:
+            raise Problem('name the net, or a pad to take it from')
+        net = Net()
+        net.name = self.document.net(name)
+        return net
+
+    def _class(self, net):
+        return self.document.api.get_netclass_for_nets(net)[net.name]
+
+    def unroute(self, net, what=(Track, ArcTrack, Via)):
+        """Removes a net's tracks and vias."""
+        n = self._net([], net)
+        items = [i for i in self.document.api.get_items_by_net(n) if isinstance(i, what)]
+        for i in items:
+            self.delete(i)
+        self.changes.append(f'- {len(items)} tracks and vias of {n.name}')
+
+    def assign(self, items, net):
+        """Gives tracks, vias or zones (`pcb.no_net()`, or read from `pcb.api`) a net."""
+        items, net = list(items), self._net([], net)
+        for i in items:
+            i.net = net
+            self.update(i)
+        self.changes.append(f'{counted(items)} to {net.name}')
+
+    def remove(self, what, stubs=False):
+        """A part by reference, or any item read from `pcb.api`. A part's tracks and vias stay: those that served nothing else are
+        told or, with `stubs`, removed too."""
+        part = self._part(what) if isinstance(what, (str, Footprint)) else None
+        if part:
+            self._leave(part, stubs)
+        self.delete(part.item if part else what)
+        self.changes.append(f'- {part.ref if part else describe(what)}')
+
+    def _leave(self, part, stubs):
+        ref, pads, before = self._left.get(part.item.id.value, (part.ref, [(p.at, reach(p.item), p.net, on_layers(p.item)) for p in part.pads], False))
+        self._left[part.item.id.value] = ref, pads, before or stubs
+
+    def _hanging(self):
+        """What served only pads that are gone: [(track or via, the part's reference, take along)]. From where a pad was, along
+        tracks that touch something else at one end at most, back to the next pad, branch or, by a via, zone."""
+        api, gone = self.document.api, set(self.removed)
+        made = [i for _, i in self.created]
+        nets = {net for _, pads, _ in self._left.values() for _, _, net, _ in pads if net}
+        copper = [i for i in [*self._tracks, *api.get_vias(), *made] if isinstance(i, (Track, ArcTrack, Via)) and i.net.name in nets]
+        left = {id(i): i for i in copper if i.id.value not in gone}
+        pads = [(q.at, reach(q.item), q.net, on_layers(q.item)) for p in self._parts.values() if p.item.id.value not in gone for q in p.pads if q.net in nets]
+        zones = [z for z in api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
+        found = []
+
+        def touching(item, others):  # where each other thing touches a track or via: its 'start', 'end' or between
+            at = []
+            if isinstance(item, Via):
+                c, r = mm(item.position), item.diameter / 2e6
+                for o in others:
+                    if isinstance(o, Via):
+                        at += [o] * (math.dist(c, mm(o.position)) < r)
+                    else:
+                        at += [o] * (from_segment(c, mm(o.start), mm(o.end)) < r + o.width / 2e6 - 1e-4)
+                return at + [p for p in pads if p[2] == item.net.name and math.dist(c, p[0]) < p[1]]
+            a, b, w = mm(item.start), mm(item.end), item.width / 2e6
+            points = []
+            for o in others:
+                if isinstance(o, Via):
+                    if from_segment(mm(o.position), a, b) < w + o.diameter / 2e6 - 1e-4:
+                        points.append(mm(o.position))
+                elif o.layer == item.layer:
+                    points += [e for e in (mm(o.start), mm(o.end)) if from_segment(e, a, b) < w]
+                    points += [e for e in (a, b) if from_segment(e, mm(o.start), mm(o.end)) < o.width / 2e6]
+            points += [e for e in (a, b) for p in pads if p[2] == item.net.name and item.layer in p[3] and math.dist(e, p[0]) < p[1]]
+            for p in points:
+                near = min((a, b), key=lambda e: math.dist(e, p))
+                at.append(near if math.dist(near, p) <= max(w, 0.01) * 2 else p)
+            return at
+
+        for ref, places, stubs in sorted(self._left.values(), key=lambda l: not l[2]):
+            for at, r, net, layers in places:
+                todo = [i for i in left.values() if i.net.name == net and (
+                    math.dist(mm(i.position), at) < r if isinstance(i, Via) else
+                    i.layer in layers and min(math.dist(mm(i.start), at), math.dist(mm(i.end), at)) < r)]
+                while todo:
+                    i = todo.pop()
+                    if id(i) not in left:
+                        continue
+                    others = [o for o in left.values() if o is not i and o.net.name == net]
+                    held = touching(i, others)
+                    plane = isinstance(i, Via) and any(z.net.name == net and within(mm(i.position), z) for z in zones)
+                    if len(held) + plane < 2 and held or not held if isinstance(i, Via) else len(set(held)) < 2:
+                        del left[id(i)]
+                        found.append((i, ref, stubs))
+                        todo += [o for o in others if touching(i, [o])] if isinstance(i, Via) else [
+                            o for o in others if (isinstance(o, Via) or o.layer == i.layer) and touching(o, [i])]
+        return found
+
+    def empty(self):
+        return super().empty() and not self._flips
+
+    def finish(self):
+        both = [p.ref for p in self._flips if p.item.id.value in {**self.updated, **self.removed}]
+        if both:
+            raise Problem(f'{" ".join(both)}: flip it in a block of its own, then move it')
+        told = {}
+        for item, ref, stubs in self._hanging() if self._left else ():
+            if stubs:
+                self.delete(item)
+            told.setdefault((ref, stubs, item.net.name), []).append(item)
+        for (ref, stubs, net), items in told.items():
+            self.changes.append(f'  removed with {ref}: {counted(items)} of {net}' if stubs else
+                                f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
+
+    def within(self):
+        for part in self._flips:
+            part.item, = self.document.api.flip_items(part.item)
+            self.changes.append(f'{part.ref} to the {part.side}, now {part.angle:g}°')
+
+
+def on_layers(pad):
+    """The copper layers a pad is on."""
+    return set(pad.padstack.layers)
+
+
+def counted(items):
+    kinds = collections.Counter('via' if isinstance(i, Via) else 'zone' if isinstance(i, Zone) else 'track' for i in items)
+    return ', '.join(f'{n} {k}{"s" if n > 1 else ""}' for k, n in kinds.items())
+
+
+def places(items, few=3):
+    at = [mm(i.position if isinstance(i, Via) else i.start) for i in items if not isinstance(i, Zone)]
+    return ' '.join(f'{x:g},{y:g}' for x, y in at[:few]) + (' ...' if len(at) > few else '') or 'zones'
+
+
+def from_segment(p, a, b):
+    """The distance of a point from the line a-b."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy) if dx or dy else 0
+    t = min(1, max(0, t))
+    return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
+
+
+def within(p, zone):
+    """Whether a point is inside a zone's outline."""
+    points = [mm(n.point) for n in zone.outline.outline.nodes if n.has_point]
+    return sum((a[1] > p[1]) != (b[1] > p[1]) and p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+               for a, b in zip(points, points[1:] + points[:1])) % 2 == 1
+
+
+def upright(x1, y1, x2, y2):
+    """kicad-python's boxes of turned shapes have negative sizes."""
+    return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
+def around(boxes):
+    return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+
+def meet(a, b):
+    return a[0] < b[2] - 1e-6 and b[0] < a[2] - 1e-6 and a[1] < b[3] - 1e-6 and b[1] < a[3] - 1e-6
+

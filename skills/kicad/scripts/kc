@@ -1,0 +1,13 @@
+#!/bin/sh
+# kc: a person's open KiCad, for an agent. Runs kicad_agent with the skill's Python environment and KiCad's bindings.
+here=$(dirname "$(readlink -f "$0")")
+if [ -n "$KICAD_AGENT_PYTHON" ]; then  # one that has bindings of its own
+    python=$KICAD_AGENT_PYTHON path=$here
+else
+    python=$here/../.venv/bin/python path=$here:$(readlink -m "$here/../../../kicad-python")
+fi
+if [ ! -x "$python" ]; then
+    echo "no Python at $python: run 'uv sync --locked --project $(readlink -f "$here/..")', or set KICAD_AGENT_PYTHON" >&2
+    exit 1
+fi
+PYTHONPATH="$path${PYTHONPATH:+:$PYTHONPATH}" exec "$python" -m kicad_agent "$@"
