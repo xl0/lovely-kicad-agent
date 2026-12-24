@@ -47,8 +47,8 @@ Decisions (user, 2026-12-23):
       the reviews' fixes, `files`, `route`
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches, all recorded: `route`, `schedit`, `live`. Open: automatic wiring in
       schematics (`ConnectPins`), shorter tracks, rip-up inside the API, differential pairs and length tuning
-- [ ] Findings of the independent reviews fixed: `agent` (second review, ten open), `ide`, `live`; `schedit` fixed and to be reviewed
-      again; `files` and `route` under review. Until then `next` (published) is not for real projects. Random runs mix API edits
+- [ ] Findings of the independent reviews fixed: `agent` (second review, ten open); `ide` and `live` fixed, a second look at
+      the fixes under way; `schedit` fixed, to be reviewed again; `files` and `route` under review. Until then `next` (published) is not for real projects. Random runs mix API edits
       with a person's
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it

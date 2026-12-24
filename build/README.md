@@ -40,6 +40,7 @@ Source trees may have uncommitted changes; `.git` is not sent (version shows as 
 - RelWithDebInfo with `-gsplit-dwarf` and mold: the install is stripped; debug info stays in
   `build/<n>` (`.dwo` files next to the objects, 7 GB instead of 21). To debug, on the host
   that built: `build.sh --shell <n>` then `gdb /work/build/pcbnew/pcbnew`.
+  For a KiCad that runs here: the host's `build/<n>/eeschema/_eeschema.kiface` has the same build ID as the install's and has the symbols.
 - Options: `ctl/in-container.sh` (RelWithDebInfo, no QA tests, no i18n, no demos).
 - Stock libraries (symbols, footprints, 3D, templates): `KICAD_LIBRARY_DATA`, default
   `/usr/share/kicad-nightly`; set it in the environment of `build.sh`. It is baked into the build.
