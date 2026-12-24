@@ -22,6 +22,10 @@ case $HOST in
   local) Z= H= SLOTS=1 JOBS=${JOBS:-8}; on() { bash -c "$*"; }; ontty() { bash -c "$*"; };;
   *) Z=-z H=$HOST: SLOTS=2 JOBS=${JOBS:-40}; on() { ssh "$HOST" "$@"; }; ontty() { ssh -t "$HOST" "$@"; };;
 esac
+# The CPUs to use: build/cpus for the host in build/host; here those this shell may use. Empty: all.
+CPUS=
+if [ $HOST = local ]; then CPUS=$(awk '/^Cpus_allowed_list/ {print $2}' /proc/self/status)
+elif [ "$HOST" = "$(cat "$HERE/host" 2>/dev/null)" ]; then CPUS=$(cat "$HERE/cpus" 2>/dev/null || true); fi
 R=work/projects/lovely-kicad-agent-build        # relative to $HOME on the build host
 DIST=$ROOT/dist/$NAME
 if [ $HOST = local ]; then B=${LOCAL_BASE:-$HOME/$R} RP=$B; else B='$HOME/'$R RP=$HOST:$R; fi   # B: path in the host's shell; RP: for rsync
@@ -52,7 +56,7 @@ SRCMNT=$B/src/$NAME
 TAG=lovely-kicad-build:$(sha256sum "$HERE/ctl/Dockerfile" | cut -c1-12)
 on "docker image inspect $TAG >/dev/null 2>&1 || { echo 'building image $TAG'; docker build -t $TAG $B/ctl; }"
 
-RUN="docker run --rm --init --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
+RUN="docker run --rm --init ${CPUS:+--cpuset-cpus $CPUS} --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
   -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro"
 if [ $SHELL_ONLY = 1 ]; then
   if [ -n "$CMD" ]; then on "$RUN -w /work/build $TAG bash -c '$CMD'"; else ontty "$RUN -it -w /work/build $TAG bash"; fi

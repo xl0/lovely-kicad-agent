@@ -9,6 +9,7 @@
 /dist/
 /private/
 /build/host
+/build/cpus
 /.cache/
 __pycache__/
 .venv/
