@@ -1,12 +1,13 @@
 """Edits made in one commit, that must leave no trace once dropped (headless.py) or undone (windows.py)."""
 import re
 
-from support import ok, same  # first: it finds kipy
+from support import ApiError, ok, same  # first: it finds kipy
 
 from kipy.board_types import Group, Track
 from kipy.geometry import Vector2
 from kipy.proto.board import board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as commands
+from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 from kipy.schematic_types import Group as SheetGroup, SheetSymbol
 
 MM = 1000000
@@ -17,24 +18,43 @@ def contents(document):
     return '\n'.join(sorted(re.split(r'\n(?=\t\()', re.sub(r'\n\)\s*$', '\n', document.get_as_string())))).encode()
 
 
+def refused_update(document, *items):
+    """UpdateItems with an item after the others that cannot be read: refused, and what the commit had stays"""
+    from google.protobuf.any_pb2 import Any
+    command = commands.UpdateItems()
+    command.header.document.CopyFrom(document._doc)
+    for item in items:
+        packed = Any()
+        packed.Pack(item.proto)
+        command.items.append(packed)
+    command.items.add(type_url=re.sub('[A-Za-z]+$', 'Group', command.items[0].type_url), value=b'\xff\xff\xff')
+    try:
+        document.client.send(command, commands.UpdateItemsResponse)
+    except ApiError:
+        return
+    raise RuntimeError('not refused')
+
+
 def shifted(item, dx=MM):
     item.position = Vector2.from_xy(item.position.x + dx, item.position.y)
     return item
 
 
 class BoardChanges:
-    """Two groups of two footprints each, and what can be done to them"""
+    """Two groups of two footprints each and one within another, and what can be done to them"""
 
     def __init__(self, board):
         self.b = b = board
         footprints = sorted((f for f in b.get_footprints() if f.definition.shapes), key=lambda f: f.id.value)
-        self.ids = [f.id for f in footprints[:6]]
+        self.ids = [f.id for f in footprints[:8]]
         start = Vector2.from_xy(footprints[0].position.x, footprints[0].position.y)
         track = Track()
         track.start, track.end, track.width, track.layer = start, Vector2.from_xy(start.x + MM, start.y), 200000, bt.BL_F_Cu
         self.track = b.create_items(track)[0].id
         for name, members in ('one', self.ids[:2]), ('two', self.ids[2:4]):
             b.create_items(self.new_group(name, members))
+        inner = b.create_items(self.new_group('inner', self.ids[6:7]))[0].id
+        b.create_items(self.new_group('outer', [self.ids[7], inner]))
 
     def new_group(self, name, members):
         group = Group()
@@ -64,6 +84,25 @@ class BoardChanges:
         group = self.group()
         group.item_ids = [self.ids[0], self.ids[2], self.ids[4]]
         self.b.update_items(group)
+
+    def regroup(self, name, members):
+        group = self.group(name)
+        group.item_ids = members
+        self.b.update_items(group)
+
+    def members_to_the_inner_group(self):
+        outer = self.group('outer')
+        outer.proto.name = 'renamed'
+        self.b.update_items(outer)
+        self.regroup('inner', [self.ids[7]])
+
+    def delete_group_and_regroup_member(self):
+        self.delete_group()
+        self.regroup('two', self.ids[2:4] + self.ids[:1])
+
+    def regroup_member_and_delete_group(self):
+        self.regroup('two', self.ids[2:4] + self.ids[:1])
+        self.delete_group()
 
     def group_anew(self):
         self.made = self.b.create_items(self.new_group('three', [self.ids[0], self.ids[2]]))[0].id
@@ -130,6 +169,42 @@ class BoardChanges:
         self.b.remove_items([shape])
         self.b.update_items(shifted(self.footprint(5)))
 
+    def edit_field(self, i):
+        field = self.b.get_items_by_id(self.footprint(i).reference_field.text.id)[0]
+        field.text.value = 'ZZ9'
+        self.b.update_items(field)
+
+    def shape_deleted_then_field(self):
+        self.b.remove_items([self.footprint(5).definition.shapes[0]])
+        self.edit_field(5)
+
+    def shape_deleted_twice(self):
+        for _ in range(2):
+            self.b.remove_items([self.footprint(5).definition.shapes[0]])
+
+    def pad_deleted(self):
+        self.b.remove_items([self.footprint(5).definition.pads[0]])
+
+    def field_then_shape_deleted(self):
+        self.edit_field(5)
+        self.b.remove_items([self.footprint(5).definition.shapes[0]])
+
+    def update_then_shape_deleted(self):
+        self.b.update_items(shifted(self.footprint(5)))
+        self.b.remove_items([self.footprint(5).definition.shapes[0]])
+
+    def member_deleted_and_group_flipped(self):
+        self.b.remove_items([self.footprint(0)])
+        self.flip_group()
+
+    def field_then_refused_request(self):
+        self.edit_field(5)
+        refused_update(self.b, shifted(self.footprint(5)))
+
+    def member_then_refused_request(self):
+        self.edit_field(0)
+        refused_update(self.b, shifted(self.footprint(0)), shifted(self.footprint(1)))
+
     def shape_made_in_footprint(self):
         footprint = self.footprint(5)
         shape = footprint.definition.shapes[0]
@@ -140,7 +215,10 @@ class BoardChanges:
            update_members_and_flip_group, group_anew_and_flip, delete_group, delete_group_and_members,
            swap_members_and_delete_group, delete_group_and_update_member, field_then_footprint, flip_then_update,
            flip_then_delete, track_then_delete, field_shape_and_footprint_deleted, shape_deleted_then_update,
-           shape_made_in_footprint)
+           shape_made_in_footprint, members_to_the_inner_group, delete_group_and_regroup_member,
+           regroup_member_and_delete_group, shape_deleted_then_field, field_then_shape_deleted, shape_deleted_twice,
+           pad_deleted, update_then_shape_deleted, member_deleted_and_group_flipped, field_then_refused_request,
+           member_then_refused_request)
 
 
 def create_in(document, item, container):
@@ -155,6 +233,44 @@ def create_in(document, item, container):
     result = document.client.send(command, commands.CreateItemsResponse).created_items[0]
     if result.status.code != commands.ISC_OK:
         raise RuntimeError(result.status.error_message)
+
+
+class GeneratorChanges:
+    """What can be done to the one generator of a board. `kind`: bt.TuningPattern, bt.ViaStitchArea"""
+
+    def __init__(self, board, kind):
+        self.b, self.kind = board, kind
+
+    def read(self):
+        get, found = commands.GetItems(), self.kind()
+        get.header.document.CopyFrom(self.b._doc)
+        get.types.append(KiCadObjectType.KOT_PCB_GENERATOR)
+        self.b.client.send(get, commands.GetItemsResponse).items[0].Unpack(found)
+        return found
+
+    def update(self):
+        now = self.read()
+        size = now.pitch if self.kind is bt.ViaStitchArea else now.settings.max_amplitude
+        size.value_nm = size.value_nm * 3 // 4
+        command = commands.UpdateItems()
+        command.header.document.CopyFrom(self.b._doc)
+        command.items.add().Pack(now)
+        status = self.b.client.send(command, commands.UpdateItemsResponse).updated_items[0].status
+        if status.code != commands.ISC_OK:
+            raise ApiError(status.error_message)
+
+    def delete(self):
+        self.b.remove_items_by_id(self.read().id)
+
+    def updated_twice(self):
+        self.update()
+        self.update()
+
+    def updated_then_deleted(self):
+        self.update()
+        self.delete()
+
+    ALL = update, delete, updated_twice, updated_then_deleted
 
 
 def new_sheet(name, file, x, y=450):
@@ -172,9 +288,11 @@ class SheetChanges:
 
     def __init__(self, schematic):
         self.s = s = schematic
-        self.ids = [x.id for x in sorted(s.get_symbols(), key=lambda x: x.id.value)[:6]]
+        self.ids = [x.id for x in sorted(s.get_symbols(), key=lambda x: x.id.value)[:8]]
         for name, members in ('one', self.ids[:2]), ('two', self.ids[2:4]):
             s.create_items(self.new_group(name, members))
+        inner = s.create_items(self.new_group('inner', self.ids[6:7]))[0].id
+        s.create_items(self.new_group('outer', [self.ids[7], inner]))
 
     def new_group(self, name, members):
         group = SheetGroup()
@@ -207,6 +325,25 @@ class SheetChanges:
         group.item_ids = [self.ids[0], self.ids[2], self.ids[4]]
         self.s.update_items(group)
 
+    def regroup(self, name, members):
+        group = self.group(name)
+        group.item_ids = members
+        self.s.update_items(group)
+
+    def members_to_the_inner_group(self):
+        outer = self.group('outer')
+        outer.name = 'renamed'
+        self.s.update_items(outer)
+        self.regroup('inner', [self.ids[7]])
+
+    def delete_group_and_regroup_member(self):
+        self.delete_group()
+        self.regroup('two', self.ids[2:4] + self.ids[:1])
+
+    def regroup_member_and_delete_group(self):
+        self.regroup('two', self.ids[2:4] + self.ids[:1])
+        self.delete_group()
+
     def group_anew(self):
         self.s.create_items(self.new_group('three', [self.ids[0], self.ids[2]]))
 
@@ -231,12 +368,29 @@ class SheetChanges:
         self.s.update_items(wire)
         self.s.remove_items([wire])
 
+    def group_names_an_item_of_another_sheet(self):
+        """The item staged too, or KiCad would not know it: it stays out of the group"""
+        for below in list(self.s.iter_sheets())[1:2]:
+            below = self.s.for_sheet(below)
+            symbol = below.get_symbols()[0]
+            symbol.value += 'x'
+            below.update_items(symbol)
+            group = self.group()
+            group.name, group.item_ids = 'renamed', self.ids[:2] + [symbol.id]
+            self.s.update_items(group)
+
+    def member_then_refused_request(self):
+        self.member()
+        refused_update(self.s, self.symbol(), self.symbol(1))
+
     def sheet_on_a_file_in_use(self):
         for sheet in self.s.get_sheet_symbols()[:1]:
             self.s.create_items(new_sheet('AGAIN', sheet.proto.filename_field.text.text, 500))
 
     ALL = (member, member_three_times, rename_group, swap_members, group_anew, delete_group, delete_group_and_members,
-           swap_members_and_delete_group, member_then_delete, wire_then_delete, sheet_on_a_file_in_use)
+           swap_members_and_delete_group, member_then_delete, wire_then_delete, sheet_on_a_file_in_use,
+           members_to_the_inner_group, delete_group_and_regroup_member, regroup_member_and_delete_group,
+           member_then_refused_request, group_names_an_item_of_another_sheet)
 
 
 def dropped(document, changes, after=lambda: None):

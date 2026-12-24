@@ -44,9 +44,12 @@ ignored; it comes back by itself, also if the agent's program dies.
 Run it after every merge, rebase or change to commits, undo or saving. It uses KiCad's demos, ends with 1 if something
 failed, and opens no window on your display.
 - `headless.py`: without windows. Everything sent back as read must save to the same bytes, parts at odd angles and on the
-  back too; commits that are dropped; refused requests; zones, stackup, symbols, libraries, damaged files, `sch upgrade`.
+  back too; commits that are dropped; refused requests, also in the middle of
+  a commit; zones, stackup, generators, symbols, libraries, damaged files, `sch upgrade`.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them.
+- `KICAD_PYTHON=DIR` takes other bindings than `kicad-python/`, for a build that is not as far as those are.
+- Compare with `contents()` (get_as_string), not with the saved file: a save skips a board that is not marked modified.
 - `everything.py`: puts together one board and one schematic with nearly everything the file format has, from KiCad's own
   test files and a few items of ours. `every-item-everything` sends all of it back unchanged and prints how many items of
   which kind there were and which words of the format are not covered. `everything.py board|schematic FILE` writes one.

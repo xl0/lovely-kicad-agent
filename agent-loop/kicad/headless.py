@@ -6,10 +6,10 @@ import re
 import shutil
 from collections import Counter
 
-from support import (REPO, Headless, Scratch, differences, netlist, note, ok, own_library, part, read,  # first: it finds kipy
+from support import (REPO, ApiError, Headless, Scratch, differences, netlist, note, ok, own_library, part, read,  # first: it finds kipy
                      refused, same, write)
 
-from changes import BoardChanges, SheetChanges, contents, create_in, dropped, new_sheet
+from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, create_in, dropped, new_sheet
 from everything import KINDS, SUBSHEET, make
 from kipy import KiCad, kicad
 from kipy.board import BoardStackup
@@ -74,14 +74,12 @@ def unchanged(project, turned):
                 f.orientation = Angle.from_degrees((i * 37.77 + 13.31) % 360)
             b.update_items(footprints)
         b.refill_zones()  # a save after an edit refills them: compare with a fresh fill
-        first = saved()
+        plain, first = saved(), contents(b)
         b = reload()
-        second = saved()
-        same('opened and saved again: same file', rectangles(first), rectangles(second))
+        second = contents(b)  # a save would leave the file alone
+        same('saved and opened again: same board', rectangles(first), rectangles(second))
         b = reload()
-        same('  and once more', second, saved())
-        b = reload()
-        plain = saved()
+        same('  and once more', second, contents(b))
         footprints = b.get_footprints()
         odd = sum(1 for f in footprints if f.orientation.degrees % 90)
         note(f'{len(footprints)} footprints, {odd} at odd angles, {sum(1 for f in footprints if f.layer == bt.BL_B_Cu)} on the back')
@@ -144,6 +142,25 @@ def sheets(project):
         sheet.proto.filename_field.text.text = 'other.kicad_sch'
         refused('a sheet given another file', lambda: s.update_items(sheet))
 
+        def in_each_other():
+            s.create_items([new_sheet('X', 'x.kicad_sch', 540), new_sheet('Y', 'y.kicad_sch', 540, 500)])
+            x, y = (s.for_sheet(next(i for i in s.iter_sheets() if i.name == name)) for name in 'XY')
+            c = s.begin_commit()
+            x.create_items(new_sheet('YinX', 'y.kicad_sch', 50, 50))
+            refused('two sheets that would contain each other, in one commit', lambda: y.create_items(new_sheet('XinY', 'x.kicad_sch', 50, 50)))
+            s.push_commit(c, 'x')
+            ok('  the first one is there', [i.name for i in s.iter_sheets()].count('YinX') == 1)
+            other = KiCad(socket_path=f'ipc://{h.scratch}/api.sock', client_name='other').get_schematic()
+            s.create_items([new_sheet('V', 'v.kicad_sch', 540, 1000), new_sheet('W', 'w.kicad_sch', 540, 1500)])
+            v, w = (d.for_sheet(next(i for i in d.iter_sheets() if i.name == name)) for name, d in (('V', s), ('W', other)))
+            c, d = s.begin_commit(), other.begin_commit()
+            v.create_items(new_sheet('WinV', 'w.kicad_sch', 50, 50))
+            refused('  and in the commits of two clients', lambda: w.create_items(new_sheet('VinW', 'v.kicad_sch', 50, 50)))
+            other.push_commit(d, 'x')
+            s.push_commit(c, 'x')
+            ok('  the first one is there', [i.name for i in s.iter_sheets()].count('WinV') == 1)
+
+        part(in_each_other)
         s.create_items([new_sheet('NEW1', 'new.kicad_sch', 580), new_sheet('NEW2', 'new.kicad_sch', 620)])
         inside = next(i for i in s.iter_sheets() if i.name == 'NEW1')
         text = s.get_items(types=[KiCadObjectType.KOT_SCH_TEXT]) or None
@@ -172,7 +189,7 @@ def every_item(project, made):
 
             def saved():
                 d.save()
-                files = h.sheets() if kind == 'schematic' else {'board': rectangles(read(h.board))}
+                files = h.sheets() if kind == 'schematic' else {'board': rectangles(read(h.board)), 'open': rectangles(contents(d))}
                 return {name: re.sub(rb'(?m)^\t\t\(net_tie_pad_groups .*', lambda m: m[0].replace(b', ', b','), data)
                         for name, data in files.items()}
 
@@ -335,14 +352,53 @@ def drops(project):
         changes.shape_made_in_footprint()
         ok('a shape made in a footprint is there', len(changes.footprint(5).definition.shapes) == before + 1)
 
+        def pushed():
+            shapes = lambda: [x.id.value for x in changes.footprint(5).definition.shapes]
+            old = changes.footprint(5)
+            shape = b.get_items_by_id(old.definition.shapes[0].id)[0]
+            c = b.begin_commit()
+            b.remove_items([shape])
+            refused('a shape deleted, then updated in the same commit', lambda: b.update_items(shape))
+            changes.edit_field(5)
+            b.push_commit(c, 'x')
+            ok('  its footprint edited too: the shape is gone, the edit there',
+               shape.id.value not in shapes() and changes.footprint(5).reference_field.text.value == 'ZZ9')
+            count = len(b.get_footprints())
+            for change, i in (changes.field_then_refused_request, 5), (changes.member_then_refused_request, 0):
+                c = b.begin_commit()
+                change()
+                b.push_commit(c, 'x')
+                ok(f'{change.__name__.replace("_", " ")}, pushed: the edit is there, nothing else',
+                   len(b.get_footprints()) == count and changes.footprint(i).reference_field.text.value == 'ZZ9'
+                   and all(near(changes.footprint(j).position, places[j]) for j in (0, 1)))
+
+        def regrouped():
+            c = b.begin_commit()
+            changes.member_deleted_and_group_flipped()
+            b.push_commit(c, 'x')
+            ok('a member deleted, its group flipped: it is gone',
+               changes.ids[0].value not in [f.id.value for f in b.get_footprints()] + [i.value for i in changes.group().item_ids])
+            c = b.begin_commit()
+            changes.regroup('two', changes.ids[1:4])
+            changes.delete_group()
+            b.push_commit(c, 'x')
+            b.remove_items([changes.footprint(1)])
+            b.save()
+            ok('a member moved, its old group deleted, then itself: its new group forgets it',
+               sorted(i.value for i in changes.group('two').item_ids) == sorted(i.value for i in changes.ids[2:4]))
+
+        places = [changes.footprint(j).position for j in (0, 1)]
+        part(pushed)
         def deleted_group():
             b.remove_items([changes.group()])
             for _ in range(4):
                 changes.member()
                 b.save()
-            ok('a group deleted, a member of it edited, saved', len(b.get_groups()) == 1)
+            ok('a group deleted, a member of it edited, saved', 'one' not in [g.name for g in b.get_groups()])
 
         part(deleted_group)
+        b.create_items(changes.new_group('one', changes.ids[:2]))
+        part(regrouped)
     with Headless(project, 'schematic', malloc=True) as h:
         s = h.kicad.get_schematic()
         s.save()  # merges wires that lie in one line
@@ -352,7 +408,70 @@ def drops(project):
         for _ in range(4):
             changes.member()
             s.save()
-        ok('a group deleted, a member of it edited, saved', len(s.get_groups()) == 1)
+        ok('a group deleted, a member of it edited, saved', [g.name for g in s.get_groups()].count('one') == 0)
+        s.create_items(changes.new_group('one', changes.ids[:2]))
+
+        def regrouped():
+            c = s.begin_commit()
+            changes.regroup_member_and_delete_group()
+            s.push_commit(c, 'x')
+            s.remove_items([changes.symbol(0)])
+            s.save()
+            ok('a member moved, its old group deleted, then itself: its new group forgets it',
+               sorted(i.value for i in changes.group('two').item_ids) == sorted(i.value for i in changes.ids[2:4]))
+
+        part(regrouped)
+
+
+def generators(project):
+    """A tuning pattern and an area of stitching vias, updated and deleted in one commit: dropped without a trace, pushed
+    without copper too many. The second change of a pattern is refused: the router doesn't see the tracks of the first."""
+    for name, kind in ('tuning_generators_load_save', bt.TuningPattern), ('issue25303', bt.ViaStitchArea):
+        def prepare(h):
+            shutil.copy(f'{REPO}/kicad/qa/data/pcbnew/{name}.kicad_pcb', h.board)
+
+        with Headless(project, 'board', malloc=True, prepare=prepare) as h:
+            b = h.kicad.get_board()
+            changes = GeneratorChanges(b, kind)
+            update, delete = changes.update, changes.delete
+
+            def copper():
+                return sorted((t.start.x, t.start.y, t.end.x, t.end.y) for t in b.get_tracks()) + sorted(
+                    (v.position.x, v.position.y) for v in b.get_vias())
+
+            before, left = contents(b), {}
+            for steps in (update,), (update, update), (delete,), (update, delete), (update, update, delete):
+                what = f'{kind.DESCRIPTOR.name}: ' + ', '.join(s.__name__ for s in steps)
+
+                def run():
+                    steps[0]()
+                    for step in steps[1:]:
+                        if kind is bt.TuningPattern:
+                            refused(f'{what}: {step.__name__}', step)
+                        else:
+                            step()
+
+                c = b.begin_commit()
+                run()
+                b.drop_commit(c)
+                same(f'{what}, dropped', before, contents(b))
+                c = b.begin_commit()
+                run()
+                b.push_commit(c, what)
+                left[steps] = copper()
+                note(f'{len(left[steps])} tracks and vias')
+                ok('  pushed: nothing lies twice', len(set(left[steps])) == len(left[steps]))
+                b.revert()
+                b = changes.b = h.kicad.get_board()
+                before = contents(b)
+            if kind is bt.TuningPattern:
+                ok('the refused changes left the copper of the first', left[(update, update, delete)] == left[(update, update)] == left[(update,)])
+            else:
+                ok('updated and then deleted leaves what deleted alone does', left[(update, delete)] == left[(update, update, delete)] == left[(delete,)])
+            update()
+            update()
+            delete()
+            ok('in commits of their own all are taken', copper() == left[(delete,)], (len(copper()), len(left[(delete,)])))
 
 
 def refusals(project):
@@ -457,7 +576,7 @@ def stackup(project):
         b = h.kicad.get_board()
         b.update_stackup(b.get_stackup())  # a board without one of its own gets it now
         b.save()
-        plain = read(h.board)
+        plain, text = read(h.board), contents(b)  # a save leaves the file alone if the board is not marked modified
 
         def dielectric(s):
             return next(l for l in s.layers if l.type == board_pb2.BSLT_DIELECTRIC)
@@ -465,6 +584,7 @@ def stackup(project):
         b.update_stackup(b.get_stackup())
         b.save()
         same('sent back as read: same file', plain, read(h.board))
+        same('  and same board', text, contents(b))
         thin = copy.deepcopy(b.get_stackup().proto)
         left_out = (board_pb2.BSLT_SILKSCREEN, board_pb2.BSLT_SOLDERMASK, board_pb2.BSLT_SOLDERPASTE)
         kept = [l for l in thin.layers if l.type not in left_out]
@@ -473,6 +593,7 @@ def stackup(project):
         b.update_stackup(BoardStackup(thin))
         b.save()
         same('without silkscreen, mask and paste: same file', plain, read(h.board))
+        same('  and same board', text, contents(b))
         s = b.get_stackup()
         thicker = dielectric(s).thickness + 10000
         dielectric(s).thickness = dielectric(s).dielectric.layers[0].thickness = thicker
@@ -481,7 +602,7 @@ def stackup(project):
         b.revert()
         b = h.kicad.get_board()
         ok('  survives a reload', dielectric(b.get_stackup()).thickness == thicker)
-        plain = read(h.board)
+        text = contents(b)
         s = b.get_stackup()
         dielectric(s).thickness = 5
         refused('a thickness that contradicts its sub-layers', lambda: b.update_stackup(s))
@@ -494,8 +615,7 @@ def stackup(project):
         copper[1].user_name = copper[0].user_name
         refused('two layers of one name', lambda: b.update_stackup(BoardStackup(s)))
         refused('no layers', lambda: b.update_stackup(BoardStackup(board_pb2.BoardStackup())))
-        b.save()
-        same('  the refused ones changed nothing', plain, read(h.board))
+        same('  the refused ones changed nothing', text, contents(b))
         b.revert()
         b = h.kicad.get_board()
         b.update_stackup(b.get_stackup())
@@ -727,6 +847,31 @@ def upgrade_at_once(project):
         r = h.cli('sch', 'upgrade', '--force', h.schematic)
         ok('upgraded', r.returncode == 0, r.stdout + r.stderr)
         same('  same netlist', before, netlist(h, h.schematic))
+
+
+def upgrade_many(project):
+    """sch upgrade of more sheets than files may be open at once. `project` is only for the settings"""
+    with Scratch(project) as h:
+        before = os.listdir(h.dir)
+        plain = read(f'{REPO}/kicad/qa/data/eeschema/issue6588.kicad_sch').decode()
+        count, limit = 300, 256  # macOS' limit
+        version = re.search(r'\(version \d+\)', plain)[0]
+        head = '(kicad_sch %s (generator "eeschema") (uuid "%s") (paper "A4") (lib_symbols)'
+        uuid = '00000000-0000-4000-8000-%012d'
+        sheets = ''.join(f"""
+  (sheet (at {10 + i % 20 * 12} {10 + i // 20 * 12}) (size 10 10) (stroke (width 0) (type solid)) (fill (color 0 0 0 0))
+    (uuid "{uuid % (1000 + i)}") (property "Sheetname" "S{i}" (at 0 0 0)) (property "Sheetfile" "s{i}.kicad_sch" (at 0 0 0)))"""
+                         for i in range(count))
+        write(h.schematic, (head % (version, uuid % 1) + sheets + ')\n').encode())
+        for i in range(count):
+            write(f'{h.dir}/s{i}.kicad_sch', (head % (version, uuid % (2000 + i)) + ')\n').encode())
+        r = h.cli('sch', 'upgrade', '--force', h.schematic, files=limit)
+        ok(f'{count} sheets, {limit} open files: upgraded', r.returncode == 0, r.stdout + r.stderr)
+        formats = Counter(re.search(rb'\(version (\d+)\)', data)[1] for name, data in h.sheets().items()
+                          if name == os.path.basename(h.schematic) or re.fullmatch(r's\d+\.kicad_sch', name))
+        ok('  every sheet has the new format', len(formats) == 1 and formats.total() == count + 1 and formats[re.search(r'\d+', version)[0].encode()] == 0, formats)
+        ok('  no temporary file is left', all(f.endswith(('.kicad_sch', '.kicad_pro', '.kicad_prl', '.kicad_pcb', '-lib-table', '.kicad_sym')) or
+                                                f in before for f in os.listdir(h.dir)), sorted(os.listdir(h.dir))[:20])
 
 
 def upgrade_old(project):

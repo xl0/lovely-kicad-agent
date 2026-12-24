@@ -3,6 +3,7 @@ import glob
 import json
 import os
 import re
+import resource
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import traceback
 LOOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(LOOP)
 # The system's Python has Xlib and PIL for the beds; the bindings and what they need are the skill's
-sys.path[:0] = [LOOP, f'{REPO}/kicad-python']
+sys.path[:0] = [LOOP, os.environ.get('KICAD_PYTHON') or f'{REPO}/kicad-python']
 sys.path += glob.glob(f'{REPO}/skills/kicad/.venv/lib/python{sys.version_info[0]}.{sys.version_info[1]}/site-packages')
 
 import bed  # noqa: E402
@@ -126,8 +127,10 @@ class Scratch:
         if prepare:
             prepare(self)
 
-    def cli(self, *arguments):
-        return subprocess.run([f'{bed.PREFIX}/bin/kicad-cli', *arguments], env=self.env, capture_output=True, text=True)
+    def cli(self, *arguments, files=None):
+        """`files`: how many it may have open"""
+        limit = files and (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files)))
+        return subprocess.run([f'{bed.PREFIX}/bin/kicad-cli', *arguments], env=self.env, capture_output=True, text=True, preexec_fn=limit)
 
     def report(self, kind, path):
         """{rule: how many} of DRC or ERC"""
