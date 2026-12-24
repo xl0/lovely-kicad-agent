@@ -17,8 +17,7 @@ source, so it can run beside a build. It finds no link errors, and no changes to
 
 Defaults: the host named in `build/host` (ignored by git; without it `local`), 40 jobs (local: 8).
 `build/cpus`, likewise ignored, names the CPUs a build may use on that host, such as `0-7,16-119`; here it is those of the calling shell.
- Several names build side by side; each has its own
-source copy, build dir and install, all share one ccache. A remote host has 2 slots of 40 jobs, others queue (`ctl/slot.sh`). Local: 1 slot. `CCACHE_DISABLE=1 build.sh ...` for a cold build.
+Several names build side by side; each has its own source copy, build dir and install, all share one ccache. A remote host has 2 slots of 40 jobs, others queue (`ctl/slot.sh`). Local: 1 slot. `CCACHE_DISABLE=1 build.sh ...` for a cold build.
 Source trees may have uncommitted changes; `.git` is not sent (version shows as 11.0.0).
 
 ## How it works
