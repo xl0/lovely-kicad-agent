@@ -51,6 +51,9 @@ Decisions (user, 2026-12-23):
       `next` is not for real projects. Random runs mix API edits with a person's
 - [ ] Findings of the independent reviews: `ide` done; `agent`, `live`, `schedit` have small ones left; `files` fixed, to be reviewed
       again; `route` fixed but for one, routes still differ between runs and its zone check is slow
+- [ ] Cheaper saving, own branch `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
+      3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
+      isn't enough: each part of it is a new way to lose work
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] All of it together on a copy of a real board
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
