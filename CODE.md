@@ -12,6 +12,8 @@
 - `kicad-route/`, `kicad-schedit/`, `kicad-live/`: likewise, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
   editor's do; jobs, checks, showing and undo in an open KiCad.
+- `kicad-next/`: likewise, branch `next`: all finished branches merged, and `fixes` of the bug-fix project (remote `bugfix`).
+  What is built from it is the KiCad to use. Merged into it only, nothing is written there directly.
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
 - `build/`: container and scripts that build KiCad into `dist/` (ignored).
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
