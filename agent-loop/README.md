@@ -33,6 +33,26 @@ ignored; it comes back by itself, also if the agent's program dies.
 
 `bed_control.py` is the process that holds the control and draws the agent's pointer and the sign.
 
+## kicad/: is this KiCad safe to work with?
+
+    agent-loop/kicad/check.py                                # everything on dist/agent, side by side, 3 to 4 minutes
+    agent-loop/kicad/check.py --build dist/NAME --only drops --only zones
+    agent-loop/kicad/check.py --project ~/some/board         # any project, on a scratch copy; --project again for more
+    agent-loop/kicad/check.py --list
+
+Run it after every merge, rebase or change to commits, undo or saving. It uses KiCad's demos, ends with 1 if something
+failed, and opens no window on your display.
+- `headless.py`: without windows. Everything sent back as read must save to the same bytes, parts at odd angles and on the
+  back too; commits that are dropped; refused requests; zones, stackup, symbols, libraries, damaged files, `sch upgrade`.
+- `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
+  use; editors, those of the libraries too, opened, closed and closed by force with edits in them.
+- `everything.py`: puts together one board and one schematic with nearly everything the file format has, from KiCad's own
+  test files and a few items of ours. `every-item-everything` sends all of it back unchanged and prints how many items of
+  which kind there were and which words of the format are not covered. `everything.py board|schematic FILE` writes one.
+- `changes.py`: the edits in one commit that both drop and undo. A new kind of edit goes there: one method, named in `ALL`.
+- `dist/upstream` fails all but `unchanged`, `copies`: where a request is ours it says so ("no handler available").
+- Without windows most checks run under glibc's heap checks: use of freed memory shows as a KiCad that died.
+
 ## Tests
 
     agent-loop/test_skill.py [--gui | --headless] [--out DIR] [--film]

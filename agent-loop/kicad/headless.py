@@ -1,0 +1,815 @@
+"""Checks of a KiCad without a window. Each takes the path of a project (.kicad_pro) and picks its parts by their shape."""
+import copy
+import glob
+import os
+import re
+import shutil
+from collections import Counter
+
+from support import (REPO, Headless, Scratch, differences, netlist, note, ok, own_library, part, read,  # first: it finds kipy
+                     refused, same, write)
+
+from changes import BoardChanges, SheetChanges, contents, create_in, dropped, new_sheet
+from everything import KINDS, SUBSHEET, make
+from kipy import KiCad, kicad
+from kipy.board import BoardStackup
+from kipy.board_types import BoardText, Group, Track, Via
+from kipy.geometry import Angle, Vector2
+from google.protobuf.empty_pb2 import Empty
+from kipy.proto.board import board_pb2, board_types_pb2 as bt
+from kipy.proto.common.commands import editor_commands_pb2 as commands
+from kipy.proto.common.types import DocumentType, FrameType
+from kipy.proto.common.types.enums_pb2 import KiCadObjectType
+
+MM = 1000000
+
+
+def rectangles(data):
+    """Each rectangle's corners in one order: files written by older bindings have them swapped, KiCad puts them right"""
+    def sort(m):
+        x1, y1, x2, y2 = sorted((m[2], m[4]), key=float) + sorted((m[3], m[5]), key=float)
+        return b'%b (start %b %b) (end %b %b)' % (m[1], x1, x2, y1, y2)
+    n = rb'(-?[\d.]+)'
+    return re.sub(rb'(\(fp_rect|\(table_cell "[^"\n]*")\s+\(start ' + n + b' ' + n + rb'\)\s+\(end ' + n + b' ' + n + rb'\)', sort, data)
+
+
+def pads(footprint):
+    return len(footprint.definition.pads)
+
+
+def largest(board):
+    return max(board.get_footprints(), key=lambda f: (pads(f), f.id.value))
+
+
+def by_id(board, item):
+    return next(f for f in board.get_footprints() if f.id.value == item.id.value)
+
+
+def at(item, dx=0):
+    return Vector2.from_xy(item.position.x + dx, item.position.y)
+
+
+def near(a, b, tolerance=2):
+    return abs(a.x - b.x) <= tolerance and abs(a.y - b.y) <= tolerance
+
+
+def unchanged(project, turned):
+    """Every footprint sent back as it was read: the saved file must be the one of a plain save, byte for byte.
+    `turned`: with every part at an odd angle and a third of them on the other side."""
+    with Headless(project, 'board') as h:
+        b = h.kicad.get_board()
+
+        def reload():
+            b.revert()
+            return h.kicad.get_board()
+
+        def saved():
+            b.save()
+            return read(h.board)
+
+        if turned:
+            b.flip_items(b.get_footprints()[::3])
+            footprints = b.get_footprints()
+            for i, f in enumerate(footprints):
+                f.orientation = Angle.from_degrees((i * 37.77 + 13.31) % 360)
+            b.update_items(footprints)
+        b.refill_zones()  # a save after an edit refills them: compare with a fresh fill
+        first = saved()
+        b = reload()
+        second = saved()
+        same('opened and saved again: same file', rectangles(first), rectangles(second))
+        b = reload()
+        same('  and once more', second, saved())
+        b = reload()
+        plain = saved()
+        footprints = b.get_footprints()
+        odd = sum(1 for f in footprints if f.orientation.degrees % 90)
+        note(f'{len(footprints)} footprints, {odd} at odd angles, {sum(1 for f in footprints if f.layer == bt.BL_B_Cu)} on the back')
+        b.update_items(footprints)
+        updated = saved()
+        same('every footprint updated unchanged: same file', rectangles(plain), rectangles(updated))
+        for _ in range(4):
+            b.update_items(b.get_footprints())
+        same('  five times', updated, saved())
+
+
+def sheets(project):
+    """New sheets: on the file of a sheet that is there already they show it, and never write another content over it"""
+    with Headless(project, 'schematic', malloc=True) as h:
+        s = h.kicad.get_schematic()
+        child = h.subsheet()
+        if not child:
+            note('no sheet below the root: left out')
+            return
+
+        def counts():
+            return [len(s.for_sheet(i).get_symbols()) for i in s.iter_sheets()]
+
+        s.save()
+        plain, before = h.sheets(), counts()
+        file = os.path.basename(child)
+        parts = len(re.findall(rb'^\t\(symbol$', read(child), re.M))
+        c = s.begin_commit()
+        s.create_items(new_sheet('DROPPED', file, 500))
+        s.drop_commit(c)
+        s.save()
+        same('a sheet on a file already used, dropped: same files', plain, h.sheets())
+        s.create_items(new_sheet('AGAIN', file, 500))
+        now = counts()
+        ok('created: it shows the items of the others', len(now) > len(before) and sum(now) >= sum(before) + parts, f'{before} {now}')
+        s.save()
+        ok('  saved: the file keeps them', len(re.findall(rb'^\t\(symbol$', read(child), re.M)) == parts)
+        s.revert()
+        s = h.kicad.get_schematic()
+        ok('  opened again: as before', sorted(counts()) == sorted(now), f'{now} {counts()}')
+
+        inside = s.for_sheet(next(i for i in s.iter_sheets() if i.name == 'AGAIN'))
+        plain = h.sheets()
+        for label in inside.get_items(types=[KiCadObjectType.KOT_SCH_HIER_LABEL])[:1]:
+            label.proto.shape = 3 - label.proto.shape if label.proto.shape in (1, 2) else 1  # SLSH_INPUT, SLSH_OUTPUT
+            c = s.begin_commit()
+            inside.update_items(label)
+            s.drop_commit(c)
+            s.save()
+            same("a label's shape changed, dropped: the pins of its name keep theirs", plain, h.sheets())
+
+        write(f'{h.dir}/stranger.kicad_sch', read(child))
+        refused('a sheet on a file that is no part of the schematic', lambda: s.create_items(new_sheet('STRANGER', 'stranger.kicad_sch', 540)))
+        s.save()
+        same('  the file is as it was', read(child), read(f'{h.dir}/stranger.kicad_sch'))
+        inside = s.for_sheet(next(i for i in s.iter_sheets() if i.name == 'AGAIN'))
+        refused('a sheet on the file it is in', lambda: inside.create_items(new_sheet('LOOP', file, 540)))
+        refused('a sheet on the root file', lambda: inside.create_items(new_sheet('LOOP', os.path.basename(h.schematic), 540)))
+        sheet = next(x for x in s.get_sheet_symbols() if x.proto.filename_field.text.text == file)
+        sheet.proto.filename_field.text.text = 'other.kicad_sch'
+        refused('a sheet given another file', lambda: s.update_items(sheet))
+
+        s.create_items([new_sheet('NEW1', 'new.kicad_sch', 580), new_sheet('NEW2', 'new.kicad_sch', 620)])
+        inside = next(i for i in s.iter_sheets() if i.name == 'NEW1')
+        text = s.get_items(types=[KiCadObjectType.KOT_SCH_TEXT]) or None
+        if text:
+            s.for_sheet(inside).create_items(text[0])
+        s.save()
+        ok('two sheets on one new file: one content', all(len(s.for_sheet(i).get_items(types=[KiCadObjectType.KOT_SCH_TEXT])) == bool(text)
+           for i in s.iter_sheets() if i.name in ('NEW1', 'NEW2')) and os.path.exists(f'{h.dir}/new.kicad_sch'))
+
+
+def every_item(project, made):
+    """Every item of every kind sent back in one request as it was read, raw: the saved file must stay as it was.
+    `made`: in a board and a schematic that have (nearly) everything the format has, else in the project's own"""
+    for kind in ('board', 'schematic'):
+        lacks = []
+
+        def prepare(h):
+            text, missing = make(kind)
+            lacks.extend(missing)
+            write(getattr(h, kind), text.encode())
+            for f in glob.glob(f'{os.path.dirname(KINDS[kind][0])}/{SUBSHEET}'):
+                shutil.copy(f, h.dir)
+
+        with Headless(project, kind, prepare=prepare if made else None) as h:
+            d = h.kicad.get_board() if kind == 'board' else h.kicad.get_schematic()
+
+            def saved():
+                d.save()
+                files = h.sheets() if kind == 'schematic' else {'board': rectangles(read(h.board))}
+                return {name: re.sub(rb'(?m)^\t\t\(net_tie_pad_groups .*', lambda m: m[0].replace(b', ', b','), data)
+                        for name, data in files.items()}
+
+            saved()  # merges wires that lie in one line
+            if kind == 'board':
+                text = BoardText()  # a save after an edit does more than one without: fills, teardrops
+                text.value, text.layer = 'x', bt.BL_F_SilkS
+                d.remove_items(d.create_items(text))
+                d.refill_zones()
+            saved()
+            before = saved()
+            counts, refusals = Counter(), []
+            for document in [d.for_sheet(p)._doc for p in d.iter_sheets()] if kind == 'schematic' else [d._doc]:
+                get, update = commands.GetItems(), commands.UpdateItems()
+                get.header.document.CopyFrom(document)
+                update.header.document.CopyFrom(document)
+                prefix = {'board': 'KOT_PCB_', 'schematic': 'KOT_SCH_'}[kind]
+                get.types.extend(v for n, v in KiCadObjectType.items() if n.startswith(prefix) and 'MARKER' not in n)
+                items = d.client.send(get, commands.GetItemsResponse).items
+                # Footprints last: a child sent alone comes back up to 1 nm off if its footprint stands at an odd angle
+                update.items.extend(sorted(items, key=lambda i: i.type_url.endswith('.FootprintInstance')))
+                counts.update(i.type_url.rsplit('.')[-1] for i in items)
+                if items:
+                    refusals += [i.status.error_message for i in d.client.send(update, commands.UpdateItemsResponse).updated_items
+                                 if i.status.code != commands.ISC_OK]
+            note(f'{kind}: ' + ', '.join(f'{n} {name}' for name, n in sorted(counts.items())))
+            if made:
+                note('not in it: ' + ' '.join(lacks))
+            ok('  all taken', not refusals, refusals)
+            same('  same file', before, saved())
+            if made:
+                d.revert()
+                d = h.kicad.get_board() if kind == 'board' else h.kicad.get_schematic()
+                same('  opened and saved again: same file', before, saved())
+
+
+def edits(project):
+    """Footprints and their children edited alone and several times in one commit, under heap checks"""
+    with Headless(project, 'board', malloc=True) as h:
+        b = h.kicad.get_board()
+        big = largest(b)
+        count = len(b.get_footprints())
+        small = min((f for f in b.get_footprints() if f.id.value != big.id.value), key=lambda f: (pads(f), f.id.value))
+
+        def field_alone():
+            nonlocal b
+            text = big.reference_field.text
+            field = b.get_items_by_id(text.id)[0]
+            was = at(field.text)
+            again = b.update_items(field)[0]
+            ok('a field updated unchanged stays', near(again.text.position, was), f'{was} {again.text.position}')
+            field.text.position = Vector2.from_xy(was.x + MM, was.y)
+            field.text.attributes.angle = 45
+            b.update_items(field)
+            b.save()
+            b.revert()
+            b = h.kicad.get_board()
+            field = b.get_items_by_id(text.id)[0].text
+            ok('  moved and turned, survives a reload',
+               near(field.position, Vector2.from_xy(was.x + MM, was.y)) and abs(field.attributes.angle - 45) < 0.01,
+               f'{field.position} {field.attributes.angle}')
+
+        def pad_alone():
+            id = big.definition.pads[0].id
+            pad = b.get_items_by_id(id)[0]
+            was, n = at(pad), len(b.get_pads())
+            again = b.update_items(pad)[0]
+            ok('a pad updated unchanged stays', near(again.position, was), f'{was} {again.position}')
+            pad.pad_to_die_length = 1234567
+            b.update_items(pad)
+            ok('  edited', b.get_items_by_id(id)[0].pad_to_die_length == 1234567 and len(b.get_pads()) == n)
+
+        def polygons():
+            asked = right = 0
+            some = b.get_pads()[::max(1, len(b.get_pads()) // 60)]
+            for pad in some:
+                for layer in (bt.BL_F_Cu, bt.BL_B_Cu):
+                    on = pad.padstack.type != bt.PST_NORMAL or layer in pad.padstack.layers
+                    asked += 1
+                    right += (b.get_pad_shapes_as_polygons(pad, layer) is not None) == on
+            ok('a pad has a polygon on its own layers only', asked == right, f'{right} of {asked}')
+            refused('  and none on a layer that is none', lambda: b.get_pad_shapes_as_polygons(some[0], bt.BL_UNKNOWN))
+
+        def commits():
+            x, side = by_id(b, big).position.x, by_id(b, big).layer
+
+            def moved(dx):
+                f = by_id(b, big)
+                f.position = Vector2.from_xy(x + dx, f.position.y)
+                return f
+
+            c = b.begin_commit()
+            f = moved(MM)
+            b.update_items(f)
+            f.position = at(f, MM)
+            b.update_items(f)
+            b.push_commit(c, 'twice')
+            ids = [f.id.value for f in b.get_footprints()]
+            ok('updated twice in one commit: one footprint', len(ids) == len(set(ids)) == count, f'{len(ids)}, {count} before')
+            ok('  at the second place', by_id(b, big).position.x == x + 2 * MM)
+            c = b.begin_commit()
+            f = moved(0)
+            b.update_items(f)
+            b.flip_items([f])
+            b.push_commit(c, 'move and flip')
+            f = by_id(b, big)
+            ok('moved and flipped in one commit', len(b.get_footprints()) == count and f.layer != side and f.position.x == x)
+            b.flip_items([f])
+            c = b.begin_commit()
+            b.update_items(moved(MM))
+            b.drop_commit(c)
+            ok('a dropped commit leaves it', by_id(b, big).position.x == x and len(b.get_footprints()) == count)
+            c = b.begin_commit()
+            f = by_id(b, big)
+            b.update_items(f)
+            pad = b.get_items_by_id(f.definition.pads[0].id)[0]
+            pad.pad_to_die_length = 777
+            b.update_items(pad)
+            b.push_commit(c, 'footprint, then its pad')
+            ok('a pad edited after its footprint in one commit', by_id(b, big).definition.pads[0].pad_to_die_length == 777)
+            group = Group()
+            group.item_ids = [big.id]
+            c = b.begin_commit()
+            b.update_items(by_id(b, big))
+            made = b.create_items(group)[0]
+            b.push_commit(c, 'update, then group')
+            group = next(g for g in b.get_groups() if g.id.value == made.id.value)
+            ok('grouped after an update in one commit', big.id.value in [i.value for i in group.item_ids])
+            b.remove_items([group])
+            c = b.begin_commit()
+            f = by_id(b, small)
+            b.update_items(f)
+            b.update_items(f)
+            b.remove_items([f])
+            b.push_commit(c, 'update twice, delete')
+            ok('updated twice and deleted in one commit', len(b.get_footprints()) == count - 1)
+
+        def again_and_again():
+            for _ in range(4):
+                f = by_id(b, big)
+                f.position = at(f, 10000)
+                b.update_items(f)
+                if b.get_zones():
+                    b.update_items(b.get_zones())
+            b.save()
+            ids = [f.id.value for f in b.get_footprints()]
+            ok('zones and a footprint updated in turns: every id once', len(ids) == len(set(ids)))
+
+        for p in (field_alone, pad_alone, polygons, commits, again_and_again):
+            part(p)
+
+
+def drops(project):
+    """Commits that are dropped leave the document as it was, also groups, and nothing that points at freed items"""
+    with Headless(project, 'board', malloc=True) as h:
+        b = h.kicad.get_board()
+        changes = BoardChanges(b)
+        dropped(b, changes)
+        before = len(changes.footprint(5).definition.shapes)
+        changes.shape_made_in_footprint()
+        ok('a shape made in a footprint is there', len(changes.footprint(5).definition.shapes) == before + 1)
+
+        def deleted_group():
+            b.remove_items([changes.group()])
+            for _ in range(4):
+                changes.member()
+                b.save()
+            ok('a group deleted, a member of it edited, saved', len(b.get_groups()) == 1)
+
+        part(deleted_group)
+    with Headless(project, 'schematic', malloc=True) as h:
+        s = h.kicad.get_schematic()
+        s.save()  # merges wires that lie in one line
+        changes = SheetChanges(s)
+        dropped(s, changes)
+        s.remove_items([changes.group()])
+        for _ in range(4):
+            changes.member()
+            s.save()
+        ok('a group deleted, a member of it edited, saved', len(s.get_groups()) == 1)
+
+
+def refusals(project):
+    """A request that is refused leaves no commit behind, which would hold up the others' requests"""
+    with Headless(project, 'board') as h:
+        b = h.kicad.get_board()
+        before = contents(b)
+
+        def malformed(kind):
+            command = getattr(commands, kind)()
+            command.header.document.CopyFrom(b._doc)
+            command.items.add(type_url='type.googleapis.com/kiapi.board.types.Track', value=b'\xff\xff\xff')
+            return b.client.send(command, getattr(commands, kind + 'Response'))
+
+        refused('an update that cannot be read', lambda: malformed('UpdateItems'))
+        other = KiCad(socket_path=f'ipc://{h.scratch}/api.sock', timeout_ms=60000).get_board()
+        part(lambda: ok("  another client's stackup update goes through", other.update_stackup(other.get_stackup()) is not None))
+        refused('a new item that cannot be read', lambda: malformed('CreateItems'))
+        part(lambda: ok('  another client reverts', other.revert() is None))
+        same('  nothing changed', before, contents(h.kicad.get_board()))
+
+
+def inside(polygon, x, y):
+    """Even-odd rule over the outline's corners"""
+    nodes = [n.point for n in polygon.outline.nodes if n.has_point]
+    odd = False
+    for p, q in zip(nodes, nodes[1:] + nodes[:1]):
+        if (p.y > y) != (q.y > y) and x < (q.x - p.x) * (y - p.y) / (q.y - p.y) + p.x:
+            odd = not odd
+    return odd
+
+
+def in_copper(zone, taken, room=MM // 2):
+    """Places inside the fill of `zone` with `room` around them, away from the places `taken`"""
+    box = zone.bounding_box()
+    fills = [p for polygons in zone.filled_polygons.values() for p in polygons]
+    for j in range(1, 40):
+        for i in range(1, 40):
+            x, y = box.pos.x + box.size.x * i // 40, box.pos.y + box.size.y * j // 40
+            if all(any(inside(p, x + dx, y + dy) for p in fills) for dx in (-room, room) for dy in (-room, room)) \
+                    and all(abs(x - t.x) > 2 * MM or abs(y - t.y) > 2 * MM for t in taken):
+                yield Vector2.from_xy(x, y)
+
+
+def zones(project):
+    """After an edit the fills in the saved file are those of a fresh fill"""
+    with Headless(project, 'board') as h:
+        b = h.kicad.get_board()
+        b.refill_zones()
+        filled = [z for z in b.get_zones() if z.filled and z.net and z.net.name and z.filled_polygons]
+        if not filled:
+            return note('no filled zone: left out')
+        zone = max(filled, key=lambda z: z.bounding_box().size.x * z.bounding_box().size.y)
+        net = next(p.net for p in b.get_pads() if p.net.name and p.net.name != zone.net.name)
+        taken = [p.position for p in b.get_pads()] + [v.position for v in b.get_vias()]
+        for how in ('save', 'save_as'):
+            via = Via()
+            via.position = next(in_copper(zone, taken))
+            via.diameter, via.drill_diameter, via.net = 600000, 300000, net
+            taken.append(via.position)
+            b.create_items(via)
+            path = h.board
+            if how == 'save':
+                b.save()
+            else:
+                path = f'{h.dir}/copy.kicad_pcb'
+                b.save_as(path, overwrite=True, include_project=True)
+            saved = read(path)
+            h.cli('pcb', 'drc', '--refill-zones', '--save-board', '-o', f'{h.scratch}/drc.rpt', path)
+            same(f'a via of another net set into a zone, {how}: the zone makes room for it', saved, read(path))
+
+        def saved_as_filled(what):
+            b.save()
+            saved = read(h.board)
+            h.cli('pcb', 'drc', '--refill-zones', '--save-board', '-o', f'{h.scratch}/drc.rpt', h.board)
+            same(what, saved, read(h.board))
+
+        c = b.begin_commit()
+        via = b.get_vias()[-1]
+        via.position = next(in_copper(zone, taken))
+        b.update_items(via)
+        b.refill_zones()
+        b.drop_commit(c)
+        saved_as_filled('a via moved, zones filled, all dropped: the zone has its hole where the via is')
+
+        def netlist_import():
+            path = f'{h.scratch}/swapped.net'
+            h.cli('sch', 'export', 'netlist', '-o', path, h.schematic)
+            data = read(path).decode()
+            a, z = (f'(name "{n.name}")' for n in (net, zone.net))
+            write(path, data.replace(a, '(name "@")').replace(z, a).replace('(name "@")', z).encode())
+            b.import_netlist(path, delete_extra_footprints=False, update_footprints=False)
+            ok('a netlist import that swaps two nets', b.is_document_modified())
+            saved_as_filled('  the zone makes room for the pads that left its net')
+
+        part(netlist_import)
+
+
+def stackup(project):
+    """The board's stackup changed, and refused without a trace"""
+    with Headless(project, 'board') as h:
+        b = h.kicad.get_board()
+        b.update_stackup(b.get_stackup())  # a board without one of its own gets it now
+        b.save()
+        plain = read(h.board)
+
+        def dielectric(s):
+            return next(l for l in s.layers if l.type == board_pb2.BSLT_DIELECTRIC)
+
+        b.update_stackup(b.get_stackup())
+        b.save()
+        same('sent back as read: same file', plain, read(h.board))
+        thin = copy.deepcopy(b.get_stackup().proto)
+        left_out = (board_pb2.BSLT_SILKSCREEN, board_pb2.BSLT_SOLDERMASK, board_pb2.BSLT_SOLDERPASTE)
+        kept = [l for l in thin.layers if l.type not in left_out]
+        del thin.layers[:]
+        thin.layers.extend(kept)
+        b.update_stackup(BoardStackup(thin))
+        b.save()
+        same('without silkscreen, mask and paste: same file', plain, read(h.board))
+        s = b.get_stackup()
+        thicker = dielectric(s).thickness + 10000
+        dielectric(s).thickness = dielectric(s).dielectric.layers[0].thickness = thicker
+        ok('a dielectric 10 um thicker', dielectric(b.update_stackup(s)).thickness == thicker)
+        b.save()
+        b.revert()
+        b = h.kicad.get_board()
+        ok('  survives a reload', dielectric(b.get_stackup()).thickness == thicker)
+        plain = read(h.board)
+        s = b.get_stackup()
+        dielectric(s).thickness = 5
+        refused('a thickness that contradicts its sub-layers', lambda: b.update_stackup(s))
+        s = b.get_stackup()
+        c = b.begin_commit()
+        refused('while a commit is open', lambda: b.update_stackup(s))
+        b.drop_commit(c)
+        s = copy.deepcopy(b.get_stackup().proto)
+        copper = [l for l in s.layers if l.type == board_pb2.BSLT_COPPER]
+        copper[1].user_name = copper[0].user_name
+        refused('two layers of one name', lambda: b.update_stackup(BoardStackup(s)))
+        refused('no layers', lambda: b.update_stackup(BoardStackup(board_pb2.BoardStackup())))
+        b.save()
+        same('  the refused ones changed nothing', plain, read(h.board))
+        b.revert()
+        b = h.kicad.get_board()
+        b.update_stackup(b.get_stackup())
+        ok('sent back as read: the board is not modified', not b.is_document_modified())
+
+        def left_out(layer):
+            s = copy.deepcopy(b.get_stackup().proto)
+            kept = [l for l in s.layers if l.layer != layer]
+            del s.layers[:]
+            s.layers.extend(kept)
+            b.update_stackup(BoardStackup(s))
+            ok(f'without {bt.BoardLayer.Name(layer)[3:]} only: kept', not b.is_document_modified())
+
+        for layer in (bt.BL_F_Mask, bt.BL_F_Paste, bt.BL_B_Paste, bt.BL_B_SilkS):
+            part(left_out, layer)
+
+        def more_layers():
+            count = b.get_copper_layer_count() + 2
+            b.set_enabled_layers(count, b.get_enabled_layers())
+            track = Track()
+            track.layer = getattr(bt, f'BL_In{count - 2}_Cu')
+            track.start, track.end, track.width = Vector2.from_xy(0, 0), Vector2.from_xy(MM, 0), 200000
+            id = b.create_items(track)[0].id
+            s = b.get_stackup()
+            ok('two copper layers more: the stackup has them', sum(l.type == board_pb2.BSLT_COPPER for l in s.layers) == count)
+            b.update_stackup(s)
+            ok('  sent back, a track on the new one stays', len(b.get_items_by_id(id)) == 1 and b.get_copper_layer_count() == count)
+            fewer = copy.deepcopy(s.proto)
+            inner = [i for i, l in enumerate(fewer.layers) if l.type == board_pb2.BSLT_COPPER][-3:-1]
+            for i in reversed(range(inner[0], inner[1] + 2)):
+                del fewer.layers[i]
+            refused('a stackup without the layer the track is on', lambda: b.update_stackup(BoardStackup(fewer)))
+            ok('  the track stays', len(b.get_items_by_id(id)) == 1)
+            b.update_stackup(BoardStackup(fewer), delete_items=True)
+            ok('  goes when told to', b.get_copper_layer_count() == count - 2 and id.value not in [t.id.value for t in b.get_tracks()])
+
+        part(more_layers)
+
+
+def requests(project):
+    """Guarded revert, the project's path, checks, and what needs a window"""
+    with Headless(project, 'board') as h:
+        k = h.kicad
+        b = k.get_board()
+        ok('a freshly opened board is unmodified', not b.is_document_modified())
+        document = b._doc
+        for path in (h.dir, h.dir + '/'):
+            b._doc = copy.deepcopy(document)
+            b._doc.project.path = path
+            part(lambda: ok(f'project path {"with" if path[-1] == "/" else "without"} its last /', b.get_origin(1) is not None))
+        b._doc = document
+        part(lambda: ok('DRC', b.run_drc() is not None))
+        b.revert(only_if_unmodified=True)
+        b = k.get_board()
+        f = b.get_footprints()[0]
+        f.locked = not f.locked
+        b.update_items(f)
+        refused('a guarded revert with unsaved edits', lambda: b.revert(only_if_unmodified=True))
+        refused('OpenEditor without a window', lambda: k.open_editor(FrameType.FT_PCB_EDITOR))
+
+
+def views(schematic):
+    """The schematic seen from each of its sheets"""
+    return [schematic.for_sheet(s) for s in schematic.iter_sheets()]
+
+
+def view_of(schematic, symbol):
+    return next(v for v in views(schematic) if any(x.id.value == symbol.id.value for x in v.get_symbols()))
+
+
+def symbols(project):
+    """Symbols sent back as read, with another's definition, with several body styles"""
+    with Headless(project, 'schematic', malloc=True) as h:
+        k = h.kicad
+        s = k.get_schematic()
+        ok('a freshly opened schematic is unmodified', not s.is_document_modified())
+        s.save()  # merges wires that lie in one line, and writes an older format in today's
+        s.revert()
+        s = k.get_schematic()
+        s.save()
+        plain, erc = h.sheets(), h.report('erc', h.schematic)
+
+        def as_read():
+            n = 0
+            for times in ('', ', twice'):
+                for v in views(s):
+                    if found := v.get_symbols():
+                        v.update_items(found)
+                        n += len(found)
+                s.save()
+                same(f'every symbol updated unchanged{times}: same files', plain, h.sheets())
+            note(f'{n // 2} symbols in {len(views(s))} sheets')
+            now = h.report('erc', h.schematic)
+            ok('  same ERC', now == erc, f'{erc} {now}')
+            ok('  they name their library', all(x.proto.lib_id.entry_name for v in views(s) for x in v.get_symbols()))
+
+        def another_definition():
+            found = {}
+            for x in (x for v in views(s) for x in v.get_symbols()):
+                found.setdefault((x.definition.id.name, len(x.definition.pins)), {})[x.id.value] = x
+            one, other = next(list(g.values())[:2] for (_, n), g in found.items() if n > 1 and len(g) > 1)
+            ids = sorted(p.id.value for p in other.definition.pins)
+            other.definition.proto.CopyFrom(one.definition.proto)
+            view_of(s, other).update_items(other)
+            now = view_of(s, other).get_items_by_id(other.id)[0]
+            ok("a symbol given another's definition keeps its own pins' ids", sorted(p.id.value for p in now.definition.pins) == ids)
+            s.save()
+
+        def guarded():
+            symbol = views(s)[0].get_symbols()[0]
+            symbol.value = 'EDITED'
+            s.update_items(symbol)
+            refused('a guarded revert with unsaved edits', lambda: s.revert(only_if_unmodified=True))
+            ok('  the edit is still there', s.get_items_by_id(symbol.id)[0].value == 'EDITED')
+            s.revert()
+
+        def de_morgan():
+            k.load_all_libraries()
+            k.wait_for_libraries()
+            now = k.get_schematic()
+            gate = now.place_symbol_from_library('74xx:74LS00', Vector2.from_xy(50800000, 50800000), reference='U900')
+            before = h.report('erc', h.schematic).get('lib_symbol_mismatch', 0)
+            for _ in range(2):
+                now.update_items(now.get_items_by_id(gate.id)[0])
+            now.save()
+            after = h.report('erc', h.schematic).get('lib_symbol_mismatch', 0)
+            ok('a gate with a De Morgan style, updated: still as in its library', after == before, f'{before} {after}')
+
+        def netlist_kept():
+            before = netlist(h, h.schematic)
+            for v in views(s):
+                if found := v.get_symbols():
+                    v.update_items(found)
+            s.save()
+            same('the netlist is the same after an update of every symbol', before, netlist(h, h.schematic))
+
+        def one_number_twice():
+            symbol = next(x for v in views(s) for x in v.get_symbols() if len(x.definition.pins) > 2)
+            pins = symbol.definition.pins
+            pins[1].number = pins[0].number
+            view_of(s, symbol).update_items(symbol)
+            first = [(p.id.value, p.number, p.name) for p in view_of(s, symbol).get_items_by_id(symbol.id)[0].definition.pins]
+            view_of(s, symbol).update_items(view_of(s, symbol).get_items_by_id(symbol.id)[0])
+            again = [(p.id.value, p.number, p.name) for p in view_of(s, symbol).get_items_by_id(symbol.id)[0].definition.pins]
+            ok('two pins of one number: updated unchanged, both stay as they are', first == again and len({i for i, _, _ in first}) == len(first),
+               f'{sorted(set(first) ^ set(again))}')
+            s.revert()
+
+        part(netlist_kept)
+        part(one_number_twice)
+        s = k.get_schematic()
+
+        for p in (as_read, another_definition, guarded, de_morgan):
+            part(p)
+
+
+def cut(h):
+    """Ends the file of a sheet in its middle"""
+    if h.subsheet():
+        data = read(h.subsheet())
+        write(h.subsheet(), data[:len(data) * 3 // 5])
+
+
+def damaged(project):
+    """A sheet that cannot be read must not be written: a save writes every sheet"""
+    with Headless(project, None, prepare=cut) as h:
+        if not h.subsheet():
+            return note('one sheet: left out')
+        data = read(h.subsheet())
+        refused('opening a schematic with a damaged sheet', lambda: h.kicad.open_document(h.schematic, DocumentType.DOCTYPE_SCHEMATIC))
+        same('  the sheet is as it was', data, read(h.subsheet()))
+    with Headless(project, 'schematic') as h:
+        s = h.kicad.get_schematic()
+        s.save()
+        good = read(h.subsheet())
+        cut(h)
+        refused('reverting to one', lambda: s.revert())
+        part(lambda: ok('  the open one still works', s.run_erc() is not None))
+        s = h.kicad.get_schematic()
+        s.save()
+        same('  and saves the sheet whole', good, read(h.subsheet()))
+
+
+def upgrade(project):
+    """kicad-cli sch upgrade: every sheet, nothing lost, nothing half"""
+    with Scratch(project) as h:
+        before = netlist(h, h.schematic)
+        h.cli('sch', 'upgrade', '--force', h.schematic)
+        formats = {re.search(rb'\(version (\d+)\)', data)[1] for name, data in h.sheets().items()
+                   if name == os.path.basename(h.schematic) or f'"{name}"'.encode() in read(h.schematic)}
+        ok('every sheet has the new format', len(formats) == 1, formats)
+        same('  same netlist', before, netlist(h, h.schematic))
+        files = h.sheets()
+        h.cli('sch', 'upgrade', '--force', h.schematic)
+        same('  a second time: same files', files, h.sheets())
+        os.remove(h.project)
+        h.cli('sch', 'upgrade', '--force', h.schematic)
+        same('  without a project file: same files', files, h.sheets())
+        if h.subsheet():
+            cut(h)
+            files = h.sheets()
+            r = h.cli('sch', 'upgrade', '--force', h.schematic)
+            ok('a damaged sheet: an error', r.returncode != 0, r.stdout + r.stderr)
+            same('  nothing written', files, h.sheets())
+
+
+def upgrade_at_once(project):
+    """sch upgrade writes all sheets or none, and a schematic's bus aliases, which moved to the project's file, with them"""
+    with Scratch(project) as h:
+        name = os.path.basename(h.subsheet())
+        os.mkdir(f'{h.dir}/closed')
+        sub = shutil.move(h.subsheet(), f'{h.dir}/closed')
+        write(h.schematic, read(h.schematic).replace(f'"Sheetfile" "{name}"'.encode(), f'"Sheetfile" "closed/{name}"'.encode()))
+        before = netlist(h, h.schematic)
+        aliases = any(b'(bus_alias ' in data for data in h.sheets().values())
+        files, project_file = h.sheets() | {'closed': read(sub)}, read(h.project)
+        os.chmod(os.path.dirname(sub), 0o555)
+        r = h.cli('sch', 'upgrade', '--force', h.schematic)
+        os.chmod(os.path.dirname(sub), 0o755)
+        ok('a sheet that cannot be written: an error', r.returncode != 0, r.stdout + r.stderr)
+        same('  no sheet written', files, h.sheets() | {'closed': read(sub)})
+        same('  nor the project', project_file, read(h.project))
+        if aliases:
+            os.rename(h.project, h.project + '.away')
+            r = h.cli('sch', 'upgrade', '--force', h.schematic)
+            ok('bus aliases, no project file to keep them: an error', r.returncode != 0, r.stdout + r.stderr)
+            same('  no sheet written', files, h.sheets() | {'closed': read(sub)})
+            os.rename(h.project + '.away', h.project)
+        r = h.cli('sch', 'upgrade', '--force', h.schematic)
+        ok('upgraded', r.returncode == 0, r.stdout + r.stderr)
+        same('  same netlist', before, netlist(h, h.schematic))
+
+
+def upgrade_old(project):
+    """Files of KiCad 6, which kept the references of all sheets in the root: `project` is only for the settings"""
+    data = f'{REPO}/kicad/qa/data/eeschema'
+    with Scratch(project) as h:
+        for name in ('issue11926', 'issue6588', 'erc_pin_not_connected_basic'):
+            os.mkdir(f'{h.scratch}/{name}')
+            for f in glob.glob(f'{data}/{name}.*'):
+                shutil.copy(f, f'{h.scratch}/{name}')
+            path = f'{h.scratch}/{name}/{name}.kicad_sch'
+            before = netlist(h, path)
+            h.cli('sch', 'upgrade', path)
+            d = differences(before, netlist(h, path))
+            ok(f'{name}: same netlist', not d, d)
+
+
+def libraries(project):
+    """Symbols saved to and deleted from the project's library"""
+    with Headless(project, 'schematic', malloc=True) as h:
+        k = h.kicad
+        own = own_library(h.dir)
+        if not own:
+            return
+        library, path = own
+        k.load_all_libraries()
+        k.wait_for_libraries()
+        document = k.get_schematic().document
+        names = [str(n) for n in k.get_library_symbols([library])]
+        symbol = k.get_library_symbol(names[0], document)
+        k.save_library_symbol(symbol)
+        plain = read(path)
+        for n in names:
+            k.save_library_symbol(k.get_library_symbol(n, document))
+        same(f'every symbol saved over itself ({len(names)}): same file', plain, read(path))
+        symbol.proto.id.entry_name = 'COPY'
+        k.save_library_symbol(symbol)
+        back = k.get_library_symbol(f'{library}:COPY', document)
+        ok('saved under a new name, reads back', len(back.pins) == len(symbol.pins))
+        refused('saved again without `overwrite`', lambda: k.save_library_symbol(symbol, overwrite=False))
+        k.delete_library_symbol(f'{library}:COPY')
+        same('deleted: the file as before', plain, read(path))
+        refused('deleted again', lambda: k.delete_library_symbol(f'{library}:COPY'))
+        symbol.proto.id.library_nickname = 'Device'
+        refused('a library that cannot be written', lambda: k.save_library_symbol(symbol))
+        symbol.proto.id.library_nickname = library
+        os.chmod(os.path.dirname(path), 0o555)
+        refused('  one that cannot at the moment', lambda: k.save_library_symbol(symbol))
+        os.chmod(os.path.dirname(path), 0o755)
+        ok('  is still as its file', not any('COPY' in str(n) for n in k.get_library_symbols([library])) and read(path) == plain)
+
+        def damaged_library():
+            write(path, plain[:plain.rindex(b'\n\t(symbol "') + 60])
+            os.utime(path, (1, 1))
+            k.reload_library(kicad.LibraryType.LT_SYMBOL, kicad.LibraryTableScope.LTS_PROJECT, [library])
+            k.wait_for_libraries()
+            broken = read(path)
+            for times in ('', ' again'):
+                refused(f'a library that ends in the middle of a symbol, saved to{times}', lambda: k.save_library_symbol(symbol))
+                refused(f'  deleted from{times}', lambda: k.delete_library_symbol(f'{library}:{names[0]}'))
+            same('  the file is as it was', broken, read(path))
+
+        part(damaged_library)
+
+
+def copies(project):
+    """A copy saved elsewhere: whole, and the open document stays the one it was"""
+    for kind in ('board', 'schematic'):
+        with Headless(project, kind) as h:
+            document = h.kicad.get_board() if kind == 'board' else h.kicad.get_schematic()
+            path = getattr(h, kind)
+            document.save()
+            plain, files = read(path), set(os.listdir(h.dir))
+            item = document.get_footprints()[0] if kind == 'board' else document.get_symbols()[0]
+            item.locked = not item.locked
+            document.update_items(item)
+            target = f'{h.scratch}/copy.{path.rsplit(".", 1)[1]}'
+            command = commands.SaveCopyOfDocument()
+            command.document.CopyFrom(document._doc)
+            command.path = target
+            document.client.send(command, Empty)
+            same(f'a copy of the {kind}: the open one is not written', plain, read(path))
+            ok('  still modified, under its own name', document.is_document_modified())
+            ok('  no other file next to it', set(os.listdir(h.dir)) == files, set(os.listdir(h.dir)) - files)
+            document.save()
+            same('  the copy is what a save writes', read(path), read(target))

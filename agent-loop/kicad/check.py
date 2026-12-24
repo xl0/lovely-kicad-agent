@@ -1,0 +1,109 @@
+#!/usr/bin/python3
+"""Is this KiCad safe to work with? Our fixes and additions, checked on scratch copies of KiCad's demos, side by side.
+
+    check.py [--build DIR] [--project DIR]... [--only WORD]... [--jobs 3] [--list]
+
+DIR of --build: an install as build/build.sh makes them (default dist/agent; dist/upstream shows what upstream has wrong).
+--project: a directory with a .kicad_pro, or that file, instead of the demos; every check runs on each. --only: the checks with
+WORD in their name. Ends with 1 if something failed. Nothing opens a window on your display.
+"""
+import argparse
+import glob
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+DEMOS = f'{REPO}/kicad/demos'
+PIC = 'pic_programmer/pic_programmer'
+TWICE = 'complex_hierarchy/complex_hierarchy'  # one sheet used twice
+# name: (module, function, more arguments, demos)
+CHECKS = {
+    'unchanged': ('headless', 'unchanged', (False,), [PIC]),
+    'unchanged-turned': ('headless', 'unchanged', (True,), [PIC]),
+    'every-item': ('headless', 'every_item', (False,), [PIC]),
+    'every-item-everything': ('headless', 'every_item', (True,), [PIC]),
+    'sheets': ('headless', 'sheets', (), [PIC, TWICE]),
+    'edits': ('headless', 'edits', (), [PIC]),
+    'drops': ('headless', 'drops', (), [PIC]),
+    'refusals': ('headless', 'refusals', (), [PIC]),
+    'copies': ('headless', 'copies', (), [PIC]),
+    'zones': ('headless', 'zones', (), [PIC]),
+    'stackup': ('headless', 'stackup', (), [PIC]),
+    'requests': ('headless', 'requests', (), [PIC]),
+    'symbols': ('headless', 'symbols', (), [PIC, TWICE]),
+    'damaged': ('headless', 'damaged', (), [PIC]),
+    'upgrade': ('headless', 'upgrade', (), [PIC, TWICE]),
+    'upgrade-at-once': ('headless', 'upgrade_at_once', (), [TWICE, 'cm5_minima/CM5_MINIMA_3']),
+    'upgrade-old': ('headless', 'upgrade_old', (), [PIC]),
+    'libraries': ('headless', 'libraries', (), [PIC]),
+    'window-undo-board': ('windows', 'undo_board', (), [PIC]),
+    'window-undo-schematic': ('windows', 'undo_schematic', (), [PIC]),
+    'window-drops': ('windows', 'drops_window', (), [PIC]),
+    'window-dialogs': ('windows', 'dialogs', (), [PIC]),
+    'window-libraries': ('windows', 'libraries', (), [PIC]),
+    'window-drc': ('windows', 'during_drc', (), [PIC]),
+    'window-opengl': ('windows', 'opengl', (), [PIC]),
+    'window-editors': ('windows', 'editors', (), [PIC]),
+    'window-library-editors': ('windows', 'library_editors', (), [PIC]),
+}
+
+
+def project(path):
+    if os.path.isdir(path):
+        found = sorted(glob.glob(f'{glob.escape(path)}/*.kicad_pro'))
+        if len(found) != 1:
+            sys.exit(f'{path}: {len(found)} .kicad_pro files, name one')
+        path = found[0]
+    return os.path.abspath(path)
+
+
+def run(job, build):
+    name, path = job
+    start = time.time()
+    try:
+        r = subprocess.run([sys.executable, __file__, '--one', name, path], capture_output=True, text=True, timeout=400,
+                           env=dict(os.environ, KICAD_AGENT_PREFIX=build))
+        failed, text = r.returncode != 0, r.stdout + r.stderr
+    except subprocess.TimeoutExpired as e:
+        failed, text = True, (e.stdout or b'').decode() + 'FAIL  took more than 400 s\n'
+    title = f'{name}, {os.path.basename(path).removesuffix(".kicad_pro")}'
+    print(f'== {title}  {time.time() - start:.0f} s{"  FAILED" if failed else ""}\n{text}', end='', flush=True)
+    return failed
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--build', default=f'{REPO}/dist/agent')
+    p.add_argument('--project', action='append')
+    p.add_argument('--only', action='append')
+    p.add_argument('--jobs', type=int, default=3)
+    p.add_argument('--list', action='store_true')
+    p.add_argument('--one', nargs=2, help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if a.one:
+        module, function, more, _ = CHECKS[a.one[0]]
+        import support
+        support.part(getattr(__import__(module), function), a.one[1], *more)
+        sys.exit(bool(support.failed))
+    names = [n for n in CHECKS if not a.only or any(w in n for w in a.only)]
+    if a.list:
+        for n in names:
+            print(f'{n:18} {getattr(__import__(CHECKS[n][0]), CHECKS[n][1]).__doc__.splitlines()[0]}')
+        return
+    build = os.path.abspath(a.build)
+    if not os.path.exists(f'{build}/bin/kicad-cli'):
+        sys.exit(f'no KiCad at {build}')
+    start = time.time()
+    jobs = [(n, path) for n in names for path in map(project, a.project or [f'{DEMOS}/{d}.kicad_pro' for d in CHECKS[n][3]])]
+    with ThreadPoolExecutor(a.jobs) as pool:
+        failed = [job for job, bad in zip(jobs, pool.map(lambda j: run(j, build), jobs)) if bad]
+    print(f'{len(jobs) - len(failed)} of {len(jobs)} checks passed in {time.time() - start:.0f} s')
+    sys.exit(bool(failed))
+
+
+if __name__ == '__main__':
+    main()
