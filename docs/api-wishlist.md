@@ -56,8 +56,6 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
 
 ## Bugs met
 
-- `ConnectPins` never finds a way to a pin whose end lies in the box of its symbol's drawing: the cathode of `Device:LED`, whose
-  arrows reach past it, and some 20 more stock symbols. ["there is no way between the bodies"; `wire` with an (x, y) goes there.]
 - `ConnectPins` refuses each wire for itself: five from a connector to the far side of an IC go round it, with up to three
   crossings each. [`wire` tells the crossings, references/schematic.md says when to take labels.]
 - `RefillZones` while another connection has a commit open on the board fills with that one's changes in place. If it is dropped, the

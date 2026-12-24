@@ -44,13 +44,14 @@ Decisions (user, 2026-12-23):
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live` with the reviews' fixes, and the bug-fix
       project's first 85. Tested as a whole before each publication (`agent-loop/all.sh`). To come: its later fixes, `files`, `route`
-- [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`), but for an LED's cathode; rip-up
+- [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
 - [ ] A person edits what a client's open commit has changed: the person wins, the commit is dropped before their tool starts;
       where that can't be, it ends as an undo step below theirs. Done for schematics; for boards in work. Until then undo on
       a board can go wrong while an agent edits the same item, and `next` is not for real projects
 - [ ] Findings of the independent reviews: `ide`, `agent`, `live`, `schedit` done; `files` has a crash and two ways to lose work
-      left (second review); `route` waits for its second review, is slow on dense boards, and routes differ between some runs
+      left (second review); `route` has two grave ones from its second review (`rip_up` takes what another client holds, a dragged part can cut a
+      plane), is slow on dense boards, and routes differ between some runs
 - [ ] Cheaper saving, own branch `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
       isn't enough: each part of it is a new way to lose work
