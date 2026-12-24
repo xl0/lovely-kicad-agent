@@ -49,8 +49,8 @@ Decisions (user, 2026-12-23):
 - [ ] A person edits what a client's open commit has changed: the person wins, the commit is dropped before their tool starts;
       where that can't be, it ends as an undo step below theirs. Now undo goes wrong, and eeschema can crash. Until this is in,
       `next` is not for real projects. Random runs mix API edits with a person's
-- [ ] Findings of the independent reviews: `ide` done; `agent`, `live`, `schedit` have small ones left; `files` fixed, to be reviewed
-      again; `route` fixed but for one, routes still differ between runs and its zone check is slow
+- [ ] Findings of the independent reviews: `ide` done; `agent`, `live`, `schedit` have small ones left; `files` has a crash and
+      two ways to lose work left (second review); `route` fixed but for one, routes still differ between runs and its zone check is slow
 - [ ] Cheaper saving, own branch `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
       isn't enough: each part of it is a new way to lose work
