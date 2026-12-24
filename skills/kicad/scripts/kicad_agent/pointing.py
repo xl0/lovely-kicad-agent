@@ -4,6 +4,7 @@ from kipy.board_types import ArcTrack, Track, Via
 from kipy.proto.common.commands import editor_commands_pb2
 from kipy.proto.internal import cross_probe_commands_pb2
 
+from .schematic import sheet_key
 from .session import Problem
 
 
@@ -39,10 +40,10 @@ def show(session, targets, zoom=True):
                 select += copper  # the highlight reaches the schematic only
                 view += copper + [p.item for p in r['pads']]
             else:
-                ids = {k for k, v in document.nets(fresh=True).items() if v == name}
+                nets_now = document.nets(fresh=True)
                 for s in [sheet] if sheet else [s[3] for s in document.sheets()]:
                     here = [i for i in document.api.for_sheet(s).get_lines() + document.api.for_sheet(s).get_labels()
-                            if i.id.value in ids]
+                            if nets_now.get((sheet_key(s), i.id.value)) == name]
                     if here:
                         view, sheet = view + here, s
                         break

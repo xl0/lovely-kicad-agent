@@ -41,7 +41,7 @@ class Pin:
 
     @property
     def net(self):
-        return self.part.document.nets().get(self.id)
+        return self.part.document.nets().get((sheet_key(self.sheet), self.id))
 
     def __str__(self):
         return f'{self.part.ref}.{self.number}'
@@ -142,9 +142,10 @@ class Schematic(Document):
         return units[-1].pin(key)
 
     def nets(self, fresh=False):
-        """{id of a wire, label or pin: net name}."""
+        """{(sheet_key, id of a wire, label or pin): net name}: in a sheet used twice the same id is on two nets."""
         if self._nets is None or fresh:
-            self._nets = {i.value: net.name for net in self.api.get_netlist() for s in net.sheets for i in s.items}
+            self._nets = {(sheet_key(s), i.value): net.name
+                          for net in self.api.get_netlist() for s in net.sheets for i in s.items}
         return self._nets
 
     def net_pins(self, power=False):
@@ -170,10 +171,18 @@ class Schematic(Document):
         return self.api.run_erc()
 
 
+def sheet_key(sheet):
+    """A SheetInstance (or what else has its `path`) as a key."""
+    return tuple(i.value for i in getattr(sheet.path, 'proto', sheet.path).path)
+
+
 def match_net(name, names):
     if name in names:
         return name
     found = sorted(n for n in names if n.split('/')[-1] == name.split('/')[-1] and n.endswith(name))
+    if not found and '/' in name[1:]:  # one that has a slash in its name, written {slash} by KiCad
+        name = name[0] + name[1:].replace('/', '{slash}')
+        found = sorted(n for n in names if n.endswith(f'/{name.lstrip("/")}'))
     if len(found) == 1:
         return found[0]
     raise Problem(f'no net {name!r}' if not found else f'{name!r} is one of ' + ', '.join(found))
@@ -194,7 +203,7 @@ class SchematicEdit(Edit):
         self._before = self._pin_nets()
         self._wires, self._pins = [], []  # new ones, for the junctions
         self._left = {}  # part's id: (reference, where its pins were, take along what hangs there)
-        self._renamed = {}  # net: its new name
+        self.renamed = {}  # net: its new name
 
     def _pin_nets(self):
         return {str(p): n for n, pins in self.document.net_pins().items() for p in pins}
@@ -429,22 +438,22 @@ class SchematicEdit(Edit):
         self.changes.append(f'{part.ref} {field} at {x:g},{y:g}' + ('' if f.visible else ', hidden'))
 
     def rename_net(self, old, new):
-        """Gives a net another name: every label and sheet pin that spells the old one, on all sheets."""
+        """Gives a net another name: every label and sheet pin that spells the old one, on all sheets. A sheet used twice has its
+        labels once: its other net of that name follows. `renamed` has all of them, {old: new}."""
         document = self.document
         nets = document.nets(fresh=True)
         full = document.net(old)
-        base, new = full.split('/')[-1], new.split('/')[-1]
-        self._renamed[full] = full[:len(full) - len(base)] + new
-        if self._renamed[full] in nets.values():
-            raise Problem(f'there is a net {self._renamed[full]} already: the two would become one')
+        base = full.split('/')[-1]
+        new = new.removeprefix(full[:len(full) - len(base)]).replace('/', '{slash}')  # a slash in a name, as KiCad writes it
+        self.renamed[full] = full[:len(full) - len(base)] + new
         count, kept, done = 0, set(), set()
         for *_, sheet in document.sheets():
-            scope = document.api.for_sheet(sheet)
-            mine = [i for i in document.seen(scope.get_labels()) if nets.get(i.id.value) == full]
+            scope, key = document.api.for_sheet(sheet), sheet_key(sheet)
+            mine = [i for i in document.seen(scope.get_labels()) if nets.get((key, i.id.value)) == full]
             boxes = [i for i in scope.get_items() if isinstance(i, SheetSymbol)]
             for box in document.seen(boxes):
                 pins = list(box.pins)
-                hit = [p for p in pins if nets.get(p.id.value) == full and p.text.value == base]
+                hit = [p for p in pins if nets.get((key, p.id.value)) == full and p.text.value.replace('/', '{slash}') == base]
                 if hit and box.id.value not in done:
                     for p in hit:
                         p.text.value = new
@@ -453,7 +462,7 @@ class SchematicEdit(Edit):
                     count += len(hit)
                     self.update(box, scope)
             for i in mine:
-                if i.text.value != base:
+                if i.text.value.replace('/', '{slash}') != base:
                     kept.add(i.text.value)
                 elif i.id.value not in done:  # a sheet used twice has its labels once
                     i.text.value = new
@@ -462,8 +471,13 @@ class SchematicEdit(Edit):
                     self.update(i, scope)
         if not count:
             raise Problem(f'no label spells {base!r}: the net has its name from a power symbol or a pin. Place another symbol, or a label')
-        self.changes.append(f'net {full} renamed to {self._renamed[full]}: {count} labels and sheet pins' +
-                            (f'; other labels on it stay: {" ".join(sorted(kept))}' if kept else ''))
+        self.renamed.update({n: n[:len(n) - len(base)] + new for (_, key), n in nets.items() if key in done and n.split('/')[-1] == base})
+        for n in self.renamed.values():
+            if n in nets.values():
+                raise Problem(f'there is a net {n} already: the two would become one')
+        others = ' '.join(n for o, n in self.renamed.items() if o != full)
+        self.changes.append(f'net {full} renamed to {self.renamed[full]}: {count} label{"s" if count > 1 else ""} and sheet pins' +
+                            (f'; with it, on the other use of the sheet: {others}' if others else '') + (f'; other labels on it stay: {" ".join(sorted(kept))}' if kept else ''))
 
     def move(self, ref, by=None, to=None, stubs=False):
         """Moves a part by (dx, dy) or its origin to a point. Its wires stay: what then hangs loose is told or, with `stubs`,
@@ -579,7 +593,7 @@ class SchematicEdit(Edit):
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""
         after = self._pin_nets()
-        self._before = {p: self._renamed.get(n, n) for p, n in self._before.items()}
+        self._before = {p: self.renamed.get(n, n) for p, n in self._before.items()}
         for pin in sorted(after, key=natural):
             if after[pin] != self._before.get(pin) and not (after[pin] or '').startswith('unconnected-'):
                 self.changes.append(f'{pin}: {self._before[pin]} -> {after[pin]}' if pin in self._before else

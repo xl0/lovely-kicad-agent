@@ -29,7 +29,7 @@ Decisions (user, 2026-12-23):
 ## TODO
 
 - [x] Build: container, runs remotely or here, result runs on this machine
-- [ ] Port what is still needed of the November patches onto upstream; bindings alike
+- [x] Port what is still needed of the November patches onto upstream; bindings alike
 - [ ] `/ide` in KiCad: selection live, "send to agent", highlighted nets; DRC/ERC as
       diagnostics
 - [ ] Views as PNG: the user's viewport, a crop, the whole board; paths in the selection
@@ -37,12 +37,13 @@ Decisions (user, 2026-12-23):
 - [ ] Files: edits save themselves; an outside change (git checkout) reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
 - [x] Skill: open, look, select, edit, check, sync, export; now on `dist/agent`
-- [ ] Skill on our KiCad: `HighlightNets`' new place, the footprint's own frame, `DescribeSelection`, `CaptureView`/`RenderArea`;
+- [ ] Skill: `DescribeSelection`, `CaptureView`/`RenderArea`; `kc undo` and jobs on the open document from `live`, so that only
+      `kc save` writes the file;
       read-only and conversion as KiCad says (now told from the files' format);
       saving unasked once KiCad saves by itself
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
-- [ ] Independent reviews of `agent` and `files`; the skill tried by an agent that has never seen it
+- [ ] Findings of the independent reviews of `agent` and `files` fixed; the other branches reviewed before they are merged
 - [ ] All of it together on a copy of a real board
 - [ ] Publish our KiCad on the fork, and the bindings (`xl0/kicad-python`), once the branches are merged and read through
 - [ ] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those

@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from kipy import KiCad
-from kipy.errors import ApiError, ConnectionError
+from kipy.errors import ApiError
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import editor_commands_pb2
 from kipy.proto.common.types.base_types_pb2 import DocumentType, FrameType
@@ -372,7 +372,7 @@ class Document:
         To be `self.api` and nothing else once jobs take the open document: only `save` should write the file."""
         if self.session.headless and not self.read_only():
             if self.save():
-                print(f'(the {self.name} was saved for this: without a window KiCad plots and exports from the file)', file=sys.stderr)
+                print(f'(the {self.name} was saved for this: without a window KiCad reads the file)', file=sys.stderr)
             self.session.client.close_document(self.api.document)
             self.session.client.open_document(self.session.project + SUFFIX[self.kind], self.kind)
             self.api = self.session.client.get_board() if self.kind == PCB else self.session.client.get_schematic()

@@ -35,6 +35,13 @@ ignored; it comes back by itself, also if the agent's program dies.
 
 ## Tests
 
+    agent-loop/test_skill.py [--gui | --headless] [--out DIR] [--film]
+
+The skill step by step on scratch copies of two KiCad demos (pic_programmer; complex_hierarchy, whose one sheet is used
+twice), about 1 to 2 minutes. In a bed each step is undone at the end with the editor's own undo, and the documents must
+then be what they were before it. Without a window: library tables, saving, renaming nets, sync, older formats. Pictures of every
+step in DIR. Three KiCads at once; needs nothing but `kicad/demos` and the stock libraries.
+
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 
 A person and an agent in one bed at the same time, 10 s. The person is a viewer inside a second bed.

@@ -12,6 +12,14 @@ makes the Python environment (`.venv`, exact versions in `uv.lock`). Nothing els
 | `KICAD_PROJECT` | the project in or above the working directory, else the only one open | as `-p` |
 | `KICAD_API_SOCKET` | every socket in `$TMPDIR/kicad` | talk to this KiCad only |
 
+## Libraries
+
+`kc start` without a window uses the person's library tables. If their KiCad never made any, it gives its own KiCad the stock
+ones (from `$KICAD_LIBRARY_DATA`, else `/usr/share/kicad-nightly`) and says so; the person's settings stay as they are.
+"No library tables configured" in their own KiCad: they set them up in Preferences > Manage Symbol Libraries.
+
+## Their KiCad
+
 The person's KiCad must be of the same build as the bindings, with Preferences > Plugins > KiCad API turned on, and the
 schematic or board editor open: a project manager alone does not tell which project it has.
 

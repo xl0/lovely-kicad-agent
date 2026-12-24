@@ -10,8 +10,9 @@ description: >-
 
 # KiCad, together with a person
 
-One command, `scripts/kc` in this directory (below: `kc`). It talks to the running KiCad through its API.
-Run it in the project's directory, or name the project with `-p`. `kc COMMAND --help` tells the rest.
+One command, `scripts/kc` in this directory. It talks to the running KiCad through its API. It is not on the PATH: where
+`kc` stands below, write its absolute path. Run it in the project's directory, or name the project with `-p`.
+`kc COMMAND --help` tells the rest.
 First time on a machine, or "no Python" / "no KiCad": [references/setup.md](references/setup.md).
 
 Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.3` or `U1.VDD`, nets by name
@@ -23,7 +24,8 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    nor with another tool. Edit through `kc py`. If KiCad's API can't do an edit, say so and ask the person to do it.
 2. **Files may be behind.** What reads files (git, `kicad-cli`, grep) sees the edits only after `kc save`.
 3. **Saving in the person's KiCad is their decision**: unsaved edits may be theirs. `kc save` refuses there. Once they
-   agreed: `kc save --asked`. In a KiCad without a window, which only you use, just `kc save`.
+   agreed: `kc save --asked`. In a KiCad without a window, which only you use, just `kc save`. There an edit alone stays in
+   memory, but `look`, `sync`, `rename` and `export` have to save the document first; they say so.
 4. **"Locked" means stop.** Some KiCad that can't be reached has the project. Pass on what the message says; don't delete
    lock files and don't work on the files instead.
 5. **Never convert a project on your own.** One in an older format than this KiCad writes is read-only (`kc start` and
@@ -43,10 +45,10 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 ## See
 
     kc selection             # what the person means by "this": parts with pins, nets with length, layers, what is unrouted
-    kc describe U1 SCL       # the same facts, by name
-    kc parts 'C*'            # reference, value, footprint, place
-    kc nets SDA              # a net and its pins
-    kc look U1 C3            # PNG of the board around these; prints its path and the area in mm. Then view the picture
+    kc describe U1 SCL       # the same facts, by name; `Device:LED`: a library symbol's pins
+    kc parts 'C*' U2         # reference, value, footprint, place
+    kc nets SDA '*USB*'      # nets and their pins
+    kc look U1 C3            # PNG of the board around these; prints its path (a new one each time) and the area in mm. Then view it
     kc look --all            # all of it; `--sch` for the schematic, `--side back`, `--layers F.Cu,Edge.Cuts`
     kc show U1 SCL           # select, zoom and highlight in the person's editors: when you talk about a thing, show it
     kc highlight SCL         # without moving their view; `--off` ends it
@@ -55,7 +57,7 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 
 Python on standard input. `sch` and `pcb` are the open documents. One `with` block is one undo step: it is sent whole when
 the block ends, or not at all if anything in it fails. It prints what changed, for the schematic every pin whose net is
-another than before: read that, it shows shorts and lost connections.
+another than before: read that, it shows shorts and lost connections. A call outside a `with` block is refused.
 
     kc py <<'EOF'
     with sch.edit('Decouple U2.1') as e:
@@ -65,24 +67,27 @@ another than before: read that, it shows shorts and lost connections.
         e.power('GND', c.pin(2))
     EOF
     kc sync --dry            # what "Update PCB from Schematic" would do; without --dry: does it, lists what is to be placed
+                             # and warns of copper that changed or lost its net
+    kc rename SDA I2C_SDA    # a net: its labels on every sheet, then the board
     kc py <<'EOF'
     with pcb.edit('Place C5 at U2.1') as e:
         e.move('C5', near='U2.1', angle=90)
     EOF
 
-- [references/schematic.md](references/schematic.md): place, wire, label, power, set, move, remove
+- [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove
 - [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad
   does something odd
 
-After an edit: `kc look` at it. A drawing can be right electrically and unreadable.
+After an edit: `kc look` at it. A drawing can be right electrically and unreadable. There is no undo for you yet: `kc undo`
+says what to do instead.
 
 ## Check and hand over
 
     kc erc                   # after schematic edits
     kc overlaps              # texts on a sheet that sit on each other or on a wire
-    kc drc                   # after board edits. With a window it holds KiCad up for up to a minute: do it once, at the end
-    kc drc --parity          # also whether board and schematic agree
+    kc drc                   # after board edits; `--parity`: also whether board and schematic agree. With a window, zones are
+                             # judged as last filled: `kc refill` first. Its first line says so, and which zones have no copper
     kc export gerbers pos bom pdf step -o DIR
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.

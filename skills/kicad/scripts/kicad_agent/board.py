@@ -281,9 +281,14 @@ class BoardEdit(Edit):
         self.changes.append(f'{name} {part.ref} at {x:g},{y:g}' + ('' if field.visible else ', hidden'))
 
     def flip(self, ref):
-        """Puts a part on the other side, where it is, mirrored left to right. In a block of its own if it is also moved."""
+        """Puts a part on the other side, where it is, mirrored left to right. The last thing in a block for that part."""
         self._check()
         self._flips.append(self._part(ref))
+
+    def update(self, item, scope=None):
+        if any(p.item is item for p in self._flips):
+            raise Problem(f'{item.reference_field.text.value}: flip it after its other edits, or in a block of its own')
+        return super().update(item, scope)
 
     def _ends_at(self, part):
         pads = [(p.at, reach(p.item)) for p in part.pads]
@@ -370,72 +375,84 @@ class BoardEdit(Edit):
         self.changes.append(f'- {part.ref if part else describe(what)}')
 
     def _leave(self, part, stubs):
-        ref, pads, before = self._left.get(part.item.id.value, (part.ref, [(p.at, reach(p.item), p.net, on_layers(p.item)) for p in part.pads], False))
+        pads = [(p.at, reach(p.item), p.net, on_layers(p.item), str(p)) for p in part.pads]
+        ref, pads, before = self._left.get(part.item.id.value, (part.ref, pads, False))
         self._left[part.item.id.value] = ref, pads, before or stubs
 
     def _hanging(self):
         """What served only pads that are gone: [(track or via, the part's reference, take along)]. From where a pad was, along
-        tracks that touch something else at one end at most, back to the next pad, branch or, by a via, zone."""
-        api, gone = self.document.api, set(self.removed)
-        made = [i for _, i in self.created]
-        nets = {net for _, pads, _ in self._left.values() for _, _, net, _ in pads if net}
-        copper = [i for i in [*self._tracks, *api.get_vias(), *made] if isinstance(i, (Track, ArcTrack, Via)) and i.net.name in nets]
-        left = {id(i): i for i in copper if i.id.value not in gone}
-        pads = [(q.at, reach(q.item), q.net, on_layers(q.item)) for p in self._parts.values() if p.item.id.value not in gone for q in p.pads if q.net in nets]
-        zones = [z for z in api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
-        found = []
+        tracks that touch something else at one end at most, back to the next pad, branch or zone. A pad that joined two
+        ways (often on two layers) carried a connection of others: those stay, and `changes` tells where it is open."""
+        gone = set(self.removed)
+        nets = {net for _, pads, _ in self._left.values() for _, _, net, _, _ in pads if net}
+        copper = [*self._tracks, *self.document.api.get_vias(), *(i for _, i in self.created)]
+        left = {id(i): i for i in copper if isinstance(i, (Track, ArcTrack, Via)) and i.net.name in nets and i.id.value not in gone}
+        pads = [(q.at, reach(q.item), q.net, on_layers(q.item))
+                for p in self._parts.values() if p.item.id.value not in gone for q in p.pads if q.net in nets]
+        zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
 
-        def touching(item, others):  # where each other thing touches a track or via: its 'start', 'end' or between
-            at = []
-            if isinstance(item, Via):
-                c, r = mm(item.position), item.diameter / 2e6
-                for o in others:
-                    if isinstance(o, Via):
-                        at += [o] * (math.dist(c, mm(o.position)) < r)
-                    else:
-                        at += [o] * (from_segment(c, mm(o.start), mm(o.end)) < r + o.width / 2e6 - 1e-4)
-                return at + [p for p in pads if p[2] == item.net.name and math.dist(c, p[0]) < p[1]]
-            a, b, w = mm(item.start), mm(item.end), item.width / 2e6
-            points = []
-            for o in others:
-                if isinstance(o, Via):
-                    if from_segment(mm(o.position), a, b) < w + o.diameter / 2e6 - 1e-4:
-                        points.append(mm(o.position))
-                elif o.layer == item.layer:
-                    points += [e for e in (mm(o.start), mm(o.end)) if from_segment(e, a, b) < w]
-                    points += [e for e in (a, b) if from_segment(e, mm(o.start), mm(o.end)) < o.width / 2e6]
-            points += [e for e in (a, b) for p in pads if p[2] == item.net.name and item.layer in p[3] and math.dist(e, p[0]) < p[1]]
-            for p in points:
-                near = min((a, b), key=lambda e: math.dist(e, p))
-                at.append(near if math.dist(near, p) <= max(w, 0.01) * 2 else p)
-            return at
+        def meet_at(i, o):
+            """Where two tracks or vias touch."""
+            if isinstance(i, Via) and isinstance(o, Via):
+                return [mm(i.position)] if math.dist(mm(i.position), mm(o.position)) < (i.diameter + o.diameter) / 2e6 else []
+            if isinstance(i, Via) or isinstance(o, Via):
+                via, track = (i, o) if isinstance(i, Via) else (o, i)
+                near = from_segment(mm(via.position), mm(track.start), mm(track.end)) < (via.diameter + track.width) / 2e6 - 1e-4
+                return [mm(via.position)] if near else []
+            if i.layer != o.layer:
+                return []
+            return ([e for e in (mm(o.start), mm(o.end)) if from_segment(e, mm(i.start), mm(i.end)) < i.width / 2e6] +
+                    [e for e in (mm(i.start), mm(i.end)) if from_segment(e, mm(o.start), mm(o.end)) < o.width / 2e6])
 
+        def serves(i, others):
+            """At how many places it touches anything, a zone's layer counted as one."""
+            net = i.net.name
+            if isinstance(i, Via):
+                c = mm(i.position)
+                held = sum(bool(meet_at(i, o)) for o in others) + sum(p[2] == net and math.dist(c, p[0]) < p[1] for p in pads)
+                planes = len({l for z in zones if z.net.name == net and within(c, z) for l in z.layers})
+                return held + planes if held or planes > 1 else 0  # a via down to one plane, from nothing
+            ends = mm(i.start), mm(i.end)
+            at = [p for o in others for p in meet_at(i, o)]
+            at += [e for e in ends for p in pads if p[2] == net and i.layer in p[3] and math.dist(e, p[0]) < p[1]]
+            at += [e for e in ends for z in zones if z.net.name == net and i.layer in z.layers and within(e, z)]
+            near = [min(ends, key=lambda e: math.dist(e, p)) for p in at]
+            return len({e if math.dist(e, p) <= i.width / 1e6 else p for e, p in zip(near, at)})
+
+        def serving(i):
+            return serves(i, [o for o in left.values() if o is not i and o.net.name == i.net.name])
+
+        def run(start):
+            taken, todo = [], [start]
+            while todo:
+                i = todo.pop()
+                if id(i) in left and id(i) not in kept and serving(i) < 2:
+                    taken.append(left.pop(id(i)))
+                    todo += [o for o in left.values() if o.net.name == i.net.name and meet_at(i, o)]
+            return taken
+
+        found, kept = [], set()
         for ref, places, stubs in sorted(self._left.values(), key=lambda l: not l[2]):
-            for at, r, net, layers in places:
-                todo = [i for i in left.values() if i.net.name == net and (
+            for at, r, net, layers, name in places:
+                starts = [i for i in left.values() if i.net.name == net and (
                     math.dist(mm(i.position), at) < r if isinstance(i, Via) else
                     i.layer in layers and min(math.dist(mm(i.start), at), math.dist(mm(i.end), at)) < r)]
-                while todo:
-                    i = todo.pop()
-                    if id(i) not in left:
-                        continue
-                    others = [o for o in left.values() if o is not i and o.net.name == net]
-                    held = touching(i, others)
-                    plane = isinstance(i, Via) and any(z.net.name == net and within(mm(i.position), z) for z in zones)
-                    if len(held) + plane < 2 and held or not held if isinstance(i, Via) else len(set(held)) < 2:
-                        del left[id(i)]
-                        found.append((i, ref, stubs))
-                        todo += [o for o in others if touching(i, [o])] if isinstance(i, Via) else [
-                            o for o in others if (isinstance(o, Via) or o.layer == i.layer) and touching(o, [i])]
+                runs = [run(i) for i in starts]
+                through = [t for t in runs if any(serving(i) for i in t)]
+                broken = through and len(through) + any(id(i) in left for i in starts) > 1
+                if broken:
+                    for i in (i for t in through for i in t):
+                        left[id(i)] = i
+                        kept.add(id(i))
+                    self.changes.append(f'  {name} joined tracks of {net} that nothing else joins there: open now at {at[0]:g},{at[1]:g} '
+                                        '(a via or track closes it)')
+                found += [(i, ref, stubs) for t in runs if not broken or t not in through for i in t]
         return found
 
     def empty(self):
         return super().empty() and not self._flips
 
     def finish(self):
-        both = [p.ref for p in self._flips if p.item.id.value in {**self.updated, **self.removed}]
-        if both:
-            raise Problem(f'{" ".join(both)}: flip it in a block of its own, then move it')
         told = {}
         for item, ref, stubs in self._hanging() if self._left else ():
             if stubs:

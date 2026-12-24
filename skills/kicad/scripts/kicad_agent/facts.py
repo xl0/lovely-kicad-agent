@@ -5,12 +5,12 @@ import re
 
 from kipy.board_types import ArcTrack, FootprintInstance, Pad, Track, Via, Zone
 from kipy.proto.board import board_rules_pb2
-from kipy.proto.common.types.base_types_pb2 import RuleSeverity
+from kipy.proto.common.types.base_types_pb2 import ElectricalPinType, RuleSeverity
 from kipy.proto.schematic import schematic_rules_pb2
 from kipy.schematic_types import SchematicPin, SchematicSymbolInstance
 
 from .board import layer_name
-from .schematic import natural
+from .schematic import mm, natural, sheet_key
 from .session import Problem
 
 FEW = 6  # so many parts or nets of a selection are told in full; more are grouped
@@ -122,8 +122,25 @@ def net_class(session, name):
     return '+'.join(real) or 'Default'
 
 
+def symbol_lines(session, name):
+    """A library symbol: what to know before it is placed. Its pins are in mm from its origin, unturned."""
+    s = session.library_item(name)
+    p = s.proto
+    lines = [f'symbol {name}: {s.description_field.text.value or "no description"}']
+    lines.append('  ' + '; '.join(filter(None, [f'reference {s.reference_field.text.value}', f'value {s.value_field.text.value}',
+                                                f'footprint {s.footprint_field.text.value}' if s.footprint_field.text.value else 'no footprint set',
+                                                f'footprints like {" ".join(p.footprint_filters)}' if p.footprint_filters else '',
+                                                f'{p.unit_count} units' if p.unit_count > 1 else ''])))
+    lines += [f'  pin {q.number}{"=" + q.name if q.name not in ("", "~", q.number) else ""} '
+              f'({ElectricalPinType.Name(q.electrical_type)[4:].lower()}) at {mm(q.position)[0]:g},{mm(q.position)[1]:g}'
+              for q in sorted(s.pins, key=lambda q: natural(q.number))]
+    return lines
+
+
 def describe(session, target):
-    """The lines for a part (`U1`), a pin (`U1.3`) or a net (`/SCL`, `SCL`)."""
+    """The lines for a part (`U1`), a pin (`U1.3`), a net (`/SCL`, `SCL`) or a library symbol (`Device:LED`)."""
+    if ':' in target:
+        return symbol_lines(session, target)
     if '.' in target and not target.startswith('/'):
         ref = target.partition('.')[0]
         try:
@@ -157,7 +174,9 @@ def selection(session):
         if not items:
             continue
         refs, nets, pins, other = [], collections.defaultdict(collections.Counter), [], collections.Counter()
-        ids = document.nets(fresh=True) if document.name == 'schematic' else {}
+        ids = collections.defaultdict(set)  # of a sheet used twice KiCad does not tell which one the person is on: the nets of both
+        for (_, key), net in document.nets(fresh=True).items() if document.name == 'schematic' else ():
+            ids[key].add(net)
         for i in items:
             if isinstance(i, (SchematicSymbolInstance, FootprintInstance)):
                 refs.append(i.reference_field.text.value)
@@ -167,7 +186,8 @@ def selection(session):
                 nets[i.net.name if not isinstance(i, Zone) or i.net else ''][type(i).__name__.replace('Arc', '').lower()] += 1
             elif i.id.value in ids:
                 kind = type(i).__name__.replace('Schematic', '').replace('Line', 'wire').lower()
-                nets[ids[i.id.value]][kind.replace('locallabel', 'label')] += 1
+                for net in ids[i.id.value]:
+                    nets[net][kind.replace('locallabel', 'label')] += 1
             else:
                 text = getattr(getattr(i, 'text', None), 'value', None) or getattr(i, 'value', None)
                 other[f'text {text!r}' if isinstance(text, str) and text else type(i).__name__] += 1
@@ -218,11 +238,11 @@ def violations(document, markers, everything=False):
     else:
         kinds = schematic_rules_pb2.ErcErrorType
         nets = document.nets(fresh=True)
-        label = {k: f'wire [{short(v)}]' for k, v in nets.items()}
+        label = {k: f'wire [{short(v)}]' for k, v in nets.items()}  # by sheet and id
         for p in document.parts(power=True):
-            label[p.item.id.value] = p.ref
+            label[sheet_key(p.sheet), p.item.id.value] = p.ref
             for q in p.pins:
-                label[q.id] = f'pin {q} {q.name}'.rstrip()
+                label[sheet_key(p.sheet), q.id] = f'pin {q} {q.name}'.rstrip()
         places = {s.path.proto.path[-1].value: s.name for _, _, _, s in document.sheets()}
     markers = [m for m in markers if not m.excluded]
     errors = [m for m in markers if m.severity == RuleSeverity.RS_ERROR]
@@ -230,10 +250,11 @@ def violations(document, markers, everything=False):
     told = collections.Counter()
     for m in markers if everything else errors:
         kind = kinds.Name(m.error_type).partition('_')[2].lower()
-        sheet = ''
+        sheet, on = '', None
         if places and m.HasField('main_item_sheet_path'):
+            on = tuple(i.value for i in m.main_item_sheet_path.path)
             sheet = f' on {places.get(m.main_item_sheet_path.path[-1].value, "?")!r}'
-        what = ', '.join(dict.fromkeys(label.get(i.value, 'item') for i in m.items))
+        what = ', '.join(dict.fromkeys(label.get((on, i.value) if places else i.value, 'item') for i in m.items))
         told[f'{"error" if m in errors else "warning"} {kind}: {m.description}: {what}'
              f' at {m.position.x_nm / 1e6:.2f},{m.position.y_nm / 1e6:.2f}{sheet}'] += 1
     lines += [k + (f' (x{n})' if n > 1 else '') for k, n in told.items()]

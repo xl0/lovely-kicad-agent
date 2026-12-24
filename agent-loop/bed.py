@@ -161,7 +161,7 @@ class Bed:
                                   '-AcceptSetDesktopSize=0',  # the viewer's window is not the bed's size
                                   '-SendCutText=0', '-AcceptCutText=0',  # the person's clipboard is theirs
                                   '-AllowOverride', allowed, '-nolisten', 'tcp'],
-                                 pass_fds=[w], stderr=log, start_new_session=True, env=dict(os.environ, KICAD_BED=d))
+                                 pass_fds=[w], stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=dict(os.environ, KICAD_BED=d))
             os.close(w)
             with os.fdopen(r) as f:
                 number = f.readline().strip()  # to the end of the line: it writes in pieces, and dies if it cannot
