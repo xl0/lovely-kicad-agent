@@ -34,7 +34,7 @@ Decisions (user, 2026-12-23):
       diagnostics
 - [x] Views as PNG, also on `ide`: the user's viewport, a crop, the whole board; from the live document; paths in the text
       with "send to agent" only, since a picture takes 75-225 ms
-- [ ] Files, branch `files` (findings of the first review fixed, not merged): edits save themselves; an outside change (git checkout)
+- [ ] Files, branch `files` (third review's findings being fixed, not merged): edits save themselves; an outside change (git checkout)
       reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
 - [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export; only `kc save` writes files. Parts are dragged
@@ -43,15 +43,17 @@ Decisions (user, 2026-12-23):
       once KiCad saves by itself; routing, dragging and wiring by KiCad
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live` with the reviews' fixes, and the bug-fix
-      project's first 85. Tested as a whole before each publication (`agent-loop/all.sh`). To come: its later fixes, `files`, `route`
+      project's first 85. Tested as a whole before each publication (`agent-loop/all.sh`). To come, in this order: its 53 later
+      fixes, `agent` (boards: the person wins), `files`, `route`, `fastsave`
 - [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
 - [ ] A person edits what a client's open commit has changed: the person wins, the commit is dropped before their tool starts;
-      where that can't be, it ends as an undo step below theirs. Done for schematics; for boards in work. Until then undo on
-      a board can go wrong while an agent edits the same item, and `next` is not for real projects
-- [ ] Findings of the independent reviews: `ide`, `agent`, `live`, `schedit` done; `files` has a crash and two ways to lose work
-      left (second review); `route` has two grave ones from its second review (`rip_up` takes what another client holds, a dragged part can cut a
-      plane), is slow on dense boards, and routes differ between some runs
+      where that can't be, it ends as an undo step below theirs. Done for schematics; for boards on `agent`, in review.
+      Until that is in `next`, undo on a board can go wrong while an agent edits the same item, and `next` is not for real projects
+- [ ] Findings of the independent reviews: `ide`, `agent`, `live`, `schedit` done. `files`: Save As onto a project open elsewhere
+      damages the project one came from, a load of a half-written file leaves an empty editor, Assign Footprints puts outside
+      changes back. `route`: all answered, third look under way
+- [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [ ] Cheaper saving, own branch `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
       isn't enough: each part of it is a new way to lose work
