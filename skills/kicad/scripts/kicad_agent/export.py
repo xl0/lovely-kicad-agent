@@ -1,5 +1,6 @@
 """Files made from the open documents, unsaved edits included."""
 import os
+import re
 import shutil
 import zipfile
 
@@ -7,19 +8,91 @@ from kipy.board_jobs import Export3DSettings, PlotSettings, PositionExportSettin
 from kipy.proto.board.board_jobs_pb2 import Board3DFormat, PositionFormat, PositionSide
 from kipy.proto.common.types.enums_pb2 import Units
 from kipy.proto.common.types.jobs_pb2 import JobStatus
-from kipy.schematic_jobs import BOMField, BOMFieldSettings
+from kipy.schematic_jobs import BOMField, BOMFieldSettings, PlotSettings as SheetPlotSettings
 
 from .board import layer_name
-from .session import Problem
+from .facts import names
+from .schematic import natural, sheet_key
+from .session import DEFAULT, Problem
 
 FAB = ('F.Paste', 'B.Paste', 'F.SilkS', 'B.SilkS', 'F.Mask', 'B.Mask', 'Edge.Cuts')
+OF_BOARD = ('gerbers', 'pos', 'step')
 KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'netlist')
 
 
-def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QUANTITY}')):
-    """Writes `kinds` into the directory `out`; returns the paths. `gerbers` brings the drill files and a zip of both.
-    `fields`: the bill of materials' columns; parts alike in all but the reference share a line."""
-    name = os.path.basename(session.project)
+def pick_variant(session, kinds, asked):
+    """The design variant to export, by the name that jobs take, and a line that tells it: none in a project without variants.
+    KiCad does not refuse a name it does not know, it exports the default variant."""
+    documents = session.documents()
+    known = {d.name: [v.name for v in d.api.get_variants()] for d in documents}
+    every = sorted({n for of in known.values() for n in of})
+    if not every and asked in (None, 'default'):
+        return DEFAULT, []
+    told = 'there are ' + ', '.join(map(repr, every)) + ' and default' if every else 'the project has none'
+    if asked is None:
+        shown = {d.name: d.variant() for d in documents}
+        if len(set(shown.values())) > 1:
+            raise Problem('which design variant? ' + ', '.join(
+                f'the {d} shows {"the default one" if v == DEFAULT else repr(v)}' for d, v in shown.items()) + f'. Say --variant NAME: {told}')
+        variant = shown[documents[0].name]
+    else:
+        variant = DEFAULT if asked == 'default' and asked not in every else asked
+    for d in ('schematic', 'board'):
+        if variant != DEFAULT and variant not in known.get(d, []) and any((k in OF_BOARD) == (d == 'board') for k in kinds):
+            raise Problem(f'the {d} has no design variant {variant!r}' + (
+                ', the schematic has: `kc sync` is due' if variant in known.get('schematic', []) else f'; {told}'))
+    return variant, [f'design variant: {"the default one" if variant == DEFAULT else repr(variant)}' + (', as shown' if asked is None else '') +
+                     ('; the netlist has all of them' if 'netlist' in kinds else '')]
+
+
+def in_variant(item, variant):
+    """What a symbol, sheet or footprint has in a design variant: its record of it, or itself if it has none."""
+    return next((v for v in item.variants if v.name == variant), item)
+
+
+def fitted_on_board(session, variant):
+    """{reference: whether it is fitted}. Several footprints of one reference, for a variant with another one: any of them."""
+    found = {}
+    for p in session.pcb.parts():
+        own = in_variant(p.item, variant)
+        found[p.ref] = found.get(p.ref, False) or not (p.item.attributes if own is p.item else own).do_not_populate
+    return found
+
+
+def contradictions(session, variant):
+    """How the bill of materials (from the schematic) and the placement file (from the board) disagree on what is fitted, in words.
+    A part that is meant for one of them only is none: no footprint, not in BOM, not on board, not in schematic."""
+    board, above, schematic, due = fitted_on_board(session, variant), session.sch.above(), {}, set()
+    for p in session.sch.parts():
+        own, sheets = in_variant(p.item, variant).attributes, above.get(sheet_key(p.sheet), [])
+        own_sheets = [in_variant(y, variant) for y in sheets]
+        fitted = not (own.do_not_populate or any(y.dnp for y in own_sheets))
+        schematic[p.ref] = schematic.get(p.ref, False) or fitted
+        if fitted and p.footprint and not (own.exclude_from_bill_of_materials or any(y.exclude_from_bom for y in own_sheets) or
+                                           p.item.attributes.exclude_from_board or any(y.exclude_from_board for y in sheets)):
+            due.add(p.ref)
+    marked = {p.ref for p in session.pcb.parts() if p.item.attributes.not_in_schematic or p.item.attributes.exclude_from_position_files}
+    both = schematic.keys() & board.keys()
+    found = (('fitted by the schematic, DNP on the board', {r for r in both if schematic[r] and not board[r]}),
+             ('fitted by the board, DNP in the schematic', {r for r in both if board[r] and not schematic[r]}),
+             ('missing on the board', due - board.keys()),
+             ('missing in the schematic', {r for r, fitted in board.items() if fitted} - schematic.keys() - marked))
+    return '; '.join(f'{what}: {names(sorted(refs, key=natural), 8)}' for what, refs in found if refs)
+
+
+def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QUANTITY}'), variant=None):
+    """Writes `kinds` into the directory `out`; returns the paths, which design variant it was if there are any, and what the placement
+    file leaves out. `gerbers` brings the drill files and a zip of both. `fields`: the bill of materials' columns; parts alike in all
+    but the reference share a line. `variant`: a name or 'default'; None: the one that is shown. A named one is in the files' names."""
+    variant, told = pick_variant(session, kinds, variant)
+    if {'bom', 'pos'} & {*kinds} and len(session.documents()) == 2 and (differ := contradictions(session, variant)):
+        if {'bom', 'pos'} <= {*kinds}:
+            raise Problem(f'nothing written: BOM and placement file would contradict each other. {differ}. `kc sync` is due (first --dry: '
+                          'it removes what is missing in the schematic, unless marked "not in schematic")')
+        told.append(f'WARNING: schematic and board disagree, `kc sync` is due: {differ}')
+    project = os.path.basename(session.project)
+    suffix = '' if variant == DEFAULT else '-' + re.sub(r'[\\/:*?"<>|]', '_', variant)
+    name = project + suffix
     out = os.path.abspath(out)
     os.makedirs(out, exist_ok=True)
     made = []
@@ -31,9 +104,11 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
 
     for kind in kinds:
         if kind == 'pdf':
-            done(session.sch.api.export_pdf(f'{out}/{name}.pdf'), f'{out}/{name}.pdf')
+            settings = SheetPlotSettings()
+            settings.variant = variant
+            done(session.sch.api.export_pdf(f'{out}/{name}.pdf', settings), f'{out}/{name}.pdf')
         elif kind == 'netlist':
-            done(session.sch.api.export_netlist(f'{out}/{name}.net'), f'{out}/{name}.net')
+            done(session.sch.api.export_netlist(f'{out}/{project}.net', variant_name=variant), f'{out}/{project}.net')
         elif kind == 'bom':
             settings = BOMFieldSettings()
             columns = []
@@ -43,22 +118,29 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
                 column.proto.group_by = f not in ('Reference', '${QUANTITY}')
                 columns.append(column)
             settings.fields = columns
-            done(session.sch.api.export_bom(f'{out}/{name}-bom.csv', settings, exclude_dnp=True, group_symbols=True), f'{out}/{name}-bom.csv')
+            done(session.sch.api.export_bom(f'{out}/{name}-bom.csv', settings, exclude_dnp=True, group_symbols=True, variant_name=variant),
+                 f'{out}/{name}-bom.csv')
         elif kind == 'pos':
             settings = PositionExportSettings()
             settings.side = PositionSide.PS_BOTH
             settings.format = PositionFormat.PF_CSV
             settings.units = Units.U_MM
             settings.single_file = settings.naked_filename = True
+            settings.variant = variant
+            settings.exclude_dnp = True  # as in the bill of materials
             done(session.pcb.api.export_position(f'{out}/{name}-pos.csv', settings), f'{out}/{name}-pos.csv')
+            absent = sorted((r for r, fitted in fitted_on_board(session, variant).items() if not fitted), key=natural)
+            if absent:
+                told.append(f'not fitted, so not in the placement file: {len(absent)} ({" ".join(absent[:8])}{" ..." * (len(absent) > 8)})')
         elif kind == 'step':
             settings = Export3DSettings()
             settings.format = Board3DFormat.B3D_STEP
             settings.export_board_body = settings.export_components = True
             settings.include_unspecified = settings.substitute_models = settings.overwrite = True
+            settings.variant = variant
             done(session.pcb.api.export_3d(f'{out}/{name}.step', settings), f'{out}/{name}.step')
         elif kind == 'gerbers':
-            d = f'{out}/gerbers'
+            d = f'{out}/gerbers{suffix}'
             if os.path.exists(d):  # a layer that is gone must not stay in the zip
                 shutil.rmtree(d)
             os.makedirs(d)
@@ -68,10 +150,11 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings.scale = 1
             settings.plot_reference_designators = True
             settings.subtract_solder_mask_from_silk = True
+            settings.variant = variant
             done(session.pcb.api.export_gerbers(d + '/', settings), d)
             session.pcb.api.export_drill_excellon(d + '/', combine_pth_npth=False)
             with zipfile.ZipFile(f'{out}/{name}-gerbers.zip', 'w', zipfile.ZIP_DEFLATED) as z:
                 for f in sorted(os.listdir(d)):
                     z.write(f'{d}/{f}', f)
             made.append(f'{out}/{name}-gerbers.zip')
-    return made
+    return made + told

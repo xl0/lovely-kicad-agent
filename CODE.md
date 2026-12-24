@@ -23,7 +23,9 @@
   between them as a request of its own in the same commit (`Edit.then`). `kc undo` goes by commit ids noted in
   `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together. The frame of a footprint's children is known to
   `board.in_board`/`from_board` only. Nets go by sheet and id (`schematic.sheet_key`): a sheet used twice has the same ids
-  twice. A KiCad without a window gets library tables of its own if the person's settings have none.
+  twice. A part's own values are those of the default design variant, whichever is shown; jobs always get a variant's name, as
+  KiCad's do not agree on what none means (`export.pick_variant`). `set` writes all units of a part, KiCad's API only the one.
+  A KiCad without a window gets library tables of its own if the person's settings have none.
   Python environment: `uv.lock` there.
 - Bindings: every install has those that fit it in `dist/NAME/python/kipy`, made by the build (`build/ctl/bindings.py`) from
   `kicad-python/kipy` and the messages of the tree built. `kc`, `bed.py` and `agent-loop/kicad/` take those of the KiCad they

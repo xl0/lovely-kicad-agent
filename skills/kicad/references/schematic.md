@@ -9,7 +9,7 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
         e.power('+3V3', p.pin(2))              # a power symbol; stub=2.54 puts it at the end of a wire
         e.label('SDA', 'U2.4', stub=5.08)      # kind='global' or 'hierarchical'; default local
         e.no_connect('U2.7')
-        e.set('R3', value='4.7k', LCSC='...')  # also footprint=, dnp=, new_ref=
+        e.set('R3', value='4.7k', LCSC='...')  # also footprint=, dnp=, in_bom=, new_ref=; of one design variant: variant='Lite'
         e.move('R3', by=(0, 2.54))             # or to=; several: ['R3', 'C4']
         e.text('R3', 'value', by=(0, 2.54))    # or 'reference', a field; to=, angle=0 or 90 as it is to read, visible=
         e.autoplace('R3')                      # KiCad places all its texts beside it; it sees only the part: look
@@ -27,8 +27,10 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
   the pins with `kc describe Device:LED`.
 - Pins that touch are joined: `wire` between them draws none and says so. Two wires that only cross are not joined. Junctions
   come and go by themselves.
-- A sheet used twice is one drawing: an edit on it changes both, parts and nets.
-- Not done here: new sheets, buses, sheet pins. Ask the person.
+- A sheet used twice is one drawing: an edit on it changes both, parts and nets. Only `variant=` is for the one use.
+- Design variants: without `variant=`, `set` changes the default one, also while the person sees another (`kc status` tells). One
+  with a value of its own keeps it: `set`, `kc describe` and `kc parts` name those. If it is not clear which they mean, ask.
+- Not done here: new sheets, buses, sheet pins, new design variants, what a variant sets on a whole sheet. Ask the person.
 
 ## Where to put things
 

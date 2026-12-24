@@ -31,12 +31,16 @@ def part_lines(session, ref):
     if units:
         u = units[0]
         dnp = ', do not populate' if u.item.attributes.do_not_populate else ''
-        lines.append(f'part {ref} {u.value} ({u.lib}){dnp}')
+        bom = ', not in BOM' if u.item.attributes.exclude_from_bill_of_materials else ''
+        lines.append(f'part {ref} {u.value} ({u.lib}){dnp}{bom}')
         lines += [f'  schematic: sheet {p.sheet.name!r} at {p.at[0]:g},{p.at[1]:g}' +
                   (f', unit {p.unit}' if len(units) > 1 else '') for p in units]
         extra = {k: v for k, v in u.fields().items() if v}
         if extra:
             lines.append('  fields: ' + ', '.join(f'{k}={v}' for k, v in extra.items()))
+        lines += [f'  in design variant {v}' for v in u.variants()]
+        on_sheets = session.sch.on_sheets()
+        lines += dict.fromkeys(f'  all of sheet {p.sheet.name!r}: {w}' for p in units for w in on_sheets[sheet_key(p.sheet)])
         session.sch.nets(fresh=True)
         for p in units:
             for q in p.pins:
@@ -155,10 +159,8 @@ def selection(session):
     """What the person has selected and highlighted and what they see, in KiCad's words, of each open editor."""
     lines = []
     for document in editors(session):
-        if document.name == 'schematic':
-            document.nets(fresh=True)  # after an undo KiCad says "not connected" of parts until it is asked for its nets
         told = document.api.describe_selection().splitlines() or ['nothing is selected']
-        lines += [f'{document.name}:'] + ['  ' + l for l in told + document.api.get_view().text.splitlines()]
+        lines += [f'{document.name}{document.showing()}:'] + ['  ' + l for l in told + document.api.get_view().text.splitlines()]
     return lines
 
 

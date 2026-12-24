@@ -30,7 +30,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
-if not all(hasattr(editor_commands_pb2, m) for m in ('GetUnsavedChanges', 'RenderArea')):
+if not (hasattr(editor_commands_pb2, 'RenderArea') and 'on_opening' in editor_commands_pb2.UnsavedChange.DESCRIPTOR.fields_by_name):
     sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `next`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
@@ -38,6 +38,7 @@ CLIENT = 'kicad-agent'  # one name for all our clients: KiCad lets a name hold o
 PCB, SCH = DocumentType.DOCTYPE_PCB, DocumentType.DOCTYPE_SCHEMATIC
 EDITOR = {PCB: FrameType.FT_PCB_EDITOR, SCH: FrameType.FT_SCHEMATIC_EDITOR}
 SUFFIX = {PCB: '.kicad_pcb', SCH: '.kicad_sch'}
+DEFAULT = '< Default >'  # KiCad's name for the default design variant. Always give jobs a name: without one some take this, some what is shown
 VERSION = re.compile(r'\(version (\d+)\)')  # of a file's format, in its first lines
 
 
@@ -351,23 +352,41 @@ class Document:
     def __init__(self, session, api):
         self.session, self.api = session, api
         self._writes = None
-        self._read = {}  # id: the item as KiCad last gave it to us
+        self._read = {}  # id: {use: the item as KiCad last gave it to us}. A part on a sheet used twice has one id, and two uses
 
     def seen(self, items):
         """Remembers items as read, so that an edit can tell whether the person changed them since."""
         for i in items:
-            self._read[i.id.value] = copy.deepcopy(i.proto)
+            self._read.setdefault(i.id.value, {})[self._use(i.proto)] = copy.deepcopy(i.proto)
         return items
+
+    @staticmethod
+    def _use(proto):
+        return proto.path.SerializeToString() if 'path' in proto.DESCRIPTOR.fields_by_name else b''
+
+    def changed_since(self, proto):
+        """Whether an item, as it is now, is another than when it was last read."""
+        before = self._read.get(proto.id.value, {}).get(self._use(proto))
+        return before is not None and before != proto
 
     def modified(self):
         return self.api.is_document_modified()
+
+    def variant(self):
+        """The design variant that is shown, or DEFAULT. What the API reads and writes as a part's own is the default one's, whatever is shown."""
+        return self.api.get_current_variant() or DEFAULT
+
+    def showing(self):
+        """', showing design variant ...', or '' with the default one."""
+        return '' if self.variant() == DEFAULT else f', showing design variant {self.variant()!r}'
 
     def unsaved(self):
         """What is unsaved and whose, in words; '' if nothing is. Without a window it is ours."""
         u = self.api.get_unsaved_changes()
         told = []
-        for who, ours, more in ('through the API', True, u.other_api_changes), ('by the person', False, u.other_user_changes):
-            changes = [c for c in u.changes if c.by_api == ours]
+        for who, kind, more in (('through the API', (True, False), u.other_api_changes), ('by the person', (False, False), u.other_user_changes),
+                                ('by KiCad itself on opening the file', (False, True), u.other_opening_changes)):
+            changes = [c for c in u.changes if (c.by_api, c.on_opening) == kind]
             if changes:
                 names = [('undone: ' if c.undone else '') + repr(c.message) for c in changes if c.message]
                 told.append(f'{len(changes)} {who} (' + ', '.join(names[:5] + ['...'] * (len(names) > 5)) + ')')
@@ -435,12 +454,6 @@ class Steps:
         self.done[-1][1].append([document.kind, commit, message])
         self.undone = []
         self._write()
-
-    def add_last(self, document):
-        """A request that makes its undo step itself."""
-        changes = [] if document.session.headless else document.api.get_unsaved_changes().changes
-        if changes and changes[0].by_api and not changes[0].undone and changes[0].id.value not in {s[1] for _, g in self.done for s in g}:
-            self.add(document, changes[0].id.value, changes[0].message)
 
     def undo(self, redo=False):
         """Takes back the last group, or with `redo` makes the last one taken back again: all of it or, if something else has changed
@@ -542,20 +555,20 @@ class Edit:
         self._open = False
         if self.empty():
             return False
-        api, read = self.document.api, self.document._read
+        api = self.document.api
         rounds = [*self.before, (self.created, self.updated, self.removed, self.within)]
         ours = {i.id.value for created, *_ in rounds for _, i in created}
         touched = {**self.asked, **{k: v for _, updated, removed, _ in rounds for k, v in {**updated, **removed}.items()}}
         touched = {k: v for k, v in touched.items() if k not in ours}
         now = {}
-        for scope in {id(s): s for s, _ in touched.values()}.values():
-            mine = [i.id for s, i in touched.values() if s is scope]
-            now.update({i.id.value: i.proto for i in scope.get_items_by_id(mine)})
-        for key, (_, item) in touched.items():
-            if key not in now or key in read and now[key] != read[key]:
-                raise Problem(f'{describe(item)} was changed in the editor since it was read: nothing done, read again')
-        commit = self._begin(api)
+        commit = self._begin(api)  # may wait for another agent, who may change the same
         try:
+            for scope in {id(s): s for s, _ in touched.values()}.values():
+                mine = [i.id for s, i in touched.values() if s is scope]
+                now.update({i.id.value: i.proto for i in scope.get_items_by_id(mine)})
+            for key, (_, item) in touched.items():
+                if key not in now or self.document.changed_since(now[key]):
+                    raise Problem(f'{describe(item)} was changed in the editor since it was read: nothing done, read again')
             for created, updated, removed, request in rounds:
                 for call, todo in ('remove_items', removed.values()), ('update_items', updated.values()), ('create_items', created):
                     for scope in {id(s): s for s, _ in todo}.values():
@@ -564,17 +577,19 @@ class Edit:
             api.push_commit(commit, self.message, refill_zones=self.document.kind == PCB)
         except ConnectionError as e:  # that drops the commit, unless it was through already
             raise Problem(f'{e}. Whether the edit was made is not known: look (`kc status`) before anything else') from None
-        except BaseException:
+        except BaseException as e:
             for _ in range(60):  # left open it would block the person's saving
                 try:
                     api.drop_commit(commit)
                     break
                 except Busy:
                     pass
+                except ApiError:  # KiCad ended it before, for the person's sake: `e` says why, and whether anything of it stayed
+                    raise Problem(f'{e}. Read again before you repeat the edit') from None
             raise
         self.document.session.steps.add(self.document, commit.id.value, self.message)
         for key in touched:
-            read.pop(key, None)
+            self.document._read.pop(key, None)
         self.report()
         print(f'{self.document.name}: {self.message}' + ''.join(f'\n  {c}' for c in self.changes))
         return False
@@ -620,7 +635,7 @@ def state(project=None):
                     except ApiError as e:  # an older KiCad beside the others
                         lines.append(f'  {d.name}: {e}')
                         continue
-                    lines.append(f'  {d.name}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if d.read_only() else ''))
+                    lines.append(f'  {d.name}{d.showing()}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if d.read_only() else ''))
                     if not session.headless:
                         lines.append('    the person sees: ' + '; '.join(d.api.get_view().text.splitlines()))
                 elif os.path.exists(p + SUFFIX[k]):

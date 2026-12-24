@@ -92,6 +92,21 @@ class Part:
     def fields(self):
         return {f.name: f.text.value for f in self.item.user_fields}
 
+    def variants(self):
+        """What design variants have otherwise than the part itself, in words: ["'Lite': Value=22K, DNP"]."""
+        told = []
+        for v in self.item.variants:
+            words = [f'{k}={text}' for k, text in sorted(v.fields.items())]
+            if v.symbol_override:
+                words.append(f'another symbol, {v.symbol_override.name}')
+            for f in v.proto.attributes.DESCRIPTOR.fields:
+                if (on := getattr(v.proto.attributes, f.name)) != getattr(self.item.proto.attributes, f.name):
+                    words.append({'do_not_populate': ('fitted', 'DNP'), 'exclude_from_bill_of_materials': ('in BOM', 'not in BOM')}[f.name][on]
+                                 if f.name in ('do_not_populate', 'exclude_from_bill_of_materials') else f'{f.name}={on}')
+            if words:
+                told.append(f'{v.name!r}: ' + ', '.join(words))
+        return told
+
     def __repr__(self):
         return f'{self.ref} {self.value}'
 
@@ -164,6 +179,25 @@ class Schematic(Document):
     def net(self, name):
         """The full name of a net given as `/SCL`, `SCL` or `Sheet/SCL`."""
         return match_net(name, set(self.nets().values()))
+
+    def above(self):
+        """{sheet_key: [the SheetSymbol of that sheet and of those it is in, the outermost first]}."""
+        found = {}
+        for *_, s in self.sheets():  # one above before those on it
+            for y in self.api.for_sheet(s).get_sheet_symbols():
+                found[(*sheet_key(s), y.id.value)] = [*found.setdefault(sheet_key(s), []), y]
+        return found
+
+    def on_sheets(self):
+        """{sheet_key: what is set on the sheet, or on one above it, for all that is on it}: ['DNP', "design variant 'Lite': not in BOM"]."""
+        def words(y):
+            own = [w for on, w in ((y.dnp, 'DNP'), (y.exclude_from_bom, 'not in BOM')) if on]
+            for v in y.variants:
+                other = [('DNP' if v.dnp else 'fitted')] * (v.dnp != y.dnp)
+                other += [('not in BOM' if v.exclude_from_bom else 'in BOM')] * (v.exclude_from_bom != y.exclude_from_bom)
+                own += [f'design variant {v.name!r}: ' + ', '.join(other)] * bool(other)
+            return own
+        return {sheet_key(s): [] for *_, s in self.sheets()} | {k: [w for y in ys for w in words(y)] for k, ys in self.above().items()}
 
     def edit(self, message, sheet=None):
         """with sch.edit('Add C9', sheet=2) as e: ... One undo step; see SchematicEdit."""
@@ -371,23 +405,45 @@ class SchematicEdit(Edit):
         self.changes.append(f'+ no-connect at {p[0]:g},{p[1]:g}')
         return self.create(item, self.scope)
 
-    def set(self, ref, value=None, footprint=None, dnp=None, new_ref=None, **fields):
-        """Changes a part's value, footprint, "do not populate", reference or other fields."""
+    def set(self, ref, value=None, footprint=None, dnp=None, new_ref=None, in_bom=None, variant=None, **fields):
+        """Changes a part, all units of it: value, footprint, "do not populate", whether it is in the bill of materials, reference, other
+        fields. Of the default design variant or, but for the reference, what `variant` has otherwise."""
         part = self._part(ref)
         self._on(part.sheet)
-        s = part.item
-        self.changes.append(f'{part.ref}: ' + ', '.join(f'{k} {v}' for k, v in dict(
-            value=value, footprint=footprint, dnp=dnp, ref=new_ref, **fields).items() if v is not None))
-        if value is not None:
-            s.value = value
-        if footprint is not None:
-            s.footprint_field.text.value = footprint
-        if dnp is not None:
-            s.attributes.do_not_populate = dnp
-        if new_ref is not None:
-            s.reference = new_ref
-        self._fields(part, fields)
-        self.update(s, self.scope)
+        told = part.ref + (f' in design variant {variant!r}' if variant else '') + ': ' + ', '.join(f'{k} {v}' for k, v in dict(
+            value=value, footprint=footprint, dnp=dnp, ref=new_ref, in_bom=in_bom, **fields).items() if v is not None)
+        if variant:
+            if variant not in (names := [v.name for v in self.document.api.get_variants()]):
+                raise Problem(f'no design variant {variant!r}: ' + (', '.join(map(repr, names)) or 'the project has none'))
+            if new_ref is not None:
+                raise Problem('the reference is the same in all design variants')
+        # KiCad takes units that differ, and then makes a bill of materials with both values and refuses to sync
+        for p in [part] + [p for p in self._parts.values() if p.ref == part.ref and p.unit != part.unit]:
+            s = p.item
+            if variant:
+                texts = {k: str(v) for k, v in {'Value': value, 'Footprint': footprint, **fields}.items() if v is not None}
+                if missing := texts.keys() - {'Value', 'Footprint', 'Datasheet', 'Description', *p.fields()}:  # KiCad drops them silently
+                    raise Problem(f'{part.ref} has no field {", ".join(missing)}: set it without `variant` first, in a block of its own')
+                records = s.proto.variants.variants
+                own = next((r for r in records if r.name == variant), None)
+                if own is None:  # a new one starts as the part is
+                    own = records.add(name=variant, attributes=s.proto.attributes)
+                own.fields.update(texts)
+            else:
+                own = s.proto
+                if value is not None:
+                    s.value = value
+                if footprint is not None:
+                    s.footprint_field.text.value = footprint
+                if new_ref is not None:
+                    s.reference = new_ref
+                self._fields(p, fields)
+            if dnp is not None:
+                own.attributes.do_not_populate = dnp
+            if in_bom is not None:
+                own.attributes.exclude_from_bill_of_materials = not in_bom
+            self.update(s, self.scope if sheet_key(p.sheet) == sheet_key(self.sheet) else self.document.api.for_sheet(p.sheet))
+        self.changes.append(told if variant else '; design variant '.join([told, *part.variants()]))
         return part
 
     def text(self, ref, field='value', to=None, by=None, angle=None, visible=None):

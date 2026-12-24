@@ -2,11 +2,13 @@
 degrees, counterclockwise."""
 import collections
 import math
+import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.board_types import ArcTrack, BoardLayer, Net, Pad, Track, Via, Zone, to_concrete_board_shape
 from kipy.errors import KiCadError
 from kipy.geometry import Angle
+from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .schematic import match_net, mm, natural, vec
 from .session import Document, Edit, Problem, describe
@@ -157,8 +159,9 @@ class Board(Document):
     def refill(self):
         """Fills all zones anew. An edit does that for those it touches: this is for after `sync` and for what the person left to do."""
         self.writable()
-        self.api.refill_zones(poll_interval_seconds=0.1)
-        self.session.steps.add_last(self)
+        step = str(uuid.uuid4())
+        self.api.refill_zones(poll_interval_seconds=0.1, commit_id=KIID(value=step))
+        self.session.steps.add(self, step, 'Fill Zone(s)')
 
     def no_net(self):
         """Tracks, vias and copper zones without a net."""
@@ -193,8 +196,8 @@ class Board(Document):
             lines.append(f'{result.copper_net_changed_count} tracks, vias and zones went to another net with their pads')
         if result.copper_net_lost_count:
             lines.append(f'WARNING: {result.copper_net_lost_count} of them have NO NET now: give them one, `e.assign(pcb.no_net(), NET)`, or remove them')
-        if not dry_run:
-            self.session.steps.add_last(self)
+        if result.commit_id.value:
+            self.session.steps.add(self, result.commit_id.value, 'Update Netlist')
         return lines, sorted({p.ref for p in self.parts()} - before, key=natural)
 
 

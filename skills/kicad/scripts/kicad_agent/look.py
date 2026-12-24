@@ -16,6 +16,7 @@ from kipy.board_jobs import PlotSettings
 from kipy.board_types import ArcTrack, Track, Via
 from kipy.geometry import Box2
 from kipy.proto.board.board_jobs_pb2 import PlotDrillMarks
+from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
 
 from .board import around
 from .schematic import mm, sheet_key, vec
@@ -117,10 +118,13 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             settings.scale = 1
             settings.plot_reference_designators = True
             settings.proto.drill_marks = PlotDrillMarks.PDM_FULL
+            settings.variant = document.variant()
             result = document.api.export_pdf(pdf, settings, single_document=False)  # True: a page for each layer
             what += ', ' + ' '.join(layers)
         else:
-            result = document.api.for_sheet(sheet).export_pdf(pdf)
+            settings = SheetPlotSettings()
+            settings.variant = document.variant()
+            result = document.api.for_sheet(sheet).export_pdf(pdf, settings)
         if not os.path.exists(pdf):
             raise Problem(f'KiCad exported nothing: {result.proto.message}')
         size = page(pdf)

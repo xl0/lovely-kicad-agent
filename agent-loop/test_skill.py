@@ -30,6 +30,17 @@ for d in session.documents():
     print(d.name, hashlib.sha1(text.encode()).hexdigest())
 '''
 MOVE = "with pcb.edit('Move R8') as e: e.move('R8', by=(-0.05, 0))"
+TEXT = '''
+sch.api.clear_selection(), sch.api.add_to_selection([sch.part('C9').item])
+with sch.edit('Text of C9') as e: e.text('C9', 'value', by=(0, 1.27))
+'''
+SLOW = '''
+import time
+with sch.edit('Slow') as e:
+    e.set('R1', value='1')
+    e.then(lambda: time.sleep(18), [], None)
+    e.set('R2', value='2')
+'''
 CAPACITOR = '''
 with sch.edit('Decouple U1') as e:
     c = e.place('Device:C', at='U1.8', by=(15.24, 2.54), pin=1, value='100n', footprint='Capacitor_SMD:C_0603_1608Metric')
@@ -85,6 +96,43 @@ with pcb.edit('And away') as e: e.remove(next(t for t in pcb.api.get_tracks() if
 '''
 RENAME = '''
 with sch.edit('Rename') as e: e.rename_net('DATA-RB7', 'SERIAL')
+'''
+# Two design variants, both without a word on the board: in `Lite` R1 is another one and C9 is not fitted
+VARIANTS = '''
+from kipy.schematic_types import SheetVariant
+for name in 'Lite', 'Pro': sch.api.add_variant(name)
+with sch.edit('A field', sheet=1) as e: e.set('R1', Netclass='Default')
+with sch.edit('Variants', sheet=1) as e:
+    e.set('R1', variant='Lite', value='22K', Netclass='Bogus')
+    e.set('C9', variant='Lite', dnp=True)
+    v, (s,) = SheetVariant(), e.scope.get_sheet_symbols()
+    v.name, v.dnp, v.exclude_from_bom, v.exclude_from_sim = 'Lite', False, True, False
+    s.variants = [v]
+    e.update(s, e.scope)
+'''
+# A part of a sheet used twice: its value is that of both uses, what a design variant has is of one
+USES = '''
+sch.api.add_variant('Lite')
+with sch.edit('Both') as e: e.set('R201', value='2K')
+with sch.edit('One') as e: e.set('R201', variant='Lite', dnp=True)
+print(*(f'{p.ref} {p.value} {p.variants()}' for p in sch.parts() if p.ref in ('R201', 'R301')))
+'''
+# Another hand changes the part while our edit of it is under way
+MEANWHILE = '''
+with sch.edit('Mine') as e:
+    e.set('REF', value='3K')
+    scope = sch.api.for_sheet(sch.part('REF').sheet)
+    i, = scope.get_items_by_id([sch.part('REF').item.id])
+    i.value = 'THEIRS'
+    scope.update_items([i])
+'''
+# U2 has four units
+UNITS = '''
+with sch.edit('Units', sheet=1) as e:
+    e.set('U2', value='74AHC125')
+    e.set('U2', variant='Lite', value='74LS125', in_bom=False)
+units = [p for p in sch.parts() if p.ref == 'U2']
+assert len(units) == 4 and all(p.value == '74AHC125' and p.variants() == ["'Lite': Value=74LS125, not in BOM"] for p in units), units
 '''
 # A part with unlike pins in every orientation, a label on each pin: the netlist tells whether our pins are where KiCad's are
 ORIENTATIONS = '''
@@ -210,8 +258,83 @@ def steps(run, step):
     kc('look', 'C8', 'U1', '-o', f'{run.out}/look-c8-board.png')
     run.check('pins in every orientation', not (r := kc('py', stdin=ORIENTATIONS, code=None)).count('Error'), r)
     run.check('pads and texts of turned and flipped parts', not (r := kc('py', stdin=FRAMES, code=None)).count('Error'), r)
-    kc('export', 'pdf', 'gerbers', 'bom', 'pos', '-o', f'{run.out}/fab')
+    says('no BOM and placement file that contradict each other', kc('export', 'bom', 'pos', '-o', f'{run.out}/refused', code=1),
+         'nothing written', 'missing on the board: D9 R18. `kc sync` is due')
+    run.check('nothing is written', not os.path.exists(f'{run.out}/refused'))
+    says('one of them warns', kc('export', 'pos', '-o', f'{run.out}/fab'), 'WARNING: schematic and board disagree', 'missing on the board: D9 R18')
+    kc('export', 'pdf', 'gerbers', 'bom', '-o', f'{run.out}/fab')
     says('files', ' '.join(os.listdir(f'{run.out}/fab')), *(f'pic_programmer{e}' for e in ('.pdf', '-gerbers.zip', '-bom.csv', '-pos.csv')))
+
+
+def variants(run):
+    """Design variants: what is exported is never left open, and what is read and written is the default one's."""
+    kc, says, out = run.kc, run.says, f'{run.out}/variants'
+
+    def export(*options, code=0):
+        shutil.rmtree(out, ignore_errors=True)
+        told = kc('export', 'bom', 'pos', '-o', out, *options, code=code)
+        name = f'{out}/pic_programmer' + ('-Lite' if "design variant: 'Lite'" in told else '')
+        return told, *(text(f'{name}-{kind}.csv') if os.path.exists(out) else '' for kind in ('bom', 'pos'))
+
+    def fits(what, made, told, value, c9):
+        run.check(what, told in made[0] and all(value in t and ('C9' in t) == c9 for t in made[1:]), '\n'.join(made))
+
+    kc('sync')
+    r = export()[0]
+    run.check('no word about variants where there are none', 'design variant' not in r, r)
+    says('nor one to ask for', export('--variant', 'Lite', code=1)[0], 'the project has none')
+    kc('py', stdin=VARIANTS)
+    kc('sync')
+    fits('the variant shown', export(), 'design variant: the default one, as shown', '10K', True)
+    kc('py', stdin="sch.api.set_current_variant('Lite')")
+    says('status names the one shown', kc('status'), "schematic, showing design variant 'Lite': ", 'board: ')
+    says('two of them: which?', export(code=1)[0], "the schematic shows 'Lite', the board shows the default one", "'Lite', 'Pro' and default")
+    fits('one by name', r := export('--variant', 'Lite'), "design variant: 'Lite'", '22K', False)
+    says('and what is not placed', r[0], 'not fitted, so not in the placement file: 1 (C9)')
+    kc('export', 'gerbers', 'netlist', 'bom', '--variant', 'default', '-o', out)
+    kc('export', 'gerbers', 'netlist', '--variant', 'Lite', '-o', out)
+    r = sorted(os.listdir(out))
+    run.check('two in one folder', r == sorted(['gerbers', 'gerbers-Lite', *(f'pic_programmer{e}' for e in (
+        '-gerbers.zip', '-Lite-gerbers.zip', '-bom.csv', '-Lite-bom.csv', '-Lite-pos.csv', '.net'))]), r)
+    fits('the default one while another is shown', export('--variant', 'default'), 'design variant: the default one', '10K', True)
+    r = export('--variant', 'lite', code=1)
+    run.check('one that is not there', "no design variant 'lite'" in r[0] and not os.path.exists(out), r)
+    kc('py', stdin="pcb.api.set_current_variant('Lite')")
+    fits('the one shown in both', export(), "design variant: 'Lite', as shown", '22K', False)
+    says('and it is still shown', kc('status'), "schematic, showing design variant 'Lite': ", "board, showing design variant 'Lite': ")
+    says('rules are checked in the one shown', kc('erc', code=None) + kc('drc', '--parity', code=None),
+         "ERC, showing design variant 'Lite': ", 'Netclass Bogus is not defined: R1', "DRC, showing design variant 'Lite': ")
+    says('a whole sheet of a variant', kc('describe', 'C6') + kc('parts', 'C6'),
+         "all of sheet 'pic_sockets': design variant 'Lite': not in BOM", "(its sheet: design variant 'Lite': not in BOM)")
+    says('a part and its variants', kc('describe', 'R1'), 'part R1 10K', "in design variant 'Lite': Netclass=Bogus, Value=22K")
+    says('in the list too', kc('parts', 'C9'), "C9  220nF", "(design variant 'Lite': DNP)")
+    says('an edit is of the default one and says so', kc('py', stdin="with sch.edit('R1', sheet=1) as e: e.set('R1', value='33K')"),
+         "R1: value 33K; design variant 'Lite': Netclass=Bogus, Value=22K")
+    says('as it is', kc('describe', 'R1'), 'part R1 33K', "in design variant 'Lite': Netclass=Bogus, Value=22K")
+    kc('py', stdin="with sch.edit('DNP', sheet=1) as e: e.set('R2', dnp=True); e.set('C9', variant='Lite', dnp=False)")
+    says('fitted in one of them only', export(code=1)[0], 'fitted by the schematic, DNP on the board: C9;', 'fitted by the board, DNP in the schematic: R2.')
+    says('and in the default variant', export('--variant', 'default', code=1)[0], 'contradict each other. fitted by the board, DNP in the schematic: R2.')
+    kc('sync')
+    says('sync settles it', export('--variant', 'default')[0], 'not in the placement file: 1 (R2)')
+    r = export('--variant', 'Lite')
+    run.check('in the variant too', 'WARNING' not in r[0] and all('"C9"' in t.replace('C9,', '"C9",') for t in r[1:]), r)
+    kc('py', stdin="with sch.edit('A sheet', sheet=1) as e:\n"
+                   "    s, = e.scope.get_sheet_symbols(); s.dnp = True; e.update(s, e.scope)")
+    says('a whole sheet not fitted', export('--variant', 'Pro', code=1)[0], 'fitted by the board, DNP in the schematic: C6 C7')
+    kc('py', stdin="with sch.edit('A sheet', sheet=1) as e:\n"
+                   "    s, = e.scope.get_sheet_symbols(); s.dnp = False; e.update(s, e.scope)")
+    says('a field that the part has not', kc('py', code=1, stdin="with sch.edit('x', sheet=1) as e: e.set('R1', variant='Lite', MPN='1')"),
+         'R1 has no field MPN')
+    says('all units of a part', kc('py', stdin=UNITS), "U2 in design variant 'Lite': value 74LS125, in_bom False")
+    r = kc('export', 'bom', '--variant', 'Pro', '-o', out) and text(f'{out}/pic_programmer-Pro-bom.csv')
+    run.check('one value in the BOM', '"U2","74AHC125",' in r, r)
+    r = kc('export', 'bom', '--variant', 'Lite', '-o', out) and text(f'{out}/pic_programmer-Lite-bom.csv')
+    run.check('and not in that of the variant', 'U2' not in r, r)
+    says('and the board gets it', kc('sync'), 'from 74HC125 to 74AHC125', "'74LS125' on variant Lite")
+    says('a reference too', kc('py', stdin="with sch.edit('U20', sheet=1) as e: e.set('U2', new_ref='U20')\n"
+                                           "print([p.unit for p in sch.parts() if p.ref == 'U20'])"), '[1, 2, 3, 4]')
+    kc('py', stdin="sch.api.add_variant('New')")
+    says('one that the board has not yet', export('--variant', 'New', code=1)[0], "the board has no design variant 'New'", '`kc sync` is due')
 
 
 def gui(out, film):
@@ -262,6 +385,27 @@ def gui(out, film):
         run.says('undone by the person already, so the one before', run.kc('undo'), 'undone: Update Netlist (board)')
         run.says('which was the first', run.kc('undo', code=1), 'nothing to undo')
         run.kc('redo')
+        run.kc('refill')
+        bed.key('r', 'PCB')
+        time.sleep(1)
+        run.says('a fill is known by its own id, whoever came after it', run.kc('undo', code=1), "nothing undone: 'Fill Zone(s)'", 'made by the user')
+        bed.key('ctrl+z', 'PCB')
+        time.sleep(1)
+        run.says('and goes alone', run.kc('undo'), 'undone: Fill Zone(s) (board)')
+        run.kc('py', stdin=TEXT)
+        run.kc('undo')
+        r = run.kc('selection')
+        run.check('a part keeps its nets when its text is put back', 'part C9' in r and 'VPP: ' in r and 'not connected' not in r, r)
+        run.kc('py', stdin=DRAG)
+        bed.click(350, 990, 'Schematic')  # keys go to the drawing from now on
+        told = []
+        slow = threading.Thread(target=lambda: told.append(run.kc('py', code=1, stdin=SLOW)))
+        slow.start()
+        time.sleep(14)
+        bed.key('ctrl+z', 'Schematic')  # KiCad drops an edit that keeps the person waiting, and does what they want
+        slow.join()
+        run.says('an edit that KiCad ended says so', told[0], 'kc: stdin, line', 'the commit was dropped', 'Read again')
+        run.check('and nothing of it is there', before == (r := run.kc('py', stdin=STATE)), f'{before}\nbut\n{r}')
         run.says('rename', run.kc('rename', 'CLOCK-RB6', 'SCLK'), '9 labels and sheet pins', '34 tracks, vias and zones')
         r = run.kc('undo')
         run.check('undone in both editors at once', '(schematic)' in r and '(board)' in r and before == run.kc('py', stdin=STATE), r)
@@ -290,6 +434,16 @@ def gui(out, film):
         run.says('design rules', run.kc('drc'), 'DRC: 0 errors')
         run.says('saved once they said so', run.kc('save', '--asked'), 'board: saved')
         run.check('so it is another now', files != [text(f) for f in run.files])
+        variants(run)
+        run.says('selection names the variant', run.kc('selection'), "schematic, showing design variant 'Lite':", "board, showing design variant 'Lite':")
+    finally:
+        bed.down()
+    bed = beds.Bed.up(TWICE, f'test-{os.getpid()}')  # one that KiCad changes on opening it
+    run.env, run.project = bed.env(), bed.project
+    try:
+        run.says('what KiCad did itself is nobody\'s work', run.kc('status'), 'schematic: saved',
+                 "board: unsaved: 1 by KiCad itself on opening the file ('Auto-migrate")
+        run.says('nor ours to undo', run.kc('undo', code=1), 'nothing to undo')
     finally:
         bed.down()
     return run
@@ -330,6 +484,10 @@ def sheet_twice(out):
         run.says('and renames both', run.kc('py', stdin=RENAME.replace('DATA-RB7', 'ampli_ht_vertical/PIEZO_IN').replace('SERIAL', 'DRIVE')),
                  'other use of the sheet: /ampli_ht_horizontal/DRIVE')
         run.says('as the netlist says', run.kc('nets', '*DRIVE'), '/ampli_ht_vertical/DRIVE: P201.1 R201.2', '/ampli_ht_horizontal/DRIVE: P301.1 R301.2')
+        run.says('a part of one use is edited in both', run.kc('py', stdin=USES), "R201 2K [\"'Lite': DNP\"] R301 2K []")
+        for ref, theirs in ('R201', '7K'), ('R301', '8K'):
+            r = run.kc('py', code=1, stdin=MEANWHILE.replace('REF', ref).replace('THEIRS', theirs)) + run.kc('parts', 'R201', 'R301')
+            run.says(f'what another changed meanwhile stays, {ref}', r, f'{ref} was changed in the editor', f'R201  {theirs}', f'R301  {theirs}')
         run.says('a net named by a power symbol keeps its name', run.kc('rename', 'GND', 'EARTH', code=1), 'no label spells')
     finally:
         run.kc('stop', '--discard', code=None)
@@ -386,6 +544,11 @@ def headless(out):
         run.check('its files are as they were', before == [text(f) for f in files])
         run.says('converted when asked to', run.kc('start', '--convert'), 'schematic: converted', 'board: converted')
         run.says('then edits work', run.kc('py', stdin=MOVE), 'R8 to')
+        plain = run.kc('look', '--sch', 'R1')
+        variants(run)
+        run.kc('py', stdin="with sch.edit('R1', sheet=1) as e: e.set('R1', value='10K')")  # only the variant differs now
+        seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
+        run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
     finally:
         run.kc('stop', '--discard', code=None)
         shutil.rmtree(directory)

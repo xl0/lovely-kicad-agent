@@ -92,6 +92,6 @@ After an edit: `kc look` at it, and `kc undo` it if it came out badly. A drawing
     kc erc                   # after schematic edits
     kc overlaps              # texts on a sheet that sit on each other or on a line
     kc drc --parity          # after board edits, and whether board and schematic agree
-    kc export gerbers pos bom pdf step -o DIR
+    kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.

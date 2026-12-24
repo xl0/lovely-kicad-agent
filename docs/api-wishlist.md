@@ -22,17 +22,19 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
 
 ## 3. Schematics
 
-- **Wires between pins** with KiCad's judgement (`ConnectPins`, being worked on). [The skill draws one corner at most.]
 - **What a removed part leaves behind**: wires, labels and power symbols that serve nothing else. [`SchematicEdit._hanging`, by its
   own geometry; on the board `BoardEdit._hanging`.]
+- **Units of a part kept alike**, as the editor's dialogs do (`SyncOtherUnits`): an update of one unit leaves the others' value, fields
+  and DNP, and then the BOM has both values and an update of the board is refused. [`SchematicEdit.set` writes all units.]
+- **Design variants**: a job refuses a name it does not know, instead of exporting the default one; without a name all jobs take the
+  same one. [`kc export` compares with `GetVariants`, and always sends a name, `< Default >` too.]
+- A variant's value for a field that the symbol has not is refused, not dropped in silence. [`SchematicEdit.set` looks first.]
+- The variant shown in `GetEditorView`, as in the selection's text. [Asked for with `GetCurrentVariant`.]
 
 ## 4. Undo
 
 - **Without a window** there is none. [Reverse edits; `kc stop --discard`.]
 - **Why** an undo was refused, as fields: whose the change on top is, and its id. [Read from the message's words.]
-- An update from the schematic (`UpdateBoardFromSchematic`) and `RefillZones` return no commit id (coming on `live`: the
-  update returns `commit_id`; to `RefillZones` the client gives one). [Taken from `GetUnsavedChanges`, newest first: wrong
-  if the person changes something in between.]
 
 ## 5. Zones
 
@@ -47,9 +49,12 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
   and a request that converts a document that is already open. [It reads the format from the files; `Document.read_only`.]
 - **The process id in lock files**, to tell a crashed KiCad from a running one.
 
+## There, and not used by the skill yet
+
+- `ConnectPins`: wires between pins with KiCad's judgement. The skill's `wire` draws one corner at most.
+
 ## Bugs met
 
-- `DescribeSelection` (and what `/ide` tells) says "not connected" of a schematic part's pins after an undo that changed no
-  net, such as of a text's place, by ctrl+z or `UndoCommit`, until something asks for the netlist.
-  [`facts.selection` asks for it first; to go when fixed.]
+- `RefillZones` while another connection has a commit open on the board fills with that one's changes in place. If it is dropped, the
+  fills are out of date. (DRC says so; refill again.)
 - kicad-python: `flip_items` leaves the passed object's children stale; `bounding_box()` of a turned shape has negative sizes.

@@ -13,7 +13,7 @@ from . import facts, session as sessions
 from .export import KINDS, export
 from .look import look, view
 from .pointing import editors, highlight, show
-from .schematic import natural
+from .schematic import natural, sheet_key
 from .session import Problem
 
 p = argparse.ArgumentParser(prog='kc', description=__doc__)
@@ -62,7 +62,8 @@ command('undo', 'take back what the last `kc` command that changed something did
 command('redo', 'the reverse of undo')
 command('save', 'write the open documents to their files; nothing else here does', ('--asked', {**FLAG, 'help': 'the person said to save'}))
 command('export', 'files from the open documents: ' + ', '.join(KINDS), ('kinds', {'nargs': '+', 'choices': KINDS}),
-        ('-o --out', {'required': True}), ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'of the BOM'}))
+        ('-o --out', {'required': True}), ('--variant', {'help': "the design variant, or 'default'; without it the one that is shown"}),
+        ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'of the BOM'}))
 command('py', 'run Python with sch, pcb, session, show, look and describe at hand; from standard input by default',
         ('file', {'nargs': '?', 'default': '-'}), ('arguments', {'nargs': argparse.REMAINDER}))
 
@@ -118,9 +119,11 @@ def run(a):
             print(f'{path}\n{what}; x {area[0]:.2f}..{area[2]:.2f}, y {area[1]:.2f}..{area[3]:.2f} mm, {scale:.2f} pixels per mm')
     elif a.command == 'parts':
         board = {p.ref: p for p in s.pcb.parts()} if facts.has_board(s) else {}
-        rows, shown = {}, False
+        rows, shown, on_sheets = {}, False, s.sch.on_sheets()
         for q in s.sch.parts():
-            rows.setdefault(q.ref, [q.value, q.footprint, f'sheet {q.sheet.page_number}' + (' DNP' if q.item.attributes.do_not_populate else '')])
+            rows.setdefault(q.ref, [q.value, q.footprint, f'sheet {q.sheet.page_number}' + (' DNP' if q.item.attributes.do_not_populate else '') +
+                                    ''.join(f' (design variant {v})' for v in q.variants()) +
+                                    ''.join(f' (its sheet: {w})' for w in on_sheets[sheet_key(q.sheet)])])
         for ref in sorted({*rows, *board}, key=natural):
             if matches(ref, a.patterns):
                 shown = True
@@ -161,7 +164,7 @@ def run(a):
         lines, errors = facts.violations(document, markers, a.all)
         if not filled:
             print('WARNING: the zones are not filled up to date, so this can be wrong about them: `kc refill`, then again')
-        print('\n'.join([f'{a.command.upper()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] + lines))
+        print('\n'.join([f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] + lines))
         return 1 if errors else 0
     elif a.command == 'overlaps':
         for sheet in [a.sheet] if a.sheet else [n for n, *_ in s.sch.sheets()]:
@@ -194,7 +197,7 @@ def run(a):
     elif a.command == 'export':
         if any(d.modified() for d in s.documents()):
             print('(with unsaved edits: these files are ahead of the ones on disk)', file=sys.stderr)
-        print('\n'.join(export(s, a.kinds, a.out, a.fields.split(','))))
+        print('\n'.join(export(s, a.kinds, a.out, a.fields.split(','), a.variant)))
     elif a.command == 'py':
         if a.file != '-' and not os.path.exists(a.file):
             raise Problem(f'no file {a.file}')
