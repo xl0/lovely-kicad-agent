@@ -41,7 +41,7 @@ import time
 
 from bed_control import Connection, vnc  # before Xlib: it mends it
 from PIL import Image
-from Xlib import X, XK, Xatom, display
+from Xlib import X, XK, Xatom, display, error
 from Xlib.ext import xtest
 from Xlib.protocol import event
 
@@ -188,7 +188,8 @@ class Bed:
         env = dict(os.environ, KICAD_BED=self.dir, DISPLAY=self.display, TMPDIR=f'{self.dir}/tmp',
                    KICAD_CONFIG_HOME=f'{self.dir}/cfg', XDG_DATA_HOME=f'{self.dir}/data',
                    XDG_CACHE_HOME=f'{self.dir}/cache', KICAD_AGENT_PREFIX=PREFIX,
-                   LIBGL_ALWAYS_SOFTWARE='1', GDK_BACKEND='x11', NO_AT_BRIDGE='1', GTK_THEME='Adwaita',
+                   LIBGL_ALWAYS_SOFTWARE='1', MESA_SHADER_CACHE_DISABLE='true',  # its thread would take every CPU, whatever we are limited to
+                   GDK_BACKEND='x11', NO_AT_BRIDGE='1', GTK_THEME='Adwaita',
                    DBUS_SESSION_BUS_ADDRESS='disabled:')
         for name in ('WAYLAND_DISPLAY', 'KICAD_API_SOCKET', 'KICAD_API_TOKEN'):  # nothing leads to the user's session
             env.pop(name, None)
@@ -247,14 +248,20 @@ class Bed:
         ids = root.get_full_property(self.x.intern_atom('_NET_CLIENT_LIST'), Xatom.WINDOW)
         for i in ids.value if ids else []:
             window = self.x.create_resource_object('window', i)
-            title = window.get_full_property(self.x.intern_atom('_NET_WM_NAME'), 0)
+            try:
+                title = window.get_full_property(self.x.intern_atom('_NET_WM_NAME'), 0)
+            except error.BadWindow:  # closed since it was listed
+                continue
             yield window, title.value.decode(errors='replace') if title else ''
 
     def windows(self):
         """[(title, x, y, width, height)], the client areas in root pixels."""
         found = []
         for window, title in self._clients():
-            g, at = window.get_geometry(), window.translate_coords(self.x.screen().root, 0, 0)
+            try:
+                g, at = window.get_geometry(), window.translate_coords(self.x.screen().root, 0, 0)
+            except (error.BadWindow, error.BadDrawable):  # closed since it was listed
+                continue
             found.append((title, -at.x, -at.y, g.width, g.height))
         return found
 
@@ -315,6 +322,30 @@ class Bed:
                     xtest.fake_input(self.x, X.ButtonRelease, button)
                 self.x.sync()
 
+    def drag(self, x, y, to_x, to_y, title=None, button=1):
+        """From one point of the display, or of the window's client area, to another with the button down: a box to select
+        with, or something moved."""
+        with self.control():
+            if title:
+                self.focus(title)
+                at = self._find(title).translate_coords(self.x.screen().root, 0, 0)
+                x, y, to_x, to_y = x - at.x, y - at.y, to_x - at.x, to_y - at.y
+            xtest.fake_input(self.x, X.MotionNotify, x=x, y=y)
+            self.x.sync()
+            time.sleep(0.1)
+            with Connection(self.control_socket, 'mark'):
+                xtest.fake_input(self.x, X.ButtonPress, button)
+                self.x.sync()
+                time.sleep(0.5)  # it begins where the pointer is when KiCad handles the press, not where it was pressed
+                for step in range(1, 11):  # KiCad starts a drag at the first motion that is far enough
+                    self.x.sync()
+                    time.sleep(0.03)
+                    xtest.fake_input(self.x, X.MotionNotify, x=x + (to_x - x) * step // 10, y=y + (to_y - y) * step // 10)
+                self.x.sync()
+                time.sleep(0.1)
+                xtest.fake_input(self.x, X.ButtonRelease, button)
+                self.x.sync()
+
     def key(self, combination, title=None):
         """'ctrl+z', 'Escape', 'shift+F1': X's key names, joined by +."""
         names = {'ctrl': 'Control_L', 'shift': 'Shift_L', 'alt': 'Alt_L', 'enter': 'Return', 'esc': 'Escape'}
@@ -372,6 +403,20 @@ def alive(pid):
     try:
         with open(f'/proc/{pid}/stat') as f:
             return f.read().rsplit(')', 1)[1].split()[0] != 'Z'
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+def kill(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except ProcessLookupError:  # ended by itself since it was listed
+        pass
+
+
+def is_x(pid):
+    try:
+        return os.path.basename(os.readlink(f'/proc/{pid}/exe')) == 'Xtigervnc'
     except FileNotFoundError:
         return False
 
@@ -391,15 +436,15 @@ def inside(d):
 def stop(d):
     """Ends everything started in the bed, KiCad before its X, and removes the bed."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        pids = [p for p in inside(d) if os.path.basename(os.readlink(f'/proc/{p}/exe')) != 'Xtigervnc']
+        pids = [p for p in inside(d) if not is_x(p)]
         for pid in pids:
-            os.kill(pid, sig)
+            kill(pid, sig)
         end = time.time() + 3
         while any(map(alive, pids)) and time.time() < end:
             time.sleep(0.05)
     pids = list(inside(d))
     for pid in pids:
-        os.kill(pid, signal.SIGTERM)
+        kill(pid, signal.SIGTERM)
     while any(map(alive, pids)):  # it removes its own files as it goes
         time.sleep(0.05)
     shutil.rmtree(d)
@@ -428,6 +473,7 @@ def main():
     verb('shot', ('out', {}), ('title', {'nargs': '?'}), ('--pointer', {'action': 'store_true'}))
     verb('click', ('x', {'type': int}), ('y', {'type': int}), window, ('--button', {'type': int, 'default': 1}),
          ('--double', {'action': 'store_true'}))
+    verb('drag', *((n, {'type': int}) for n in ('x', 'y', 'to_x', 'to_y')), window, ('--button', {'type': int, 'default': 1}))
     verb('key', ('combination', {}), window)
     verb('type', ('text', {}))
     verb('film', ('action', {'choices': ['start', 'stop']}), ('out', {'nargs': '?'}))
@@ -463,6 +509,8 @@ def main():
         bed.shot(a.out, a.title, a.pointer)
     elif a.verb == 'click':
         bed.click(a.x, a.y, a.window, a.button, a.double)
+    elif a.verb == 'drag':
+        bed.drag(a.x, a.y, a.to_x, a.to_y, a.window, a.button)
     elif a.verb == 'key':
         bed.key(a.combination, a.window)
     elif a.verb == 'type':
