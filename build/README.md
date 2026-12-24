@@ -11,7 +11,7 @@ build/smoke.sh dist/<name> [project.kicad_pro] [shot.png]            # kicad + p
 ```
 
 Defaults: the host named in `build/host` (ignored by git; without it `local`), 40 jobs (local: 8). Several names build side by side; each has its own
-source copy, build dir and install, all share one ccache. A remote host has 2 slots of 40 jobs, one build per name; others queue (`ctl/slot.sh`). Local: 1 slot. `CCACHE_DISABLE=1 build.sh ...` for a cold build.
+source copy, build dir and install, all share one ccache. A remote host has 2 slots of 40 jobs, others queue (`ctl/slot.sh`). Local: 1 slot. `CCACHE_DISABLE=1 build.sh ...` for a cold build.
 Source trees may have uncommitted changes; `.git` is not sent (version shows as 11.0.0).
 
 ## How it works
@@ -24,6 +24,10 @@ Source trees may have uncommitted changes; `.git` is not sent (version shows as 
   locally `$LOCAL_BASE`, default the same path under `$HOME`), runs `ctl/in-container.sh` there
   as the calling user, niced, then rsyncs the install back (compressed, delta: unchanged bytes
   don't cross the link).
+- One build per name at a time, QA included, from the copying of the source to the fetching of the install
+  (`ctl/hold.sh`); others wait. A build that is interrupted here is stopped on the host too. You may edit the source while a
+  build runs: the next one takes the edit. It is copied by content and dated by the copy, not by the edit; else ninja
+  would take objects of the running build for newer than the edit and leave them stale.
 - Per name under that directory: `src/<n>` (the build writes generated files into it), `build/<n>`,
   `install/<n>`; shared `ccache/`. The container sees them as `/work/{src,build,stage,ccache}`
   whatever the name, so ccache hits across names.

@@ -36,8 +36,15 @@ step "sync ctl"
 rsync -a --delete "$HERE/ctl/" "$RP/ctl/"
 # The build writes generated files into the source tree, so each name has a private copy.
 if [ $SHELL_ONLY = 0 ]; then
+  # From here to the end nobody else touches this name: a source that changes under a running compile gives a mixed install.
+  coproc HOLD { on "$B/ctl/hold.sh $B $NAME"; }
+  while read -r line <&"${HOLD[0]}" || { echo "lost the lock on $NAME" >&2; exit 1; }; do
+    [ "$line" = locked ] && break; step "$line"
+  done
   step "sync source $SRC"
-  sync --delete --exclude=.git "$SRC/" "$RP/src/$NAME/"
+  # By content, and a changed file gets the time of the copy: with its own time, a file edited while a build ran would look
+  # older than what that build compiled from its previous state, and ninja would skip it.
+  sync --checksum --no-times --delete --exclude=.git "$SRC/" "$RP/src/$NAME/"
 fi
 SRCMNT=$B/src/$NAME
 
@@ -53,8 +60,8 @@ if [ $SHELL_ONLY = 1 ]; then
 fi
 
 step "build ($HOST, $JOBS jobs)"
-# Per host: SLOTS builds at once (remote: 2 x 40 jobs), one per name; see ctl/slot.sh.
-on "SLOTS=$SLOTS $B/ctl/slot.sh $B $BN nice -n 15 $RUN $TAG nice -n 15 /ctl/in-container.sh"
+# Per host: SLOTS builds at once (remote: 2 x 40 jobs), see ctl/slot.sh.
+on "SLOTS=$SLOTS $B/ctl/slot.sh $B $NAME nice -n 15 $RUN --name kicad-build-$NAME $TAG nice -n 15 /ctl/in-container.sh"
 [ -z "$TESTS" ] || exit 0
 
 step "fetch install"
