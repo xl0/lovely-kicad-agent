@@ -61,7 +61,8 @@ fi
 
 step "build ($HOST, $JOBS jobs)"
 # Per host: SLOTS builds at once (remote: 2 x 40 jobs), see ctl/slot.sh.
-on "SLOTS=$SLOTS $B/ctl/slot.sh $B $NAME nice -n 15 $RUN --name kicad-build-$NAME $TAG nice -n 15 /ctl/in-container.sh"
+# --cpu-shares: gives way to other containers and users (1024 each); nice counts only inside the container.
+on "SLOTS=$SLOTS $B/ctl/slot.sh $B $NAME $RUN --cpu-shares 512 --name kicad-build-$NAME $TAG nice -n 15 /ctl/in-container.sh"
 [ -z "$TESTS" ] || exit 0
 
 step "fetch install"

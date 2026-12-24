@@ -42,6 +42,7 @@ Decisions (user, 2026-12-23):
       read-only and conversion as KiCad says (now told from the files' format);
       saving unasked once KiCad saves by itself
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
+- [ ] Merge the bug-fix project's branch `fixes` (same fork, same upstream commit) into ours regularly
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
 - [ ] Findings of the independent reviews of `agent` and `files` fixed; the other branches reviewed before they are merged
 - [ ] All of it together on a copy of a real board
