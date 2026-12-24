@@ -14,6 +14,8 @@ Two deliverables:
 Decisions (user, 2026-12-23):
 - KiCad itself serves `/ide` (Claude Code's IDE protocol). Without it everything still
   works: a script asks KiCad for the selection.
+- Python, on KiCad's own bindings (kicad-python), in a fork rebased often: edits are short scripts, so a real language is
+  needed, and faults are fixed at the source.
 - KiCad is built in a container, never against a host's packages; big builds on a remote host.
 - Demonstrations and tests run on a virtual display (TigerVNC's Xvnc). No windows on the
   user's desktop, but for a viewer they ask for: they can watch, take part, or be locked
@@ -42,5 +44,7 @@ Decisions (user, 2026-12-23):
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
 - [ ] Independent reviews of `agent` and `files`; the skill tried by an agent that has never seen it
 - [ ] All of it together on a copy of a real board
-- [ ] Publish our KiCad on the fork, and the bindings, once the branches are merged and read through
+- [ ] Publish our KiCad on the fork, and the bindings (`xl0/kicad-python`), once the branches are merged and read through
+- [ ] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
+- [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
 - [ ] Try it from a second harness (pi)
