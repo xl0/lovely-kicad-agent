@@ -50,7 +50,7 @@ Decisions (user, 2026-12-23):
       moved to another net than its pad. Then the fixes are reviewed once more, and random runs mix API edits with a person's
 - [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it
 - [ ] All of it together on a copy of a real board
-- [ ] Our KiCad on the fork, branch by branch as committed (`agent`, `ide` are there); the bindings (`xl0/kicad-python`)
+- [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
 - [ ] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
 - [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
 - [ ] Try it from a second harness (pi)
