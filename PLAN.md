@@ -34,7 +34,8 @@ Decisions (user, 2026-12-23):
       diagnostics
 - [x] Views as PNG, also on `ide`: the user's viewport, a crop, the whole board; from the live document; paths in the text
       with "send to agent" only, since a picture takes 75-225 ms
-- [ ] Files: edits save themselves; an outside change (git checkout) reloads the document.
+- [ ] Files, branch `files` (first state recorded, being reviewed): edits save themselves; an outside change (git checkout)
+      reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
 - [x] Skill: open, look, select, edit, check, sync, export; now on `dist/agent`
 - [ ] Skill: `DescribeSelection`, `CaptureView`/`RenderArea`; `kc undo` and jobs on the open document from `live`, so that only
@@ -44,10 +45,11 @@ Decisions (user, 2026-12-23):
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes-tested`; to come:
       the reviews' fixes, `files`, `route`
-- [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
-- [ ] Findings of the independent reviews fixed, for all of `agent`, `files`, `ide`, `schedit` and `live`: `agent` had a second review
-      with ten more. Until then `next` (published) is not for real projects. The gravest: a drag through the API that cuts a net after an earlier trial, and copper of a footprint
-      moved to another net than its pad. Then the fixes are reviewed once more, and random runs mix API edits with a person's
+- [ ] The API's gaps (`docs/api-wishlist.md`), three branches, all recorded: `route`, `schedit`, `live`. Open: automatic wiring in
+      schematics (`ConnectPins`), shorter tracks, rip-up inside the API, differential pairs and length tuning
+- [ ] Findings of the independent reviews fixed: `agent` (second review, ten open), `ide`, `live`; `schedit` fixed and to be reviewed
+      again; `files` and `route` under review. Until then `next` (published) is not for real projects. Random runs mix API edits
+      with a person's
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it
 - [ ] All of it together on a copy of a real board
