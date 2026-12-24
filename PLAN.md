@@ -47,13 +47,14 @@ Decisions (user, 2026-12-23):
       the reviews' fixes, `files`, `route`
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches, all recorded: `route`, `schedit`, `live`. Open: automatic wiring in
       schematics (`ConnectPins`), shorter tracks, rip-up inside the API, differential pairs and length tuning
-- [ ] Findings of the independent reviews fixed: `agent` (second review, ten open); `ide` and `live` fixed, a second look at
-      the fixes under way; `schedit` fixed, to be reviewed again; `files` and `route` under review. Until then `next` (published) is not for real projects. Random runs mix API edits
+- [ ] Findings of the independent reviews fixed: `agent`, `ide` and `live` fixed, a last look at the fixes under
+      way; `schedit` fixed, to be reviewed again; `files` (seven open, two of them lose work) and `route` (ten open; its "OK" can't be
+      trusted yet) with their authors. Until then `next` (published) is not for real projects. Random runs mix API edits
       with a person's
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it
 - [ ] All of it together on a copy of a real board
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
-- [ ] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
+- [ ] In work: the build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
 - [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
 - [ ] Try it from a second harness (pi)
