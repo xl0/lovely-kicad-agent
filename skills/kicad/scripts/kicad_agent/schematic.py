@@ -5,7 +5,7 @@ import re
 import uuid
 
 from kipy.geometry import Vector2
-from kipy.proto.common.types.base_types_pb2 import ElectricalPinType
+from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType
 from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SheetSymbol)
@@ -229,7 +229,8 @@ def natural(text):
 
 
 class SchematicEdit(Edit):
-    """What can be done inside `with sch.edit(...) as e`. A point is `'U2.1'` (a pin), a Pin, or (x, y) in mm.
+    """What can be done inside `with sch.edit(...) as e`. A point is `'U2.1'` (a pin), a Pin, a label or a sheet's pin
+    as read from `sch.api`, or (x, y) in mm.
     Everything goes to one sheet: the one named, else that of the first pin or part mentioned."""
 
     def __init__(self, document, message, sheet=None):
@@ -239,6 +240,8 @@ class SchematicEdit(Edit):
         self._before = self._pin_nets()
         self._left = {}  # id of a removed part: (reference, where its pins were, take along what hangs there)
         self._moved = False
+        self._pairs = []  # [(Pin or label, the same)] for KiCad to join
+        self._joined = set()  # where the pins are that get a wire, label or power symbol
         self.renamed = {}  # net: its new name
 
     def _pin_nets(self):
@@ -282,6 +285,8 @@ class SchematicEdit(Edit):
             pin = self._pin(p)
             self._on(pin.sheet)
             return pin.at, pin.out
+        if hasattr(p, 'position'):  # a label, or a sheet's pin
+            return mm(p.position), None
         if any(abs(v / GRID - round(v / GRID)) > 1e-3 for v in p):
             near = sorted(itertools.product(*({math.floor(v / GRID + 1e-3), math.ceil(v / GRID - 1e-3)} for v in p)),
                           key=lambda q: math.dist(p, (q[0] * GRID, q[1] * GRID)))
@@ -343,9 +348,17 @@ class SchematicEdit(Edit):
         if fields:
             part.item.user_fields = list(have.values())
 
-    def wire(self, *points):
-        """Wires from point to point, with a corner where two are not in line: it leaves a pin the way the pin points."""
+    def wire(self, a, b, *more):
+        """Joins pins: KiCad draws, when the block ends, all wires of the block together, round symbols and texts. With a place (x, y)
+        among the points: straight from one to the next, with a corner where two are not in line."""
+        points = a, b, *more
         ends = [self._point(p) for p in points]
+        self._joined |= {p for p, out in ends if out}
+        if not any(isinstance(p, (tuple, list)) for p in points):
+            self._check()
+            items = [self._pin(p) if isinstance(p, str) else p for p in points]
+            self._pairs += zip(items, items[1:])
+            return
         line = [ends[0][0]]
         for (a, out), (b, into) in zip(ends, ends[1:]):
             if a[0] != b[0] and a[1] != b[1]:
@@ -362,9 +375,36 @@ class SchematicEdit(Edit):
         self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) if len(line) > 1 else
                             f'no wire needed: {" and ".join(map(str, points))} touch at {line[0][0]:g},{line[0][1]:g}')
 
+    def _connect(self):
+        from kipy.proto.schematic.schematic_editing_pb2 import CS_ALREADY_CONNECTED, CS_OK, CS_USE_LABELS
+
+        def ident(end):
+            if not isinstance(end, Pin):
+                return end.id
+            made = self.made.get(end.part.item.id.value)
+            return KIID(value=Part(self.document, end.sheet, made).pin(end.number).id if made else end.id)
+
+        refused = []
+        result = self._scope.connect_pins([(ident(a), ident(b)) for a, b in self._pairs])
+        for ends, r in zip(self._pairs, result.pairs):
+            a, b = (str(p) if isinstance(p, Pin) else p.text.value for p in ends)
+            if r.status == CS_OK:
+                self.changes.append(f'+ wire {a} to {b}: ' + ' - '.join(f'{p.x_nm / 1e6:g},{p.y_nm / 1e6:g}' for p in r.path) +
+                                    (f', crosses {r.crossings}' if r.crossings else ''))
+            elif r.status == CS_ALREADY_CONNECTED:
+                self.changes.append(f'no wire needed: {a} and {b} are connected already')
+            else:
+                refused.append(f'{a} to {b}: {"" if r.status == CS_USE_LABELS else "others would be connected too, "}{r.message}')
+        if refused:
+            raise Problem('nothing done, KiCad finds no good way for a wire. ' + '; '.join(refused) + '. Put `e.label` with the same name at '
+                          'both ends or, for a supply or ground, `e.power`; or place the part nearer. If you see a good way, draw it: '
+                          '`e.wire(pin, (x, y), pin)`')
+
     def _stub(self, at, stub):
         """A wire `stub` mm long out of a pin; the point it ends at and its direction."""
         p, out = self._point(at)
+        if out:
+            self._joined.add(p)
         if stub and out:
             end = (round(p[0] + out[0] * stub, 4), round(p[1] + out[1] * stub, 4))
             self.wire(p, end)
@@ -552,8 +592,12 @@ class SchematicEdit(Edit):
         self.changes.append(f'texts of {" ".join(map(describe, items))} placed anew')
 
     def remove(self, what, stubs=False):
-        """A part by reference, or any item read from `sch.api` (a wire, a label). A part's wires, labels and power symbols stay:
-        those that served nothing else are told or, with `stubs`, removed too."""
+        """A part by reference, or any item read from `sch.api` (a wire, a label), or a list. A part's wires, labels and power symbols
+        stay: those that served nothing else are told or, with `stubs`, removed too."""
+        if isinstance(what, (list, tuple)):
+            for w in what:
+                self.remove(w, stubs)
+            return
         if isinstance(what, (str, Part)):
             part = self._part(what)
             self._on(part.sheet)
@@ -611,6 +655,12 @@ class SchematicEdit(Edit):
         for (ref, stubs), items in told.items():
             what = ', '.join(i.value if hasattr(i, 'value') else f'label {i.text.value}' if hasattr(i, 'text') else describe(i) for i in items)
             self.changes.append(f'  removed with {ref}: {what}' if stubs else f'  left hanging by {ref}: {what} (stubs=True takes them along)')
+        for i in self.scope.get_items() if self._joined else ():
+            if isinstance(i, NoConnectMarker) and mm(i.position) in self._joined and i.id.value not in self.removed:
+                self.delete(i, self.scope)
+                self.changes.append('- the no-connect at {:g},{:g}'.format(*mm(i.position)))
+        if self._pairs:
+            self.then(self._connect, [], self.scope)
 
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""

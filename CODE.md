@@ -20,7 +20,8 @@
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
   `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`.
   Edits are collected and sent when the block ends, so no commit stays open. What KiCad works out itself (`MoveItems`) comes
-  between them as a request of its own in the same commit (`Edit.then`). `kc undo` goes by commit ids noted in
+  between them as a request of its own in the same commit (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
+  as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`). `kc undo` goes by commit ids noted in
   `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together. The frame of a footprint's children is known to
   `board.in_board`/`from_board` only. Nets go by sheet and id (`schematic.sheet_key`): a sheet used twice has the same ids
   twice. A part's own values are those of the default design variant, whichever is shown; jobs always get a variant's name, as
@@ -50,6 +51,9 @@ them goes into it.
 - Xvnc: agent input through XTEST leaves the user's own pointer alone; the viewer can come and
   go. `tigervncconfig -set AcceptPointerEvents=0` / `AcceptKeyEvents=0` shuts the user out at
   run time (the second needs `-AllowOverride` at the start; a failure shows only on stderr).
+- A client's commit belongs to the connection that began it, and is dropped when that closes: keep one connection for it.
+- Eeschema: nets read right after an edit may be missing. `RecalculateConnections( nullptr, NO_CLEANUP )` first; "no net" is
+  not "not connected".
 - Current bindings give a footprint's children in the footprint's own frame. One sent back alone
   is read in board coordinates: update the whole footprint, or fetch the item by its id first.
 - `kicad-python/kicad/{api,cmake}` are links to `../../kicad/`: the bindings are generated from

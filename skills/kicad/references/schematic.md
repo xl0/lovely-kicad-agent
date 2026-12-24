@@ -5,7 +5,7 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
 
     with sch.edit('What it does', sheet=2) as e:
         p = e.place('Device:R', at='U2.3', by=(7.62, 0), pin=1, angle=90, value='10k', footprint='...', LCSC='C25804')
-        e.wire('U2.3', p.pin(1))               # any number of points; corners where two are not in line
+        e.wire('U2.3', p.pin(1))               # KiCad finds the way; more pins: joined in a row
         e.power('+3V3', p.pin(2))              # a power symbol; stub=2.54 puts it at the end of a wire
         e.label('SDA', 'U2.4', stub=5.08)      # kind='global' or 'hierarchical'; default local
         e.no_connect('U2.7')
@@ -25,8 +25,13 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
   that along.
 - Find symbols with `kc lib LM358` (part of the name) or a glob, `kc lib 'Device:C*'` (with a library: much faster), and see
   the pins with `kc describe Device:LED`.
-- Pins that touch are joined: `wire` between them draws none and says so. Two wires that only cross are not joined. Junctions
-  come and go by themselves.
+- `wire`: KiCad draws all wires of a block together, round symbols and texts, so put what belongs together in one block. An end
+  may also be a label or a sheet's pin (an object: what `e.label` returns, or from `e.scope`). With an (x, y) among the points
+  it goes just there, through whatever is in the way: only where KiCad finds no good way.
+- Pins that touch are joined, and so is a pin on a wire. Two wires that only cross are not. Junctions come and go by themselves;
+  the no-connect of a pin goes when it gets a wire, label or power symbol.
+- A stub leads out of the pin. At a pin that points sideways `power` lies on its side; for one that stands, wire the pin to an
+  (x, y) and put the symbol there.
 - A sheet used twice is one drawing: an edit on it changes both, parts and nets. Only `variant=` is for the one use.
 - Design variants: without `variant=`, `set` changes the default one, also while the person sees another (`kc status` tells). One
   with a value of its own keeps it: `set`, `kc describe` and `kc parts` name those. If it is not clear which they mean, ask.
@@ -39,9 +44,14 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
     print([(p.ref, p.at) for p in sch.parts(sheet=2, power=True)])
     EOF
 
-Signals left to right, supplies up, ground down. A capacitor goes beside the pin it serves, on a short wire, not on a label
-across the sheet. If there is no room for that with ground below, put it in free space nearby, between the supply's own power
-symbol or label and a GND symbol. `Device:C` and `Device:R` stand upright with pin 1 on top; `angle=90`: lying, pin 1 left.
+- A wire: what is near and belongs together, as an LED and its resistor, a divider, a capacitor beside the pin it serves.
+- A power symbol: supplies and ground, one at each pin.
+- The same label at both ends: a signal that goes far, to many pins or past other parts. KiCad refuses only the worst wires (then
+  nothing of the block is done); one that `crosses 3` or leads round a part is better a label too.
+
+Signals left to right, supplies up, ground down, pins facing those they go to. No room for a capacitor at its pin, with ground
+below: put it in free space nearby, between the supply's own power symbol or label and a GND symbol.
+`Device:C` and `Device:R` stand upright with pin 1 on top; `angle=90`: lying, pin 1 left.
 Look at the neighbours first (`kc look --sch U2`) and do as they do: spacing, label or wire; take the footprint and
 fields of a like part (`kc parts 'C*'`). Leave 2.54 mm between texts; `kc overlaps` finds those that touch.
 

@@ -84,8 +84,8 @@ another than before: read that, it shows shorts and lost connections.
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad
   does something odd
 
-After an edit: `kc look` at it, and `kc undo` it if it came out badly. A drawing can be right electrically and unreadable.
-`kc undo` refuses when the person has changed something since: then ask them. A KiCad without a window has no undo.
+After an edit: `kc look` at it, and `kc undo` it if it came out badly (a KiCad without a window has no undo: `remove`, `move`).
+A drawing can be right electrically and unreadable. `kc undo` refuses when the person has changed something since: ask them.
 
 ## Check and hand over
 

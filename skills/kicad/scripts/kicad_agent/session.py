@@ -67,7 +67,7 @@ def client_at(path):
                 if e.code != ApiStatusCode.AS_BUSY:
                     raise
                 if time.time() > end:
-                    raise Busy('KiCad is busy: a check is running, a dialog is open or the person is in the middle of '
+                    raise Busy('KiCad is busy: a check is running, a dialog is open, or the person or another agent is in the middle of '
                                'something. Nothing was changed; try later') from None
             time.sleep(0.2)
     client._client.send = patient
@@ -498,6 +498,7 @@ class Edit:
         self.created, self.updated, self.removed = [], {}, {}  # [(scope, item)], id: (scope, item), id: (scope, item)
         self.before = []  # [(created, updated, removed, request)]: earlier ones of these, and what to ask KiCad after them (`then`)
         self.asked = {}  # id: (scope, item) that those requests change
+        self.made = {}  # id: the created item as KiCad has it, for those requests: a symbol's pins get other ids
         self.changes = []  # what happened, in words, after the block
         self._open = False
 
@@ -572,7 +573,9 @@ class Edit:
             for created, updated, removed, request in rounds:
                 for call, todo in ('remove_items', removed.values()), ('update_items', updated.values()), ('create_items', created):
                     for scope in {id(s): s for s, _ in todo}.values():
-                        getattr(scope, call)([i for s, i in todo if s is scope])
+                        answer = getattr(scope, call)([i for s, i in todo if s is scope])
+                        if todo is created:
+                            self.made.update({i.id.value: i for i in answer})
                 request()
             api.push_commit(commit, self.message, refill_zones=self.document.kind == PCB)
         except ConnectionError as e:  # that drops the commit, unless it was through already

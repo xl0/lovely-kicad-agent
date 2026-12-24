@@ -44,8 +44,19 @@ with sch.edit('Slow') as e:
 CAPACITOR = '''
 with sch.edit('Decouple U1') as e:
     c = e.place('Device:C', at='U1.8', by=(15.24, 2.54), pin=1, value='100n', footprint='Capacitor_SMD:C_0603_1608Metric')
-    e.wire(c.pin(1), (109.22, 20.32))
+    e.wire('U1.8', c.pin(1))
     e.power('GND', c.pin(2))
+'''
+WIRES = '''
+with sch.edit('Spare pins') as e:
+    e.wire('U5.17', 'U5.18')
+    e.wire('U5.16', 'U5.15')
+'''
+TOO_FAR = '''
+with sch.edit('Too far', sheet=2) as e:
+    r = e.place('Device:R', at=(281.94, 195.58), value='1K')
+    e.wire('U1.7', r.pin(1))
+    e.wire('U5.17', 'U5.18')
 '''
 PLACE = '''
 with pcb.edit('Place C8') as e: e.move('C8', to=(173, 112), angle=0)
@@ -229,8 +240,10 @@ def steps(run, step):
     says('off the grid', kc('py', code=1, stdin="with sch.edit('x', sheet=1) as e: e.wire((10.3, 20.4), (12.7, 20.32))"), '10.16,20.32')
     says('a failing block changes nothing', kc('py', stdin=STATE + FAILS_INSIDE + STATE), 'board')
     before = kc('py', stdin=STATE)
+    r = kc('py', code=1, stdin=TOO_FAR)
+    says('a wire that is no good is refused, with all of the block', r, 'nothing done', 'U1.7 to R22.1: a wire would be', 'e.label')
     r = kc('py', stdin=ADD_LED)
-    says('parts that touch need no wire', r, 'no wire needed', 'touch at')
+    says('parts that touch need no wire', r, 'no wire needed: R23.2 and R22.1 are connected already')
     refs = repr(re.search('parts (.*)', r)[1].split())
     says('remove them and what they had', kc('py', stdin=TAKE_LED.replace('REFS', refs)), 'removed with', 'GND', 'wire')
     run.check('and the schematic is as it was', before == (r := kc('py', stdin=STATE)), f'{before}\nbut\n{r}')
@@ -256,6 +269,8 @@ def steps(run, step):
     step('bridge', 'PCB', lambda: kc('py', stdin="with pcb.edit('Via') as e: e.via((152.4, 68.58), net='Net-(Q2-C)')"))
     says('a via there closes it', kc('describe', 'Net-(Q2-C)'), 'routed: all joined')
     kc('look', 'C8', 'U1', '-o', f'{run.out}/look-c8-board.png')
+    step('wires', 'Schematic', lambda: says('KiCad draws wires, no-connects go', kc('py', stdin=WIRES), '- the no-connect at 114.3,105.41',
+                                            '+ wire U5.17 to U5.18', '+ wire U5.16 to U5.15', 'U5.17: unconnected-(U5-RA0-Pad17) -> Net-(U5-RA0)'))
     run.check('pins in every orientation', not (r := kc('py', stdin=ORIENTATIONS, code=None)).count('Error'), r)
     run.check('pads and texts of turned and flipped parts', not (r := kc('py', stdin=FRAMES, code=None)).count('Error'), r)
     says('no BOM and placement file that contradict each other', kc('export', 'bom', 'pos', '-o', f'{run.out}/refused', code=1),

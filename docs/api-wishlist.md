@@ -29,6 +29,7 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
 - **Design variants**: a job refuses a name it does not know, instead of exporting the default one; without a name all jobs take the
   same one. [`kc export` compares with `GetVariants`, and always sends a name, `< Default >` too.]
 - A variant's value for a field that the symbol has not is refused, not dropped in silence. [`SchematicEdit.set` looks first.]
+- **Whether a place is free**: a part placed over a wire, a label or another part is told by nobody. [`kc look`.]
 - The variant shown in `GetEditorView`, as in the selection's text. [Asked for with `GetCurrentVariant`.]
 
 ## 4. Undo
@@ -49,12 +50,12 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
   and a request that converts a document that is already open. [It reads the format from the files; `Document.read_only`.]
 - **The process id in lock files**, to tell a crashed KiCad from a running one.
 
-## There, and not used by the skill yet
-
-- `ConnectPins`: wires between pins with KiCad's judgement. The skill's `wire` draws one corner at most.
-
 ## Bugs met
 
+- `ConnectPins` never finds a way to a pin whose end lies in the box of its symbol's drawing: the cathode of `Device:LED`, whose
+  arrows reach past it, and some 20 more stock symbols. ["there is no way between the bodies"; `wire` with an (x, y) goes there.]
+- `ConnectPins` refuses each wire for itself: five from a connector to the far side of an IC go round it, with up to three
+  crossings each. [`wire` tells the crossings, references/schematic.md says when to take labels.]
 - `RefillZones` while another connection has a commit open on the board fills with that one's changes in place. If it is dropped, the
   fills are out of date. (DRC says so; refill again.)
 - kicad-python: `flip_items` leaves the passed object's children stale; `bounding_box()` of a turned shape has negative sizes.

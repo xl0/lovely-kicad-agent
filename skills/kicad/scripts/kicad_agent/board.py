@@ -357,8 +357,12 @@ class BoardEdit(Edit):
         self.changes.append(f'{counted(items)} to {net.name}')
 
     def remove(self, what, stubs=False):
-        """A part by reference, or any item read from `pcb.api`. A part's tracks and vias stay: those that served nothing else are
-        told or, with `stubs`, removed too."""
+        """A part by reference, or any item read from `pcb.api`, or a list. A part's tracks and vias stay: those that served nothing
+        else are told or, with `stubs`, removed too."""
+        if isinstance(what, (list, tuple)):
+            for w in what:
+                self.remove(w, stubs)
+            return
         part = self._part(what) if isinstance(what, (str, Footprint)) else None
         if part:
             self._leave(part, stubs)
