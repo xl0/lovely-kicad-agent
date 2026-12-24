@@ -45,8 +45,8 @@ Decisions (user, 2026-12-23):
 - [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live`, the bug-fix project's `fixes-tested`; to come:
       the reviews' fixes, `files`, `route`
 - [ ] The API's gaps (`docs/api-wishlist.md`), three branches: `route`, `schedit`, `live`
-- [ ] Findings of the independent reviews fixed, for all of `agent`, `files`, `ide`, `schedit` and `live`: until then `next` is not
-      for real projects. The gravest: a drag through the API that cuts a net after an earlier trial, and copper of a footprint
+- [ ] Findings of the independent reviews fixed, for all of `agent`, `files`, `ide`, `schedit` and `live`: `agent` had a second review
+      with ten more. Until then `next` (published) is not for real projects. The gravest: a drag through the API that cuts a net after an earlier trial, and copper of a footprint
       moved to another net than its pad. Then the fixes are reviewed once more, and random runs mix API edits with a person's
 - [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] With `next` as the default build: test_skill.py expects copper to be lost on a rename, `next` keeps it
