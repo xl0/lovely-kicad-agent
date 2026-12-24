@@ -268,8 +268,14 @@ class Display:
         self.x.XSync(self.d, 0)
 
     def activate(self, window):
-        self._message(window, '_NET_ACTIVE_WINDOW', 2, 0, 0)
-        wait_for('window to become active', lambda: self.property(self.root.value, '_NET_ACTIVE_WINDOW') == [window])
+        def ask(seconds):
+            self._message(window, '_NET_ACTIVE_WINDOW', 2, 0, 0)
+            wait_for('window to become active', lambda: self.property(self.root.value, '_NET_ACTIVE_WINDOW') == [window], seconds)
+        try:
+            ask(5)
+        except TimeoutError:  # about one in 400 comes to the front without the focus, with every KiCad so far. Why isn't known
+            print('NOTE  a window came to the front without the focus, asked again', flush=True)
+            ask(20)
         time.sleep(.3)
 
     def close_window(self, window):

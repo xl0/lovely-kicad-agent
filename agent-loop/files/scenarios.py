@@ -1482,7 +1482,7 @@ def cancel_recovery(r):
     if 'Auto-Save Recovery' in r.titles() and 'Information' not in r.titles():
         r.recoveries = getattr(r, 'recoveries', 0) + 1
         r.bed.key('Escape', 'Auto-Save Recovery')
-        time.sleep(1)
+        r.wait(lambda: 'Auto-Save Recovery' not in r.titles(), 20)  # a second Escape would cancel the loading behind it
         return True
 
 
