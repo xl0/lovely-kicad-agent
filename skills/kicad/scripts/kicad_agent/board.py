@@ -5,7 +5,7 @@ import math
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.board_types import ArcTrack, BoardLayer, Net, Pad, Track, Via, Zone, to_concrete_board_shape
+from kipy.board_types import ArcTrack, BoardLayer, Field, Net, Pad, Track, Via, Zone, to_concrete_board_shape
 from kipy.errors import KiCadError
 from kipy.geometry import Angle
 from kipy.proto.common.types.base_types_pb2 import KIID
@@ -279,6 +279,8 @@ class BoardEdit(Edit):
     def update(self, item, scope=None):
         if any(p.item is item for p in self._flips):
             raise Problem(f'{item.reference_field.text.value}: flip it after its other edits, or in a block of its own')
+        if isinstance(item, Field):  # has no id of its own to send it by; a pad or shape kicad-python refuses at the end
+            raise Problem(f'the field {item.name} is in the coordinates of its footprint: update the footprint, or use e.text()')
         return super().update(item, scope)
 
     def _ends_at(self, part):
