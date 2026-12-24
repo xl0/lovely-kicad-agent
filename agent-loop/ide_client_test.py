@@ -47,7 +47,7 @@ class MockApi:
                 if self.path.split('?')[0].endswith('/messages') and len(req.get('tools', [])) > 5:
                     api.requests.append(req)
                     call = api.calls.pop(0) if api.calls else None
-                msg = {'id': 'msg_1', 'type': 'message', 'role': 'assistant', 'model': req.get('model', 'x'),
+                msg = {'id': f'msg_{len(api.requests)}', 'type': 'message', 'role': 'assistant', 'model': req.get('model', 'x'),
                        'content': [], 'stop_reason': None, 'stop_sequence': None,
                        'usage': {'input_tokens': 1, 'output_tokens': 1}}
                 if not req.get('stream'):
@@ -428,20 +428,20 @@ class Test:
         return self.kicad
 
     def locks(self):
-        return glob.glob(f'{self.config}/ide/*.lock')
+        """(port, contents) of the lockfiles of this KiCad: one that was killed before leaves its own."""
+        found = []
+        for path in glob.glob(f'{self.config}/ide/*.lock'):
+            try:
+                with open(path) as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                continue
+            if data.get('pid') == self.kicad.process.pid:
+                found.append((int(os.path.basename(path)[:-5]), data))
+        return found
 
     def lock(self):
-        """(port, contents) of the lockfile of the running KiCad."""
-        def get():
-            for path in self.locks():
-                try:
-                    with open(path) as f:
-                        data = json.load(f)
-                except (OSError, ValueError):
-                    continue
-                if data.get('pid') == self.kicad.process.pid:
-                    return int(os.path.basename(path)[:-5]), data
-        return wait_for('lockfile of KiCad', get, 60)
+        return wait_for('lockfile of KiCad', self.locks, 60)[0]
 
     def connect(self, cwd):
         self.claude = Claude(self.api, self.config, cwd)
@@ -573,10 +573,11 @@ class Test:
         self.times.append(f'{what}: {times[7] - base:.1f} ms, at most {times[-1] - base:.1f} ms')
 
     def timing(self):
-        self.follow_sheet()
-        for name, doc, window, kind, message in (
-                ('board', self.board, self.pcb_window, 'KOT_PCB_FOOTPRINT', 'FootprintInstance'),
-                ('schematic', self.schematic, self.sch_window, 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance')):
+        for name, window, kind, message in (
+                ('board', self.pcb_window, 'KOT_PCB_FOOTPRINT', 'FootprintInstance'),
+                ('schematic', self.sch_window, 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance')):
+            self.follow_sheet()
+            doc = getattr(self, name)
             self.display.activate(window)
             items = self.items(doc, kind, message)
             every = [i.id for i in items]
@@ -610,6 +611,8 @@ class Test:
         self.select(doc, parts[0].id)
         self.asked('board: a part', self.name + '.kicad_pcb', f'Selected: part {ref}', 'pins by net')
         self.texts['board: a part, full'] = self.describe(doc)
+        # The client does not repeat a selection it has sent, so only one it has not sent shows that it forgets
+        self.select(doc, parts[1].id)
         self.select(doc)
         self.asked('board: unselected, nothing sent')
         self.select(doc, *(p.id for p in parts[:6]))
@@ -642,6 +645,8 @@ class Test:
         self.follow_sheet()
         doc = self.schematic
         self.display.activate(self.sch_window)
+        # The net highlighted on the board lit up here too, and clearing it there leaves it lit
+        self.unhighlight(doc)
         symbols = [s for s in self.items(doc, 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance')
                    if not s.reference_field.text.text.startswith('#')]
         lines = self.items(doc, 'KOT_SCH_LINE', 'SchematicLine')
@@ -650,6 +655,7 @@ class Test:
         self.asked('schematic: a part', self.name + '.kicad_sch', f'Selected: part {symbol.reference_field.text.text}',
                    'pins by net')
         self.texts['schematic: a part, full'] = self.describe(doc)
+        self.select(doc, next(s.id for s in symbols if s is not symbol))
         self.select(doc)
         self.asked('schematic: unselected, nothing sent')
         self.select(doc, *(s.id for s in symbols[:6]))
@@ -663,10 +669,19 @@ class Test:
             time.sleep(.6)
             self.asked('schematic: a highlighted net', f'Highlighted: net {nets[0]}', 'pin')
             self.texts['schematic: a highlighted net, full'] = self.describe(doc)
-        self.display.key('escape')
-        time.sleep(.6)
-        self.check('schematic: highlight cleared', not self.highlighted(doc))
+        self.unhighlight(doc)
         self.asked('schematic: highlight cleared, nothing sent')
+
+    def unhighlight(self, doc):
+        # The canvas takes the key only with the focus. The first Escape drops the selection. RunAction reaches
+        # only the board editor when both are open.
+        self.display.drag(380, 880, 380, 880)
+        for _ in range(4):
+            time.sleep(.6)
+            if not self.highlighted(doc):
+                break
+            self.display.key('escape')
+        self.check('schematic: Escape clears the highlight', not self.highlighted(doc))
 
     def drag_select(self):
         """A drag over the whole board may not send more than a few messages."""
@@ -732,10 +747,11 @@ class Test:
                 shutil.copy(path, f'{self.dir}/pictures/{name}-{os.path.basename(path)}')
 
     def snapshots(self):
-        self.follow_sheet()
-        for name, doc, kind, message, highlight in (
-                ('board', self.board, 'KOT_PCB_FOOTPRINT', 'FootprintInstance', True),
-                ('schematic', self.schematic, 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance', False)):
+        for name, kind, message, highlight in (
+                ('board', 'KOT_PCB_FOOTPRINT', 'FootprintInstance', True),
+                ('schematic', 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance', False)):
+            self.follow_sheet()
+            doc = getattr(self, name)
             items = sorted(self.items(doc, kind, message), key=lambda i: -len(i.definition.items))
 
             def picture(what, request, **fields):
@@ -871,8 +887,11 @@ class Test:
 
     def closing(self):
         parts = self.items(self.board, 'KOT_PCB_FOOTPRINT', 'FootprintInstance')
+        self.display.activate(self.pcb_window)
         self.select(self.board, parts[0].id)
         self.display.close_window(self.pcb_window)
+        wait_for('board editor closed', lambda: not any('PCB Editor' in w for w in self.display.windows()), 20)
+        time.sleep(.6)
         self.alive('closing the board editor with a selection')
         self.asked('board editor closed, nothing sent')
         self.display.activate(self.manager)
@@ -898,8 +917,7 @@ class Test:
     def standalone(self):
         for program, path, kind, item, message, title in (
                 ('pcbnew', self.pcb, 'DOCTYPE_PCB', 'KOT_PCB_FOOTPRINT', 'FootprintInstance', 'PCB Editor'),
-                ('eeschema', self.sch, 'DOCTYPE_SCHEMATIC', 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance',
-                 'Schematic Editor')):
+                ('eeschema', self.sch, 'DOCTYPE_SCHEMATIC', 'KOT_SCH_LINE', 'SchematicLine', 'Schematic Editor')):
             self.start(program, path)
             doc = self.kicad.wait_document(getattr(self.protocol, kind))
             window = self.display.window(title)
@@ -914,9 +932,7 @@ class Test:
         self.start('pcbnew', self.pcb, env={'KICAD_IDE_SERVER': '0'})
         self.kicad.wait_document(self.protocol.DOCTYPE_PCB)
         time.sleep(3)
-        # A KiCad that was killed before may have left its own
-        mine = [path for path in self.locks() if json.load(open(path)).get('pid') == self.kicad.process.pid]
-        self.check('switched off: no lockfile', not mine, mine)
+        self.check('switched off: no lockfile', not self.locks())
         self.quit(self.display.window('PCB Editor'), 'switched off')
 
     def run(self, only):

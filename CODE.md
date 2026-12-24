@@ -2,8 +2,12 @@
 
 - `kicad/`: KiCad's source, a repository of its own (ignored here). `agent`: ours, 27 commits on
   `origin/master` a4429efdb0; the other branches start from it or join it. A review's findings are being fixed.
-  Remote `fork`: github.com/xl0/kicad-source-mirror, a fork of KiCad's GitHub mirror, where our branches go once merged.
-- `kicad-ide/`: worktree of the same repository for the `/ide` work, branch `ide`.
+  Remote `fork`: github.com/xl0/kicad-source-mirror, a fork of KiCad's GitHub mirror, where
+  each branch goes as it is committed. Published commits are not rewritten.
+- `kicad-ide/`: worktree of the same repository for the `/ide` work, branch `ide`, on top of `agent`. `IDE_SERVER`
+  (`common/api/ide_server.cpp`) belongs to `KICAD_API_SERVER`; each editor has an `IDE_TOOL` with its own text. Setting
+  `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
+  empty range: the client ignores `selection: null` and later sends the old one to the model.
 - `kicad-files/`: likewise, branch `files`: reload on outside changes, autosave.
 - `kicad-route/`, `kicad-schedit/`, `kicad-live/`: likewise, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
