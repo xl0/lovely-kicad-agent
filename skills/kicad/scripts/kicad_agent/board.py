@@ -10,7 +10,7 @@ from kipy.errors import KiCadError
 from kipy.geometry import Angle
 from kipy.proto.common.types.base_types_pb2 import KIID
 
-from .schematic import match_net, mm, natural, vec
+from .schematic import match_net, meet, mm, natural, vec
 from .session import Document, Edit, Problem, describe
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
@@ -500,8 +500,4 @@ def upright(x1, y1, x2, y2):
 
 def around(boxes):
     return min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)
-
-
-def meet(a, b):
-    return a[0] < b[2] - 1e-6 and b[0] < a[2] - 1e-6 and a[1] < b[3] - 1e-6 and b[1] < a[3] - 1e-6
 

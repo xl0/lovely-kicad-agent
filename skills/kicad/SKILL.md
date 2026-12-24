@@ -48,7 +48,7 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
     kc parts 'C*' U2         # reference, value, footprint, place on the board
     kc nets SDA '*USB*'      # nets and their pins
     kc look                  # a PNG of what the person sees, for each editor. Prints its path and area in mm: view the file
-    kc look U1 C3            # the board around these; `--sch`: the schematic
+    kc look U1 C3            # the board around these; `--sch`: the schematic. Or --area x1,y1,x2,y2
     kc look --all            # all of the board or, with `--sch`, the sheet. Also --sheet 2, --side back, --layers F.Cu,Edge.Cuts
     kc show U1 SCL           # zoom to, select and highlight in the person's editors: when you talk about a thing, show it
     kc highlight SCL         # without moving their view; `--off` ends it
@@ -57,7 +57,7 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 
 Python on standard input. `sch` and `pcb` are the open documents. One `with` block is one undo step: it is sent whole when
 the block ends, or not at all if anything in it fails. It prints what changed, for the schematic every pin whose net is
-another than before: read that, it shows shorts and lost connections.
+another than before: read that, it shows shorts and lost connections. A line with `!` says what a thing you placed lies on.
 
     kc py <<'EOF'
     with sch.edit('Decouple U2.1') as e:                # a 100n beside the supply pin: joined to the pin, and to ground
@@ -84,8 +84,8 @@ another than before: read that, it shows shorts and lost connections.
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad
   does something odd
 
-After an edit: `kc look` at it, and `kc undo` it if it came out badly (a KiCad without a window has no undo: `remove`, `move`).
-A drawing can be right electrically and unreadable. `kc undo` refuses when the person has changed something since: ask them.
+After an edit: `kc look` at it, and take it back if it came out badly. A drawing can be right electrically and unreadable.
+`kc undo` refuses when the person has changed something since: ask them.
 
 ## Check and hand over
 

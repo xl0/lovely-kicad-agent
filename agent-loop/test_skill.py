@@ -51,6 +51,25 @@ WIRES = '''
 with sch.edit('Spare pins') as e:
     e.wire('U5.17', 'U5.18')
     e.wire('U5.16', 'U5.15')
+    r = e.place('Device:R', at='U5.1', pin=2, angle=90, value='1K')
+print('free', sch.free(30, 20, near='U5.16'))
+'''
+COVERS = '''
+with sch.edit('Badly placed', sheet=2) as e:
+    d = e.place('Device:LED', at=(60.96, 113.03), angle=90, value='red')
+    r = e.place('Device:R', at=(152.4, 111.76), value='1K')
+    e.power('GND', d.pin(1))
+    e.wire(d.pin(2), (60.96, 107.95), r.pin(1))
+    e.wire(r.pin(1), (152.4, 118.11))
+with sch.edit('Out') as e: e.remove([d.ref, r.ref], stubs=True)
+'''
+BEYOND = '''
+with sch.edit('A label off the page', sheet=2) as e:
+    c = e.place('Device:C', at=(25.4, 12.7), value='100n')
+    e.label('VCC_PIC', c.pin(1), stub=2.54)
+    e.power('GND', c.pin(2))
+with sch.edit('Its value on itself', sheet=2) as e: e.text(c.ref, 'value', to=c.at)
+with sch.edit('Out') as e: e.remove(c.ref, stubs=True)
 '''
 TOO_FAR = '''
 with sch.edit('Too far', sheet=2) as e:
@@ -242,19 +261,29 @@ def steps(run, step):
     before = kc('py', stdin=STATE)
     r = kc('py', code=1, stdin=TOO_FAR)
     says('a wire that is no good is refused, with all of the block', r, 'nothing done', 'U1.7 to R22.1: a wire would be', 'e.label')
+    r = kc('py', stdin=COVERS)
+    says('what lies on something is told', r, "\n  ! D13: on wire 55.88,113.03 - 74.93,113.03, label 'VPP-MCLR'", '\n  ! R22: on wire 152.4,', '\n  ! wire 60.96,107.95 - 152.4,107.95: on U5')
+    run.check('and what does not is not', r.count('!') == 3, r)
+    r = kc('py', stdin=BEYOND)
+    says('what is off the page is told, and a text on its own part', r, "\n  ! label 'VCC_PIC': on the edge of the sheet or beyond",
+         '; its value on its own symbol or text')
+    run.check('and nothing else', r.count('!') == 2, r)
     r = kc('py', stdin=ADD_LED)
     says('parts that touch need no wire', r, 'no wire needed: R23.2 and R22.1 are connected already')
+    run.check('a ground at the pin of an LED covers nothing', '!' not in r, r)
     refs = repr(re.search('parts (.*)', r)[1].split())
     says('remove them and what they had', kc('py', stdin=TAKE_LED.replace('REFS', refs)), 'removed with', 'GND', 'wire')
     run.check('and the schematic is as it was', before == (r := kc('py', stdin=STATE)), f'{before}\nbut\n{r}')
     says('move texts', kc('py', stdin=TEXTS), 'U1 value at 101.6,50.3', 'value U1 at 183,113')
     r = kc('py', code=1, stdin=SHORT)
     says('a move that would connect others is refused', r, 'nothing done', 'R1 pin 2: Net-(D2-A) -> /VPP_ON')
-    step('drag', 'Schematic', lambda: run.check('move a part with its wires', (r := kc('py', stdin=DRAG)) == 'schematic: Move C9\n  C9 to 142.24,25.4', r))
+    step('drag', 'Schematic', lambda: run.check('move a part with its wires', (r := kc('py', stdin=DRAG)) ==
+                                                 'schematic: Move C9\n  C9 to 142.24,25.4\n  ! C9: its footprint on wire 142.24,29.21 - 142.24,31.75', r))
     step('move', 'PCB', lambda: says('move a part', kc('py', stdin=MOVE), 'R8 to 139.015,91.059'))
     step('capacitor', 'Schematic', lambda: says('add a capacitor', kc('py', stdin=CAPACITOR), 'C8.1: /pic_sockets/VCC_PIC', 'C8.2: GND'))
     says('electrical rules', kc('erc'), 'ERC: 0 errors')
     kc('look', '--sch', 'C8', '-o', f'{run.out}/look-c8-schematic.png')
+    says('a picture leaves no part out unsaid', kc('look', '--sch', 'C8', 'RV1', code=1), "RV1 is on sheet 'pic_programmer', not on 'pic_sockets'")
     says('sync tells first', kc('sync', '--dry'), 'Add C8')
     step('sync', 'PCB', lambda: says('sync', kc('sync'), 'to be placed: C8'))
     step('place', 'PCB', lambda: says('place it', kc('py', stdin=PLACE), 'C8 to 173,112'))
@@ -270,7 +299,8 @@ def steps(run, step):
     says('a via there closes it', kc('describe', 'Net-(Q2-C)'), 'routed: all joined')
     kc('look', 'C8', 'U1', '-o', f'{run.out}/look-c8-board.png')
     step('wires', 'Schematic', lambda: says('KiCad draws wires, no-connects go', kc('py', stdin=WIRES), '- the no-connect at 114.3,105.41',
-                                            '+ wire U5.17 to U5.18', '+ wire U5.16 to U5.15', 'U5.17: unconnected-(U5-RA0-Pad17) -> Net-(U5-RA0)'))
+                                            '+ wire U5.17 to U5.18', '+ wire U5.16 to U5.15', 'U5.17: unconnected-(U5-RA0-Pad17) -> Net-(U5-RA0)',
+                                            'U5.1: unconnected-(U5-RA2-Pad1) -> Net-(U5-RA2)', 'free (142.24, 91.44, 172.24, 111.44)'))
     run.check('pins in every orientation', not (r := kc('py', stdin=ORIENTATIONS, code=None)).count('Error'), r)
     run.check('pads and texts of turned and flipped parts', not (r := kc('py', stdin=FRAMES, code=None)).count('Error'), r)
     says('no BOM and placement file that contradict each other', kc('export', 'bom', 'pos', '-o', f'{run.out}/refused', code=1),

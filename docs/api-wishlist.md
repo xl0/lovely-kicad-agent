@@ -29,7 +29,11 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
 - **Design variants**: a job refuses a name it does not know, instead of exporting the default one; without a name all jobs take the
   same one. [`kc export` compares with `GetVariants`, and always sends a name, `< Default >` too.]
 - A variant's value for a field that the symbol has not is refused, not dropped in silence. [`SchematicEdit.set` looks first.]
-- **Whether a place is free**: a part placed over a wire, a label or another part is told by nobody. [`kc look`.]
+- **The room to draw in**: a sheet's size in mm (`GetPageSettings` has it only as a name, as A4), the inside of its frame, the
+  box of its title block. [`Schematic.free` has a table of sizes, and takes frame and title block to be as KiCad's default ones.]
+- **Which wires, pins and bodies cover each other**, as `GetTextOverlaps` has it for texts.
+  [`SchematicEdit._lying`, from the boxes of `GetItemBounds`, for what a block placed.]
+- `GetItemBounds` of all items has the markers of a check, `GetItems` has not. [Asked for with the items.]
 - The variant shown in `GetEditorView`, as in the selection's text. [Asked for with `GetCurrentVariant`.]
 
 ## 4. Undo

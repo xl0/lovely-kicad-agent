@@ -57,6 +57,8 @@ def sheet_area(schematic, targets, sheet):
         found = [p for p in schematic.parts(power=t.startswith('#')) if p.ref == t.partition('.')[0]]
         if found:
             sheet = sheet or found[0].sheet
+            if all(p.sheet.path.proto != sheet.path.proto for p in found):
+                raise Problem(f'{t} is on sheet {found[0].sheet.name!r}, not on {sheet.name!r}: a picture shows one sheet')
             for p in found:
                 if p.sheet.path.proto == sheet.path.proto:
                     ends = [q.at for q in p.pins] + [p.at]

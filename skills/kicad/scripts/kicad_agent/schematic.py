@@ -5,7 +5,7 @@ import re
 import uuid
 
 from kipy.geometry import Vector2
-from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType
+from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType, PageOrientation, PageSize
 from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SheetSymbol)
@@ -16,6 +16,10 @@ GRID = 1.27  # pins and wire ends lie on multiples of this
 OUT = {st.SPO_RIGHT: (-1, 0), st.SPO_LEFT: (1, 0), st.SPO_UP: (0, 1), st.SPO_DOWN: (0, -1)}  # a pin's way off its body
 TURN = {st.SSO_90: lambda x, y: (y, -x), st.SSO_180: lambda x, y: (-x, -y), st.SSO_270: lambda x, y: (-y, x)}
 ANGLES = {0: st.SSO_0, 90: st.SSO_90, 180: st.SSO_180, 270: st.SSO_270}
+PAGES = {getattr(PageSize, f'PS_{name}'): size for name, size in dict(  # landscape; else it is the person's own size
+    A5=(210, 148), A4=(297, 210), A3=(420, 297), A2=(594, 420), A1=(841, 594), A0=(1189, 841), GERBER=(812.8, 812.8),
+    ANSI_A=(279.4, 215.9), ANSI_B=(431.8, 279.4), ANSI_C=(558.8, 431.8), ANSI_D=(863.6, 558.8), ANSI_E=(1117.6, 863.6),
+    US_LETTER=(279.4, 215.9), US_LEGAL=(355.6, 215.9), US_LEDGER=(431.8, 279.4)).items()}
 SPIN = {(-1, 0): st.SLSS_LEFT, (1, 0): st.SLSS_RIGHT, (0, -1): st.SLSS_UP, (0, 1): st.SLSS_BOTTOM}
 
 APART = 'move and remove in blocks of their own; `kc undo` takes back both, if one `kc py` made them'  # what hangs loose is found before a move
@@ -199,6 +203,26 @@ class Schematic(Document):
             return own
         return {sheet_key(s): [] for *_, s in self.sheets()} | {k: [w for y in ys for w in words(y)] for k, ys in self.above().items()}
 
+    def free(self, width, height, near, sheet=None):
+        """(x1, y1, x2, y2) of the nearest free place of that size to `near`, a pin or a point (then name the `sheet`): clear of all
+        that is drawn, inside the frame, off the title block. The last two as in KiCad's own drawing sheet, as the API has no others."""
+        pin = self.pin(near) if isinstance(near, str) else near if isinstance(near, Pin) else None
+        x, y = pin.at if pin else near
+        scope = self.api.for_sheet(pin.sheet if pin else self.sheet(sheet))
+        w, h = page_size(scope)
+        taken = [(w - 120, h - 44, w, h)]
+        for b in scope.get_item_bounds(scope.get_items()):  # of all, it has the markers of a check too
+            p, s = b.full.position, b.full.size
+            taken.append((p.x_nm / 1e6 - GRID, p.y_nm / 1e6 - GRID, (p.x_nm + s.x_nm) / 1e6 + GRID, (p.y_nm + s.y_nm) / 1e6 + GRID))
+        step = 2 * GRID
+        places = [(i * step, j * step, i * step + width, j * step + height)
+                  for i in range(5, int((w - 12 - width) / step) + 1) for j in range(5, int((h - 12 - height) / step) + 1)]
+        places.sort(key=lambda p: math.dist((x, y), (min(max(x, p[0]), p[2]), min(max(y, p[1]), p[3]))))
+        for p in places:
+            if not any(meet(p, t) for t in taken):
+                return tuple(round(v, 2) for v in p)
+        raise Problem(f'no free place of {width:g} x {height:g} mm on that sheet')
+
     def edit(self, message, sheet=None):
         """with sch.edit('Add C9', sheet=2) as e: ... One undo step; see SchematicEdit."""
         return SchematicEdit(self, message, sheet)
@@ -241,7 +265,10 @@ class SchematicEdit(Edit):
         self._left = {}  # id of a removed part: (reference, where its pins were, take along what hangs there)
         self._moved = False
         self._pairs = []  # [(Pin or label, the same)] for KiCad to join
-        self._joined = set()  # where the pins are that get a wire, label or power symbol
+        self._joined = set()  # where the pins are that get a wire, label, power symbol or another part's pin
+        self._placed = set()  # ids of parts and labels that are placed, or whose texts are: `report` says what they lie on
+        self._texted = set()  # those of them with a text that `text` has put somewhere
+        self._drawn = []  # wires drawn by places: [(a, b)]
         self.renamed = {}  # net: its new name
 
     def _pin_nets(self):
@@ -326,6 +353,8 @@ class SchematicEdit(Edit):
             f.text.position = s.position  # all of them there: KiCad finds their places
         self._parts[part.ref, unit] = part
         self.create(s, self.scope)
+        self._placed.add(p.id.value)
+        self._joined |= {q.at for q in part.pins}
         self.changes.append(f'+ {part.ref} {part.value} ({part.lib}) at {part.at[0]:g},{part.at[1]:g}')
         return part
 
@@ -371,6 +400,7 @@ class SchematicEdit(Edit):
                 w.proto.id.value = str(uuid.uuid4())
                 w.start, w.end, w.type = vec(a), vec(b), st.SLT_WIRE
                 self.create(w, self.scope)
+                self._drawn.append((a, b))
         line = [p for p, before in zip(line, [None] + line) if p != before]
         self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) if len(line) > 1 else
                             f'no wire needed: {" and ".join(map(str, points))} touch at {line[0][0]:g},{line[0][1]:g}')
@@ -434,6 +464,7 @@ class SchematicEdit(Edit):
         item.text.value = net
         item.spin_style = SPIN[out or (1, 0)]
         self.create(item, self.scope)
+        self._placed.add(item.id.value)
         self.changes.append(f'+ {kind} label {net} at {p[0]:g},{p[1]:g}')
         return item
 
@@ -507,6 +538,8 @@ class SchematicEdit(Edit):
         if field.lower() not in own:
             part.item.user_fields = users
         self.update(part.item, self.scope)
+        self._placed.add(part.item.id.value)
+        self._texted.add(part.item.id.value)
         x, y = mm(f.text.position)
         self.changes.append(f'{part.ref} {field} at {x:g},{y:g}' + ('' if f.visible else ', hidden'))
 
@@ -574,6 +607,7 @@ class SchematicEdit(Edit):
                     '. Another place, or `nets=True` if that is meant')
 
         self.then(request, items, scope)
+        self._placed |= {i.id.value for i in items}
         self._moved = True
         for s in items:  # as KiCad will do, for what follows in the block
             s.position += d
@@ -589,6 +623,7 @@ class SchematicEdit(Edit):
             self._on(self._part(r).sheet)
         scope = self.scope
         self.then(lambda: scope.autoplace_fields(items), items, scope)
+        self._placed |= {i.id.value for i in items}
         self.changes.append(f'texts of {" ".join(map(describe, items))} placed anew')
 
     def remove(self, what, stubs=False):
@@ -674,6 +709,104 @@ class SchematicEdit(Edit):
                 and not (self._before[p] or 'unconnected-').startswith('unconnected-')]
         if lost:
             self.changes.append('no longer connected: ' + ', '.join(sorted(lost, key=natural)))
+        if self._placed or self._drawn:
+            self.changes += self._lying()
+
+    def _lying(self):
+        """A line for each part, label or drawn wire of this block that lies on something, or whose texts do."""
+        items = {i.id.value: i for i in self._scope.get_items()}
+        every = self._scope.get_item_bounds()  # has the markers of a check too
+        bounds = {b.id.value: b for b in every if isinstance(items.get(b.id.value), (SchematicSymbolInstance, SheetSymbol))}
+        wires = [(mm(i.start), mm(i.end)) for i in items.values() if isinstance(i, SchematicLine) and i.type == st.SLT_WIRE]
+        found = {}  # name: {which text of it, '' for itself: {what it lies on: None}}
+
+        def name(key):
+            i = items[key]
+            if isinstance(i, SchematicSymbolInstance):
+                return i.reference + (f' {i.value}' if i.reference.startswith('#') else '')
+            return f'label {i.text.value!r}' if isinstance(i, (LocalLabel, GlobalLabel, HierarchicalLabel)) else describe(i)
+
+        def on(who, what, text=''):
+            found.setdefault(who, {}).setdefault(text, {})[what] = None
+
+        def body(key, less):
+            p, s = bounds[key].body.position, bounds[key].body.size
+            return p.x_nm / 1e6 + less, p.y_nm / 1e6 + less, (p.x_nm + s.x_nm) / 1e6 - less, (p.y_nm + s.y_nm) / 1e6 - less
+
+        def pins(key):
+            """[(the end of a pin, its way out, the box of its line)]. The line is a point if the body reaches past the end."""
+            x0, y0, x1, y1 = body(key, 0)
+            for p in bounds[key].pins:
+                if not p.hidden:
+                    x, y = p.position.x_nm / 1e6, p.position.y_nm / 1e6
+                    root = {(-1, 0): (max(x, x0), y), (1, 0): (min(x, x1), y),
+                            (0, -1): (x, max(y, y0)), (0, 1): (x, min(y, y1))}[p.direction_x, p.direction_y]
+                    yield (round(x, 4), round(y, 4)), (p.direction_x, p.direction_y), box((x, y), root)
+
+        def through(wire, key):
+            """Whether a wire runs through a body: not one that leaves a pin inside its box, as that of an LED."""
+            a, b = wire
+            leaves = any(p == q and (r[0] - p[0]) * d[0] + (r[1] - p[1]) * d[1] > 0 for p, d, _ in pins(key) for q, r in ((a, b), (b, a)))
+            return meet(box(a, b), body(key, 0.2)) and not leaves
+
+        def told(wire):
+            return 'wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in wire)
+
+        placed = [k for k in items if k in self._placed]
+        width, height = page_size(self._scope)
+        for b in every:
+            p, s = b.full.position, b.full.size
+            if b.id.value in placed and (min(p.x_nm, p.y_nm) < 0 or p.x_nm + s.x_nm > width * 1e6 or p.y_nm + s.y_nm > height * 1e6):
+                on(name(b.id.value), 'the edge of the sheet or beyond')
+        for k in placed:
+            if k not in bounds:
+                continue
+            own = {end: line for end, _, line in pins(k)}
+            for w in wires:
+                if through(w, k):
+                    on(name(k), told(w))
+                elif any(meet(box(*w), line) for line in own.values()):
+                    on(name(k), told(w), 'pins')
+            for o in bounds:
+                if o == k or o in placed and placed.index(o) < placed.index(k):
+                    continue
+                if meet(body(k, 0.5), body(o, 0.5)):
+                    on(name(k), name(o))
+                elif any(meet(body(k, 0.2), line) and end not in own for end, _, line in pins(o)):
+                    on(name(k), f'the pins of {name(o)}')
+                elif any(meet(body(o, 0.2), line) for line in own.values()):
+                    on(name(k), name(o), 'pins')
+        for w in self._drawn:
+            for k in bounds:
+                if k not in placed and through(w, k):
+                    on(told(w), name(k))
+        for o in self._scope.get_text_overlaps([items[k] for k in placed]) if placed else ():
+            own, other = o.item.value, o.other_item.value
+            if own == other:  # some symbols are made so: only what this block did
+                if own in self._texted:
+                    on(name(own), 'its own symbol or text', o.field.lower())
+            elif own in placed:
+                text = f' {o.other_field or "text"} {o.other_text!r}' if o.other_text and other in bounds else ''
+                on(name(own), name(other) + text, o.field.lower())
+            else:
+                on(name(other), name(own) + (f' {o.field} {o.text!r}' if o.field else ''), o.other_field.lower())
+        return [f'! {who}: ' + '; '.join((f'its {text} on ' if text else 'on ') + ', '.join(whats) for text, whats in sorted(texts.items()))
+                for who, texts in found.items()]
+
+
+def page_size(scope):
+    """(width, height) of a sheet's page."""
+    page = scope.get_page_settings()
+    w, h = PAGES[page.page_size] if page.page_size in PAGES else mm(page.user_page_size)
+    return (h, w) if page.orientation == PageOrientation.PO_PORTRAIT else (w, h)
+
+
+def box(a, b):
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
+
+
+def meet(a, b):
+    return a[0] < b[2] - 1e-6 and b[0] < a[2] - 1e-6 and a[1] < b[3] - 1e-6 and b[1] < a[3] - 1e-6
 
 
 def inside(p, a, b):
