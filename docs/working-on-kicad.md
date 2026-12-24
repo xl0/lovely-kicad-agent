@@ -13,6 +13,7 @@ net names, no pictures. Examples and tests that stay use KiCad's demos.
 - New API requests go into `api/proto`, next to their kind, both editors where it makes sense. Say in the message's
   comment what it returns and when it fails. Python wrappers: write them as you'd want them in your report or in a file in
   your worktree; `kicad-python/` belongs to the port's agent. Generate protocol files for your tests from your own tree.
+- An issue is named by its full link, in comments and tests too: https://gitlab.com/kicad/code/kicad/-/work_items/26358.
 - Never touch editor objects off the main thread; nothing may dangle when a document or window closes; a failed request
   changes nothing. A document must never be lost or damaged: that outranks every feature.
 - Build: `build/build.sh kicad-<name> <name>` (on the build host, result in `dist/<name>`; `--test qa_...` runs unit tests).
