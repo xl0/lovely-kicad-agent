@@ -30,8 +30,9 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
 
 - **Without a window** there is none. [Reverse edits; `kc stop --discard`.]
 - **Why** an undo was refused, as fields: whose the change on top is, and its id. [Read from the message's words.]
-- An update from the schematic (`UpdateBoardFromSchematic`) and `RefillZones` return no commit id. [Taken from
-  `GetUnsavedChanges`, newest first: wrong if the person changes something in between.]
+- An update from the schematic (`UpdateBoardFromSchematic`) and `RefillZones` return no commit id (coming on `live`: the
+  update returns `commit_id`; to `RefillZones` the client gives one). [Taken from `GetUnsavedChanges`, newest first: wrong
+  if the person changes something in between.]
 
 ## 5. Zones
 

@@ -80,10 +80,10 @@ A person and an agent in one bed at the same time, 10 s. The person is a viewer 
 
     skills/kicad/.venv/bin/python agent-loop/live_test.py dist/live --source kicad-live [--only NAME,...] [--keep]
 
-An agent beside a person in an open KiCad: undo from both sides, who made the unsaved changes, keys after a job, jobs on the
-open document, copper after a net rename, zones refilled in a commit, a commit saved and then dropped, a server stopped
-during a check, highlighting, what the editor shows, answers while KiCad is behind or minimised. On copies of KiCad's demos,
-about 7 minutes; tests named `w_*` open a bed, one at a time.
+An agent beside a person in an open KiCad: undo from both sides, who made the unsaved changes (or KiCad on opening), undo by
+the ids of updates and fills, keys after a job, jobs on the open document, copper after net renames and splits, zones refilled
+in a commit, a commit saved and then dropped, a server stopped during a check, highlighting, what the editor shows, answers
+while KiCad is behind or minimised. On copies of KiCad's demos, about 8 minutes; tests named `w_*` open a bed, one at a time.
 `--source` is the tree the build was made from, for its protocol; the default is `kicad`. On `dist/upstream`,
 `--only rename_nets_headless` shows the fault: the plain rename passes, the one with pads changing sides fails.
 

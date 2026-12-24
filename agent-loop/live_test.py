@@ -7,7 +7,7 @@ PREFIX is an installed KiCad (dist/agent). Tests named w_* open windows in a bed
 `kicad-cli api-server`, all on scratch copies of KiCad's demos. The Python bindings are generated from the api/proto of
 the KiCad source TREE, into the scratch directory.
 """
-import argparse, atexit, os, re, shutil, subprocess, sys, tempfile, threading, time, traceback
+import argparse, atexit, os, random, re, shutil, subprocess, sys, tempfile, threading, time, traceback, uuid
 from collections import Counter
 from pathlib import Path
 
@@ -43,14 +43,17 @@ def bindings():
 bindings()
 import kipy                                                                                             # noqa: E402
 from google.protobuf.empty_pb2 import Empty                                                             # noqa: E402
-from kipy.board_jobs import PlotSettings                                                                # noqa: E402
+from kipy.annotation import ForwardAnnotationSettings                                                   # noqa: E402
+from kipy.board_jobs import PlotSettings                                                               # noqa: E402
 from kipy.board_types import BoardSegment                                                               # noqa: E402
 from kipy.errors import ApiError                                                                        # noqa: E402
 from kipy.geometry import Vector2                                                                       # noqa: E402
-from kipy.proto.board.board_tasks_pb2 import StartDrcTask                                               # noqa: E402
+from kipy.proto.board.board_commands_pb2 import NetlistMatchMode, RefillZones                           # noqa: E402
+from kipy.proto.board.board_tasks_pb2 import StartDrcTask                                             # noqa: E402
 from kipy.proto.board.board_types_pb2 import BoardLayer                                                 # noqa: E402
 from kipy.proto.common import tasks_pb2 as tasks                                                        # noqa: E402
 from kipy.proto.common.commands import editor_commands_pb2 as ec, project_commands_pb2 as pc            # noqa: E402
+from kipy.proto.common.envelope_pb2 import ApiStatusCode                                                # noqa: E402
 from kipy.proto.common.types import base_types_pb2 as bt                                                # noqa: E402
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType                                           # noqa: E402
 from kipy.proto.schematic.schematic_tasks_pb2 import StartErcTask                                       # noqa: E402
@@ -146,12 +149,12 @@ class Server(Api):
 
 class Bed(Api):
     """KiCad with both editors on a hidden display, on a copy of a project"""
-    def __init__(self, project):
+    def __init__(self, project, *options):
         self.name = f'lt{os.getpid()}'
         self.beds = SCRATCH / 'b'
         self.env = dict(os.environ, KICAD_BEDS=str(self.beds), KICAD_AGENT_PREFIX=PREFIX)
         with open(SCRATCH / 'up.log', 'w') as log:
-            subprocess.run(['python3', REPO / 'agent-loop/bed.py', 'up', DEMOS / project, '--name', self.name],
+            subprocess.run(['python3', REPO / 'agent-loop/bed.py', 'up', DEMOS / project, '--name', self.name, *options],
                            env=self.env, check=True, stdout=log, stderr=log)
         super().__init__(self.beds / self.name / 'tmp/kicad/api.sock')
 
@@ -349,13 +352,24 @@ def commit_ends_with_client():
 
 def quit_during_drc():
     """Nobody is left waiting for a server that ended while it worked for them"""
+    for stays in (True, False):
+        check_quit_during_drc(stays)
+
+
+def check_quit_during_drc(stays):
+    """With stays=False, the client that ends the server disconnects at once"""
     s = Server(LARGE)
     try:
         s.open(bt.DOCTYPE_PCB)
         other = Api(s.socket, 'other')
         other.k.ping()
         token = s.send(StartDrcTask(board=s.board._doc), tasks.StartTaskResponse).token
-        quitting = threading.Thread(target=lambda: other.send(pc.QuitServer(force=True)))
+
+        def end_it():
+            other.send(pc.QuitServer(force=True))
+            if not stays:
+                other.k.close()
+        quitting = threading.Thread(target=end_it)
         quitting.start()
         begin, answer = time.time(), 'none'
         while time.time() - begin < 30:
@@ -367,7 +381,7 @@ def quit_during_drc():
             except ApiError as e:
                 answer = str(e)
                 break
-            time.sleep(0.1)
+            time.sleep(0.2)             # As kicad-python does
         check(time.time() - asked < 20 and ('not ready' in answer or answer == 'the result'), f'the client of the DRC got {answer!r}')
         quitting.join()
         check(s.process.wait(20) == 0, 'the server ended with exit code 0')
@@ -387,6 +401,10 @@ def check_saved_then_dropped(api, doc, edit, file, save, end):
     check('0.812345' in file.read_text(), 'the open commit was saved')
     if end == 'drop':
         own.drop_commit(commit)
+    elif end == 'undo':
+        own.push_commit(commit, 'saved early')
+        api.undo(doc, message='saved early')
+        check(api.unsaved(doc).other_api_changes, 'undone, it still counts as a change by the API')
     else:
         client.k.close()
         time.sleep(0.5)
@@ -611,7 +629,7 @@ def w_saved_then_dropped():
             time.sleep(1)
         board = b.board
         file = next((b.beds / b.name / 'files').rglob('*.kicad_pcb'))
-        for end in ('drop', 'disconnection'):
+        for end in ('drop', 'disconnection', 'undo'):
             check_saved_then_dropped(b, board, widen, file, save, end)
     finally:
         b.close()
@@ -737,6 +755,224 @@ def w_rename_nets():
             b.key('ctrl+y')
             check(copper_nets(board) == after, 'ctrl+y redoes it')
             check(pad_nets() == pads_after, 'for the pads too')
+    finally:
+        b.close()
+
+
+def small_board(name, parts, copper):
+    """A project with a board of our own, of parts with one pad: {reference: (net, x, y)}.  Library T has footprints R and S"""
+    project = SCRATCH / name / Path(SMALL).parent
+    shutil.copytree(DEMOS / Path(SMALL).parent, project)
+
+    def pad(size, net=''):
+        return f'(pad "1" smd rect (at 0 0) (size {size} {size}) (layers "F.Cu"){net})'
+    items = [f'(footprint "T:R" (layer "F.Cu") (at {x} {y}) (property "Reference" "{part}" (at 0 0) (layer "F.SilkS"))'
+             + pad(1, f' (net "{net}")') + ')' for part, (net, x, y) in parts.items()]
+    head = '(version 20260206) (generator "pcbnew") (generator_version "10.0")'
+    (project / (Path(SMALL).stem + '.kicad_pcb')).write_text(
+        f'(kicad_pcb {head} (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (5 "F.SilkS" user) (25 "Edge.Cuts" user))\n'
+        + '\n'.join(items + copper) + ')\n')
+    (project / 'T.pretty').mkdir()
+    for footprint_name, size in (('R', 1), ('S', 1.5)):
+        (project / f'T.pretty/{footprint_name}.kicad_mod').write_text(
+            f'(footprint "{footprint_name}" {head} (layer "F.Cu") (property "Reference" "REF**" (at 0 0) (layer "F.SilkS"))'
+            f' {pad(size)})\n')
+    (project / 'fp-lib-table').write_text('(fp_lib_table (version 7) (lib (name "T") (type "KiCad")'
+                                          ' (uri "${KIPRJMOD}/T.pretty") (options "") (descr "")))\n')
+    return project / Path(SMALL).name
+
+
+def small_zone(net, layer, x1, y1, x2, y2):
+    return (f'(zone (net "{net}") (layer "{layer}") (hatch edge 0.5) (fill yes)'
+            f' (polygon (pts (xy {x1} {y1}) (xy {x2} {y1}) (xy {x2} {y2}) (xy {x1} {y2}))))')
+
+
+def import_small(board, directory, parts, **options):
+    """Update from a netlist of parts with one pin: {reference: (net, footprint)}"""
+    nets = sorted({net for net, _ in parts.values()})
+    path = directory / 'new.net'
+    path.write_text('(export (version "E") (components {}) (nets {}))'.format(
+        ' '.join(f'(comp (ref "{part}") (value "1") (footprint "T:{name}"))' for part, (_, name) in parts.items()),
+        ' '.join(f'(net (code "{i + 1}") (name "{net}") '
+                 + ' '.join(f'(node (ref "{part}") (pin "1"))' for part, (on, _) in parts.items() if on == net) + ')'
+                 for i, net in enumerate(nets))))
+    return board.import_netlist(str(path), match_mode=NetlistMatchMode.NMM_REFERENCE, **options)
+
+
+def split_net_and_other_footprints():
+    """Two of five parts leave a net and get another footprint too: copper around them goes with them"""
+    parts = {'R1': ('/A', 10, 10), 'R2': ('/A', 20, 10), 'R3': ('/A', 30, 10), 'R4': ('/A', 10, 40), 'R5': ('/A', 20, 40)}
+    project = small_board('split', parts, [
+        small_zone('/A', 'F.Cu', 5, 35, 25, 45), '(via (at 15 40) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "/A"))',
+        '(segment (start 10 10) (end 20 10) (width 0.2) (layer "F.Cu") (net "/A"))'])
+    s = Server(project)
+    try:
+        s.open(bt.DOCTYPE_PCB)
+        s.board.refill_zones()
+        after = {part: ('/C', 'S') if part in ('R4', 'R5') else ('/B', 'R') for part in parts}
+        dry = import_small(s.board, s.dir, after, dry_run=True)
+        check('zone' in dry.report and all('to /C' in l for l in dry.report.splitlines() if 'opper zone' in l or 'via' in l),
+              'the dry run says that zone and via go to /C')
+        import_small(s.board, s.dir, after)
+        check(sorted(copper_nets(s.board).values()) == ['/B', '/C', '/C'], 'and they do, and the track to /B')
+        check(footprint(s.board, 'R4').definition.id.name == 'S', 'with the other footprints')
+    finally:
+        s.close()
+
+
+def plane_before_its_parts():
+    """A zone that is drawn before the parts of its net are on the board"""
+    s = Server(small_board('plane', {}, [small_zone('/GND', 'B.Cu', 0, 0, 50, 50)]))
+    try:
+        s.open(bt.DOCTYPE_PCB)
+        for dry_run in (True, False):
+            report = import_small(s.board, s.dir, {'R1': ('/GND', 'R'), 'R2': ('/GND', 'R')}, dry_run=dry_run).report
+            assert 'R1' in report
+            check('no pads connected' not in report, f'no warning about it with dry_run={dry_run}')
+        check(list(copper_nets(s.board).values()) == ['/GND'], 'it is on its net')
+    finally:
+        s.close()
+
+
+def w_updates_undone_and_redone():
+    """Updates that rename nets, undone and redone in any order: everything is on the net it was on.
+    With few nets, so that the numbers of those that come back are often taken"""
+    named = ['/A', '/B', '/C', '/D']
+    parts = {f'R{2 * i + end}': (net, 10 * end, 10 * i) for i, net in enumerate(named) for end in (1, 2)}
+    copper = []
+    for i, net in enumerate(named):
+        y = 10 * i
+        copper += [f'(segment (start 10 {y}) (end 20 {y}) (width 0.2) (layer "F.Cu") (net "{net}"))',
+                   f'(via (at 15 {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "{net}"))',
+                   small_zone(net, 'B.Cu', 9, y - 2, 21, y + 2)]
+    b = Bed(small_board('few-nets', parts, copper))
+    try:
+        board = b.board
+
+        def nets():
+            return copper_nets(board) | {p.id.value: p.net.name for p in board.get_pads()}
+
+        def renamed(names):
+            return import_small(board, b.beds / b.name / 'files',
+                                {part: (names[net], 'R') for part, (net, _, _) in parts.items()}).proto.commit_id
+        rng, steps = random.Random(1), Counter()
+        # The first run loses a net where one that comes back gets a number that is taken
+        for run, plan in enumerate([('update', 'undo', 'redo', 'update', 'undo')]
+                                   + [rng.choices(('update', 'undo', 'redo'), k=12) for _ in range(20)]):
+            if run:
+                board.revert()          # Numbered from the start again
+            states, now = [({n: n for n in named}, nets(), None)], 0
+            assert sorted(states[0][1].values()) == sorted(5 * named)
+            for step, what in enumerate(plan):
+                if what == 'undo' and now > 0:
+                    b.undo(board, id=states[now][2])
+                    now -= 1
+                elif what == 'redo' and now + 1 < len(states):
+                    now += 1
+                    b.redo(board, id=states[now][2])
+                else:
+                    what = 'update'
+                    old, before, _ = states[now]
+                    names = {n: f'{n}_U{step}' if n == named[0] or run and rng.random() < 0.5 else old[n] for n in named}
+                    commit = renamed(names)
+                    now += 1
+                    exchanged = {old[n]: names[n] for n in named}
+                    states[now:] = [(names, {i: exchanged.get(net, net) for i, net in before.items()}, commit)]
+                steps[what] += 1
+                expected, is_now = states[now][1], nets()
+                wrong = [(net, is_now.get(i)) for i, net in expected.items() if net != is_now.get(i)]
+                assert not wrong, f'{len(wrong)} items on another net in run {run}, {plan[:step + 1]}: {wrong[:5]}'
+        check(len(steps) == 3, f'nothing lost its net in {dict(steps)}')
+    finally:
+        b.close()
+
+
+def w_updates_and_fills_have_ids():
+    """The undo steps of an update from the schematic and of a fill can be told from others by their ids"""
+    b = Bed(SMALL)
+    try:
+        board = b.board
+        board.remove_items(footprint(board, 'R8'))
+        dry = ForwardAnnotationSettings()
+        dry.dry_run = True
+        check(not b.k.update_board_from_schematic(dry).HasField('commit_id'), 'a dry run has none')
+        update = b.k.update_board_from_schematic()
+        check(update.new_footprint_count == 1 and update.commit_id == b.unsaved(board).changes[0].id, 'an update tells its id')
+        move(board, 'R9', 1_000_000)
+        refused(lambda: b.undo(board, id=update.commit_id), 'not the next')
+        b.undo(board, id=b.unsaved(board).changes[0].id)
+        b.undo(board, id=update.commit_id)
+        check(not any(f.reference_field.text.value == 'R8' for f in board.get_footprints()), 'and is undone by it')
+        check(not b.k.update_board_from_schematic(dry).HasField('commit_id'), 'still none')
+
+        for zones in ([], [z.id for z in board.get_zones()]):
+            fill = RefillZones(zones=zones)
+            fill.board.CopyFrom(board._doc)
+            fill.commit_id.value = str(uuid.uuid4())
+            move(board, 'R9', 1_000_000)
+            before = fills(board)
+            b.send(fill)
+            wait(lambda: not_busy(lambda: b.unsaved(board).changes[0].id == fill.commit_id), 'the fill')
+            check(fills(board) != before and not b.unsaved(board).other_api_changes, 'a fill has the id it was given')
+            b.undo(board, id=fill.commit_id)
+            check(fills(board) == before, 'and is undone by it')
+        fill.commit_id.value = 'fill'
+        refused(lambda: b.send(fill), 'not a valid commit_id')
+    finally:
+        b.close()
+
+
+def not_busy(call):
+    try:
+        return call()
+    except ApiError as e:
+        if e.code != ApiStatusCode.AS_BUSY:
+            raise
+
+
+def w_changes_on_opening():
+    """What KiCad repairs or migrates when it opens a file is neither the person's work nor a client's"""
+    s = Server('complex_hierarchy/complex_hierarchy.kicad_pro')
+    try:
+        for kind, document in ((bt.DOCTYPE_PCB, 'board'), (bt.DOCTYPE_SCHEMATIC, 'sch')):
+            s.open(kind)
+            check(not s.unsaved(getattr(s, document)).other_api_changes, f'nothing without a window: {document}')
+    finally:
+        s.close()
+    b = Bed('complex_hierarchy/complex_hierarchy.kicad_pro')
+    try:
+        board = b.board
+
+        def only_on_opening():
+            for doc in (board, b.sch):
+                u = b.unsaved(doc)
+                check(not u.api_change_count and not u.user_change_count and not u.other_api_changes
+                      and not u.other_user_changes and all(c.on_opening for c in u.changes),
+                      f'nobody changed the {type(doc).__name__}: {[c.message for c in u.changes]}')
+            return b.unsaved(board).changes
+        changes = only_on_opening()
+        check(len(changes) == 1, 'the board has a change')
+        refused(lambda: b.undo(board, message=changes[0].message), 'by KiCad on opening the file')
+        board.revert()
+        check(len(only_on_opening()) == 1, 'also when a client asked for the file')
+        part = board.get_footprints()[0].reference_field.text.value
+        move(board, part, 1_000_000)
+        u = b.unsaved(board)
+        check([(c.by_api, c.on_opening) for c in u.changes] == [(True, False), (False, True)]
+              and (u.api_change_count, u.user_change_count) == (1, 0), 'a client\'s change beside it')
+        b.undo(board, id=u.changes[0].id)
+        board.save()
+        u = b.unsaved(board)
+        check(not u.changes and not u.other_opening_changes, 'saved')
+    finally:
+        b.close()
+    # Settings that are kept in the project since KiCad 6
+    b = Bed(small_board('outdated', {}, ['(setup (user_trace_width 0.3) (defaults (edge_clearance 0.5)))']),
+            '--keep-format')
+    try:
+        u = b.unsaved(b.board)
+        check(u.other_opening_changes and not (u.changes or u.other_api_changes or u.other_user_changes),
+              f'the same for what KiCad converts without an undo step: {str(u).split()}')
     finally:
         b.close()
 
@@ -957,10 +1193,12 @@ def w_answers_in_any_window_state():
 
 
 TESTS = [rename_nets_headless, jobs_use_open_document, quit_server, quit_during_drc, commit_ends_with_client,
-         saved_then_dropped, whole_hierarchy, refill_in_commit_headless, w_jobs_use_open_document, w_keys_after_jobs,
+         saved_then_dropped, whole_hierarchy, refill_in_commit_headless, split_net_and_other_footprints,
+         plane_before_its_parts, w_jobs_use_open_document, w_keys_after_jobs,
          w_undo_commits, w_user_changes_counted, w_saved_then_dropped, w_unsaved_changes_of_the_person,
-         w_undo_in_symbol_editor, w_refill_in_commit, w_rename_nets, w_undo_removed_footprint, w_view, w_checks_are_quick,
-         w_answers_in_any_window_state]
+         w_undo_in_symbol_editor, w_refill_in_commit, w_rename_nets, w_updates_undone_and_redone,
+         w_updates_and_fills_have_ids, w_changes_on_opening,
+         w_undo_removed_footprint, w_view, w_checks_are_quick, w_answers_in_any_window_state]
 
 failed = []
 for test in TESTS:
