@@ -43,12 +43,14 @@ Decisions (user, 2026-12-23):
 - [ ] One branch with everything, `next`: has `ide`, `schedit`, `live`, `files`, `fastsave` with the reviews' fixes, and the
       bug-fix project's. Tested as a whole before each publication (`agent-loop/all.sh`). To come: transactions (then `next`
       is for real boards); `route` when its last review finds no connection taken apart; then `pairs`
+- [ ] Move `next` onto the bug-fix project's shortened fixes (same fixes, less code), in one go once the open branches are in.
+      Until then its new `fixes` is not merged into ours
 - [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
-- [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed; the board's half on `agent` isn't merged):
-      an agent's edit is one moment for the person. 1. (built, review's findings being mended) A whole edit in one request, all or nothing, refused if the person changed
-      one of its items meanwhile. 2. A lock while a client keeps a commit open: banner, Take over, ends by itself. 3. Long work,
-      as routing, on a copy, applied by 1. Design in `docs/transactions.md`
+- [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed): an agent's edit is one moment for the
+      person. 1. (built, second review's findings being mended) A whole edit in one request, all or nothing, refused if the person
+      changed one of its items meanwhile. 2. The agent is told what the person changed between its edits. No lock (user, 25 Dec):
+      single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router for a whole board (`agent-loop/routing`, to be `router/`, built into the install), chosen
       over KiCad's one by one and Freerouting. KiCad gives it the resolved rules (branch `rules`). To do: vias without a reason,
       widths by current, pairs first and with a way back, matched groups. Pairs and lengths by KiCad: branch `pairs`
@@ -57,7 +59,7 @@ Decisions (user, 2026-12-23):
 - [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
       isn't enough: each part of it is a new way to lose work
-- [ ] `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
+- [x] `OpenEditor` opens unattended: no dialogs, refuses with the reason while there is something to recover
 - [ ] All of it together on a copy of a real board
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
 - [x] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
