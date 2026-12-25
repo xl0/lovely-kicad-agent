@@ -36,8 +36,9 @@ def take_up(board, ids):
         board.remove_items(items)
 
 
-def lay_pair(board, names, layers=(), seconds=None):
-    """Joins the pads of a pair (P, N), the nearest first. Returns what went wrong, a line each, and the ids that were in the way"""
+def lay_pair(board, names, ignore_zones=False, seconds=None):
+    """Joins the pads of a pair (P, N), the nearest first. By default no zone is cut apart. Returns what went wrong, a line each, and the ids
+    that were in the way"""
     pads = [p for p in board.get_pads() if p.net.name == names[0]]
     group = {p.id.value: i for i, p in enumerate(pads)}
     wrong, blocking = [], set()
@@ -45,7 +46,7 @@ def lay_pair(board, names, layers=(), seconds=None):
         old, new = group[a.id.value], group[b.id.value]
         if old == new:
             continue
-        command = pb.RouteDiffPair(layers=layers)
+        command = pb.RouteDiffPair(ignore_zones=ignore_zones)
         command.header.document.CopyFrom(board.document)
         command.start.item.CopyFrom(a.id)
         command.end.item.CopyFrom(b.id)
@@ -72,10 +73,9 @@ def net_lengths(board, nets):
 
 
 @contextlib.contextmanager
-def cleared(board, bare, zones=True):
-    """The board as RouteDiffPair should see it. It refuses to cut a zone apart, but here the router joins the pieces: so the zones are away
-    for that long, unless `zones` is False. And it does not know that solder bridges what is laid bare: so the places `bare` [(layer, outline in mm)] are kept out"""
-    zones = [z for z in board.get_zones() if z.proto.type == bt.ZT_COPPER] if zones else []
+def kept_bare(board, bare):
+    """RouteDiffPair does not know that solder bridges what is laid bare: for that long the places `bare` [(layer, outline in mm)] are kept out.
+    Fills the zones after it"""
     areas = []
     for layer, outline in bare:
         z = bt.Zone(type=bt.ZT_RULE_AREA, layers=[layer], name='kept bare')
@@ -85,16 +85,12 @@ def cleared(board, bare, zones=True):
             line.nodes.add().point.CopyFrom(Vector2.from_xy(round(x * MM), round(y * MM)).proto)
         line.closed = True
         areas.append(Zone(z))
-    if zones:
-        board.remove_items(zones)
     kept_out = board.create_items(areas) if areas else []
     try:
         yield
     finally:
         if kept_out:
             board.remove_items(kept_out)
-        if zones:
-            board.create_items(zones)
         refill(board)
 
 
@@ -102,7 +98,7 @@ def lay_all(board, pairs, route, judged, bare=(), tell=print, rounds=ROUNDS, sec
     """Lays the pairs [(P, N)] and then all that `route` lays.
 
     route(gone, laid, k, soft): runs the router for all nets but the pairs, with these as in boardio.snapshot; returns the path of its
-    result and {number: net}. judged(): KiCad's markers by what they are about. bare: see `cleared`. seconds: for the
+    result and {number: net}. judged(): KiCad's markers by what they are about. bare: see `kept_bare`. seconds: for the
     rounds; none begins after that. Returns the pairs that are not whole, the number of open lines, and the last result of the router on the board."""
     of = {n: p for p in pairs for n in p}
     was, before, lines, best, result = set(copper(board)), judged(), {}, None, None
@@ -141,13 +137,13 @@ def lay_all(board, pairs, route, judged, bare=(), tell=print, rounds=ROUNDS, sec
     first, hopeless = set(), set()  # nets that go before the pairs; pairs that find no way though nothing could be moved for them
 
     def settle(queue):
-        """Lays these pairs, now without heed to the zones. What is in the way of one gives way: other pairs come after it, the nets are
+        """Lays these pairs, now without heed to the zones: the router joins the pieces. What is in the way of one gives way: other pairs come after it, the nets are
         the router's again"""
         queue, turns = list(queue), collections.Counter()
-        with cleared(board, bare):
+        with kept_bare(board, bare):
             for pair in queue:  # grows
                 turns[pair] += 1
-                wrong, blocking = lay_pair(board, pair)
+                wrong, blocking = lay_pair(board, pair, True)
                 if wrong and turns[pair] < 3:
                     now = copper(board)
                     nets = {now[i].net.name for i in blocking - was if i in now} - set(pair)
@@ -161,11 +157,11 @@ def lay_all(board, pairs, route, judged, bare=(), tell=print, rounds=ROUNDS, sec
                     queue += give
                     take_up(board, of_nets(board, nets) - was)
                     first.difference_update(nets)
-                    wrong, _ = lay_pair(board, pair)
+                    wrong, _ = lay_pair(board, pair, True)
                     tell(f'  {pair[0]}: {", ".join(sorted(nets))} gave way, ' + ('; '.join(wrong) or 'laid'))
 
     # By name: neighbours there are mostly neighbours on the board. First with the zones, which keeps pairs from walling pads in
-    with cleared(board, bare, False):
+    with kept_bare(board, bare):
         refused = [pair for pair in sorted(pairs) if lay_pair(board, pair, seconds=SHORT)[0]]
     if refused:
         settle(refused)

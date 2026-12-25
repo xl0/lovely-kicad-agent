@@ -61,9 +61,9 @@
     `bin/kicad-router` and lays the result; `pairs.py` has KiCad lay differential pairs (`--pairs`), with a way back: the router
     names the pair in the way, which is laid again elsewhere, until two rounds gain nothing. Nets of one length (`--match`) are
     laid first, 1 mm apart, and drawn out by KiCad's `MatchLengths`.
-  - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision is another by then, it is tried on a fresh
-    copy first. Nets of the person's copper are compared too: a loose track takes the net of what crosses it, which no rule
-    check sees.
+  - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
+    then, it is tried on a fresh copy first. Nets of the person's copper are compared too: a loose track takes the net of what
+    crosses it, which no rule check sees.
 - `agent-loop/`: test beds and tests, with a README. `test_skill.py` is the skill's end-to-end test, on KiCad's demos.
 - `docs/api-wishlist.md`: what the skill lacks in KiCad's API, by how much it would help.
 

@@ -107,6 +107,7 @@ def main():
     pic.py(UNROUTE, '/CLOCK-RB6', '/DATA-RB7')
     state = pic.py(STATE)
     code, out, plan, d = pic.route('CLOCK-RB6', 'DATA-RB7')
+    text = out
     check('sees edits that are not saved, and lays what is open', not code and plan['new'] and not plan['open'] and not plan['removed'], out)
     check('the open board and the files are as they were', pic.py(STATE) == state and pic.files() == files)
     found = errors(glob.glob(f'{d}/*.kicad_pcb')[0]) if d else None
@@ -115,6 +116,10 @@ def main():
     code, out = pic.kc('route', '--apply', os.path.basename(d))
     there = json.loads(pic.py('\nimport json; print(json.dumps([i.id.value for i in (*pcb.api.get_tracks(), *pcb.api.get_vias())]))'))
     check('--apply without a window: on the board', not code and 'as the plan said' in out and set(plan['new']) <= set(there), out)
+    others = set(json.loads(pic.py('\nimport json; print(json.dumps([i.net.name for i in (*pcb.api.get_tracks(), *pcb.api.get_vias()) if i.id.value in sys.argv[1:]]))',
+                                   *plan['new']))) - {'/CLOCK-RB6', '/DATA-RB7'}
+    told = re.search(r'^also new, .*', text, re.M)
+    check('what is new in other nets is told', set(re.findall(r'(\S+) \(', told[0]) if told else []) == others, f'{others}\n{text}')
     pic.kc('save')
     found = errors(pic.pro.replace('.kicad_pro', '.kicad_pcb'))
     check('saved, KiCad\'s command line finds no error more on the board, and nothing open', not found[0] - original[0] and found[1] == original[1], f'{original}\n{found}')
@@ -128,6 +133,9 @@ def main():
     check('--may-move: the locked net is not moved', not code and plan and locked not in plan['removed'] and re.search(r'could not be moved.*VCC', out), out)
     code, out, plan, _ = pic.route('CLOCK-RB6', '--width', 'CLOCK-RB6=0.01')
     check('a width that the rules forbid: nothing laid', code and 'do not allow' in out and not plan, out)
+    code, out, plan, blank = pic.route('CLOCK-RB6', '--area', '10,10,11,11', '--inside')
+    check('no room: nothing laid, nothing to put on the board', not code and plan and not plan['new'] and 'Nothing was laid' in out and '--apply' not in out, out)
+    check('  and --apply refuses', 'laid nothing' in pic.kc('route', '--apply', os.path.basename(blank))[1])
     code, out, plan, _ = pic.route('NO_SUCH_NET')
     check('a net that is not there', code and 'no net' in out, out)
 

@@ -1,10 +1,11 @@
 #!/usr/bin/python3
 """`kc route --apply` beside a person, in a KiCad with a window on a display of its own (agent-loop/bed.py): what they change between the
 plan and the board, and while it goes there. Each time the plan is on the board and their change too, or nothing is done and the answer
-says why. Some four minutes. Ends with 1 if something failed.
+says why. Some seven minutes. Ends with 1 if something failed.
 
     KICAD_AGENT_PREFIX=dist/NAME test_apply.py [CASE ...]       # without a name: all
     KICAD_AGENT_PREFIX=dist/NAME test_apply.py --large PROJECT  # how long KiCad stands still, for all of a board's tracks"""
+import collections
 import math
 import os
 import re
@@ -15,15 +16,18 @@ import time
 
 LOOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, f'{LOOP}/kicad')
-from support import ApiError, bed, failed, note, ok, part, same  # noqa: E402  first: it finds kipy
+from support import ApiError, Headless, bed, failed, note, ok, part, same  # noqa: E402  first: it finds kipy
 
 from changes import contents  # noqa: E402
 from race import TITLE, Race  # noqa: E402
 from windows import PCB, window  # noqa: E402
-from kipy.board_types import Group, Track  # noqa: E402
+from kipy.board_types import Group, Track, unwrap  # noqa: E402
 from kipy.geometry import Vector2  # noqa: E402
+from kipy.proto.board import board_routing_rules_pb2 as rr  # noqa: E402
+from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
+from kipy.proto.common import ApiStatusCode  # noqa: E402
 
-DEMO = f'{bed.REPO}/kicad/demos/pic_programmer/pic_programmer.kicad_pro'
+DEMO, HUB, BUS = (f'{bed.REPO}/kicad/demos/{x}.kicad_pro' for x in ('pic_programmer/pic_programmer', 'stickhub/StickHub', 'interf_u/interf_u'))
 NETS = ['/CLOCK-RB6', '/DATA-RB7']
 MM = 1000000
 
@@ -39,7 +43,7 @@ def planned(w, *arguments):
     code, out = kc(w, 'route', *arguments, '--seconds', '4')
     m = re.search(r'^plan (\d+):', out, re.M)
     if code or not m:
-        raise RuntimeError(f'no plan: {out}')
+        raise RuntimeError(f'no plan: {out[-170:]}')
     return m[1]
 
 
@@ -67,7 +71,7 @@ class Person(Race):
     def draws_across(self, w, number):
         """A short track of another net across a planned one, as far from all pads as can be: it touches nothing yet"""
         pads = [p.position for p in self.eyes.get_pads()]
-        spots = [(min(math.hypot(x - p.x, y - p.y) for p in pads), x, y, t) for t in plan_of(w, number) for k in range(1, 10)
+        spots = [(min(math.hypot(x - p.x, y - p.y) for p in pads), x, y, t) for t in plan_of(w, number) if type(t) is Track for k in range(1, 10)
                  for x, y in [(t.start.x + (t.end.x - t.start.x) * k // 10, t.start.y + (t.end.y - t.start.y) * k // 10)]]
         _, x, y, t = max(spots, key=lambda s: s[0])
         d = (0, MM // 2) if abs(t.end.x - t.start.x) > abs(t.end.y - t.start.y) else (MM // 2, 0)
@@ -92,60 +96,63 @@ class Person(Race):
                     q.net = net
         self.eyes.update_items(list(changed.values()))
 
+    # What the plans are tried with. `base`: the board without them and without a change of the person's
+
+    def there(self, n):
+        return {t.id.value for t in plan_of(self.w, n)} <= {t.id.value for t in (*self.eyes.get_tracks(), *self.eyes.get_vias())}
+
+    def back(self, steps):
+        self.undo(steps)
+        same('  undone, all is as before', self.base, self.now())
+
+    def goes(self, what, n, person=None):
+        """The plan goes on the board, with what the person did. `kc` tells that, once, and nothing of its own"""
+        kc(self.w, 'status')  # whatever there is to tell from before
+        if person:
+            person()
+        theirs = self.now()
+        code, out = kc(self.w, 'route', '--apply', n)
+        ok(f'{what}: on the board', not code and self.there(n) and 'as the plan said' in out and 'NOT AS' not in out, out)
+        told = out.partition('meanwhile')[2].partition('(KiCad')[0].partition('\nplan ')[0]
+        ok('  what the person did is told, nothing of ours', bool(person) == bool(told) and not re.search("your|kicad-agent|Route|no undo step", told), out)
+        out = kc(self.w, 'status')[1]
+        ok('  the next command has nothing to tell', 'meanwhile' not in out, out)
+        code, out = kc(self.w, 'undo')
+        ok('  `kc undo` takes it back, in one step', not code and theirs == self.now() and 'meanwhile' not in out, out)
+        self.undo(redo=True)
+        ok('  the person can redo it', self.there(n))
+        self.back(2 if person else 1)
+        out = kc(self.w, 'status')[1]
+        note('told after the person redid and undid: ' + ' / '.join(line.strip() for line in out.partition('meanwhile')[2].splitlines()[1:4] if line.startswith('  the')))
+
+    def refused(self, what, n, person, why):
+        """Nothing is done, and the answer says why"""
+        person()
+        theirs = self.now()
+        ok(f'{what}: the change is there', theirs != self.base)
+        code, out = kc(self.w, 'route', '--apply', n)
+        ok(f'{what}: refused, and why', code and 'nothing done' in out and re.search(why, out), out)
+        note(' / '.join(line for line in out.splitlines() if line.startswith(('kc:', '  '))))
+        same("  the board has the person's change and nothing else", theirs, self.now())
+        self.back(1)
+
 
 def plan_of(w, number):
-    """The new tracks and vias of a plan, from its own files"""
-    from kipy.proto.common.commands import editor_commands_pb2
-    from kipy.proto.board import board_types_pb2
+    """The new tracks, arcs and vias of a plan, from its own files"""
     root = next(d for d, _, files in os.walk(f'{w.dir}/tmp') if os.path.basename(d) == number and 'plan.json' in files)
     with open(f'{root}/edits.pb', 'rb') as f:
-        out = []
-        for i in editor_commands_pb2.ApplyEdits.FromString(f.read()).as_read[1].items:
-            t = board_types_pb2.Track()
-            if i.Unpack(t):
-                out.append(Track(t))
-        return out
+        return [unwrap(i) for i in editor_commands_pb2.ApplyEdits.FromString(f.read()).as_read[1].items]
 
 
 def beside_a_person(only):
+    """Single nets, and tracks that are taken up"""
     with window(DEMO, PCB) as w:
         r = Person(w)
         r.eyes.remove_items(r.of(*NETS))
         r.eyes.refill_zones()
-        base = r.now()
+        base = r.base = r.now()
         plan, again = planned(w, 'CLOCK-RB6', 'DATA-RB7'), planned(w, 'VCC', '--again')
         same('the plans changed nothing', base, r.now())
-
-        def there(n=plan):
-            return {t.id.value for t in plan_of(w, n)} <= {t.id.value for t in r.eyes.get_tracks()}
-
-        def back(steps):
-            r.undo(steps)
-            same('  undone, all is as before', base, r.now())
-
-        def goes(what, person=None, n=plan, steps=1):
-            """The plan goes on the board, with what the person did"""
-            if person:
-                person()
-            theirs = r.now()
-            code, out = kc(w, 'route', '--apply', n)
-            ok(f'{what}: on the board', not code and there(n) and 'as the plan said' in out and 'NOT AS' not in out, out)
-            code, out = kc(w, 'undo')
-            ok('  `kc undo` takes it back', not code and theirs == r.now(), out)
-            r.undo(redo=True)
-            ok('  the person can redo it', there(n))
-            back(steps + 1 if person else 1)
-
-        def refused(what, person, why, n=plan, steps=1):
-            """Nothing is done, and the answer says why"""
-            person()
-            theirs = r.now()
-            ok(f'{what}: the change is there', theirs != base)
-            code, out = kc(w, 'route', '--apply', n)
-            ok(f'{what}: refused, and why', code and 'nothing done' in out and re.search(why, out), out)
-            note(' / '.join(line for line in out.splitlines() if line.startswith(('kc:', '  '))))
-            same('  the board has the person\'s change and nothing else', theirs, r.now())
-            back(steps)
 
         def meanwhile(act):
             """Runs --apply and `act`(whether it still runs) beside it"""
@@ -158,28 +165,28 @@ def beside_a_person(only):
 
         def nothing_changed():
             code, out = kc(w, 'route', '--apply', plan)
-            ok('nothing changed since: on the board', not code and there() and 'as the plan said' in out, out)
+            ok('nothing changed since: on the board', not code and r.there(plan) and 'as the plan said' in out, out)
             code, out = kc(w, 'route', '--apply', plan)
             ok('  a second time: refused', code and 'already' in out, out)
-            back(1)
+            r.back(1)
 
         def far_away():
-            goes('a change elsewhere', r.far_away)
+            r.goes('a change elsewhere', plan, r.far_away)
 
         def takes_up():
-            goes('a plan that takes up tracks', r.far_away, again)
+            r.goes('a plan that takes up tracks', again, r.far_away)
 
         def part_moved():
-            refused('a part moved', r.moves_part, r'CLOCK-RB6')
+            r.refused('a part moved', plan, r.moves_part, r'CLOCK-RB6')
 
         def drawn_across():
-            refused('a track across a planned one', lambda: r.draws_across(w, plan), r'track of GND .* in the way')
+            r.refused('a track across a planned one', plan, lambda: r.draws_across(w, plan), r'track of GND .* in the way')
 
         def pad_deleted():
-            refused('a pad deleted', r.deletes_pad, r'CLOCK-RB6')
+            r.refused('a pad deleted', plan, r.deletes_pad, r'CLOCK-RB6')
 
         def net_renamed():
-            refused('a net renamed', r.renames_net, r'no more|CLOCK-RB6')
+            r.refused('a net renamed', plan, r.renames_net, r'no more|CLOCK-RB6')
 
         def undoes():
             # the last steps are the filling and the removing
@@ -194,10 +201,10 @@ def beside_a_person(only):
             same('  redone, all is as before', before, r.now())
 
         def track_changed():
-            refused('a track changed that the plan takes up', lambda: r.widen(r.of('VCC')[0]), r'width', again)
+            r.refused('a track changed that the plan takes up', again, lambda: r.widen(r.of('VCC')[0]), r'width')
 
         def track_grouped():
-            refused('tracks grouped that the plan takes up', lambda: r.group('G', *r.of('VCC')[:2]), r'group', again)
+            r.refused('tracks grouped that the plan takes up', again, lambda: r.group('G', *r.of('VCC')[:2]), r'group')
 
         def checked(runs):
             """Waits until the plan is being tried on the copy"""
@@ -208,23 +215,23 @@ def beside_a_person(only):
             def act(runs):
                 checked(runs)
                 r.far_away()
-                ok('the change came before the plan', not there())
+                ok('the change came before the plan', not r.there(plan))
             r.widen(r.of('GND')[0]) if r.of('GND') else r.group('H', *r.tracks[:1])
             code, out = meanwhile(act)
-            ok('a change while the plan is checked: on the board, with the change', not code and there() and
+            ok('a change while the plan is checked: on the board, with the change', not code and r.there(plan) and
                r.fresh(r.footprints[0]).value_field.text.value == 'PERSON', out)
-            back(3)
+            r.back(3)
 
         def across_while_it_runs():
             def act(runs):
                 checked(runs)
                 r.draws_across(w, plan)
-                ok('the track came before the plan', not there())
+                ok('the track came before the plan', not r.there(plan))
             r.widen(r.of('GND')[0]) if r.of('GND') else r.group('H', *r.tracks[:1])
             code, out = meanwhile(act)
             ok('a track across, drawn while the plan is checked: refused, and why', code and 'nothing done' in out and 'in the way' in out, out)
-            ok('  nothing of the plan is there', not there())
-            back(2)
+            ok('  nothing of the plan is there', not r.there(plan))
+            r.back(2)
 
         def all_the_time():
             steps = 0
@@ -239,8 +246,8 @@ def beside_a_person(only):
                     time.sleep(0.4)
             code, out = meanwhile(act)
             ok('changes all the time: refused, and why', code and 'changed again' in out, out)
-            ok('  nothing of the plan is there', not there())
-            back(steps)
+            ok('  nothing of the plan is there', not r.there(plan))
+            r.back(steps)
 
         def any_moment():
             """The track across comes at some moment, before, in or after the plan's: it keeps its net if it was first, else the answer tells"""
@@ -249,59 +256,154 @@ def beside_a_person(only):
                     nonlocal first
                     time.sleep(0.6 + 0.35 * k)
                     r.draws_across(w, plan)
-                    first = not there()
+                    first = not r.there(plan)
                 first = None
                 code, out = meanwhile(act)
-                good = code and 'nothing done' in out and not there() and r.fresh(r.drawn).net.name == 'GND' if first else there()
+                good = code and 'nothing done' in out and not r.there(plan) and r.fresh(r.drawn).net.name == 'GND' if first else r.there(plan)
                 ok(f'a track across after {0.6 + 0.35 * k:.1f} s, {"before the plan: refused" if first else "after the plan"}', good, out)
-                back(1 if first else 2)
+                r.back(1 if first else 2)
 
-        def in_the_middle_of_a_move():
-            r.select(r.footprints[0])
-            w.key('m', TITLE)
-            time.sleep(0.5)
+        def rules_file_changed():
+            """An editor or `git` writes the custom rules beside the open board: KiCad's watcher sees it, nobody tells it"""
+            path = f'{os.path.splitext(w.project)[0]}.kicad_dru'
+
+            def wide():
+                """Whether the table has the rule"""
+                table = r.eyes.client.send(rr.GetRoutingRules(board=r.eyes.document), rr.RoutingRules)
+                return [s.track_width.min for g in table.groups if NETS[0] in g.nets for s in g.sizes] == [777000]
+            def write():
+                with open(path, 'w') as f:
+                    f.write(f"""(version 1)\n(rule wide (constraint track_width (min 0.777mm) (opt 0.777mm)) (condition "A.NetName == '{NETS[0]}'"))\n""")
+            ok('the table is without the rule', not wide())
+            first, revision = planned(w, 'CLOCK-RB6'), r.eyes.revision()
+            write()
+            time.sleep(1.5)
+            ok('with unsaved edits KiCad asks the person whose version is to hold, and goes by the old one', not wide() and r.eyes.revision() == revision)
+            code, out = kc(w, 'route', '--apply', first)
+            ok('  a plan from before: refused, and why', code and 'nothing done' in out and 'width' in out and not r.there(first), out)
+            os.remove(path)
+            time.sleep(1.5)
+            r.eyes.save()
+            write()
             t = time.time()
+            w.wait(wide, 'the changed rules in the table', 10)
+            note(f'in the table after {time.time() - t:.1f} s')
+            n = planned(w, 'CLOCK-RB6')
+            widths = {i.width for i in plan_of(w, n) if type(i) is Track}
+            ok('a plan goes by it', widths == {777000}, widths)
             code, out = kc(w, 'route', '--apply', plan)
-            ok('the person holds a part: refused as busy', code and 'busy' in out, f'{time.time() - t:.0f} s {out}')
-            w.key('Escape', TITLE)
-            time.sleep(0.5)
-            r.eyes.clear_selection()
-            same('  nothing changed', base, r.now())
+            ok('the plan from before: refused, and why', code and 'nothing done' in out and 'width' in out, out)
+            ok('  nothing of it is there', not r.there(plan))
+            code, out = kc(w, 'route', '--apply', n)
+            ok('the new one: on the board', not code and r.there(n), out)
+            r.back(1)
+            r.eyes.save()
+            os.remove(path)
+            w.wait(lambda: not wide(), 'the rules without the file', 10)
+
+        def person_is_busy():
+            """While they hold a part or draw a track, KiCad refuses, and `kc` waits for them 10 s"""
+            def holds():
+                r.select(r.footprints[0])
+                w.key('m', TITLE)
+
+            def draws():
+                w.click(960, 600, TITLE)
+                w.key('x', TITLE)
+
+            for what, begins in ('holds a part', holds), ('draws a track', draws):
+                def ends():
+                    for _ in range(3):  # the track, the tool, the selection
+                        w.key('Escape', TITLE)
+                        time.sleep(0.3)
+                    r.eyes.clear_selection()
+                begins()
+                time.sleep(0.7)
+                try:
+                    r.eyes.client.send(rr.GetRoutingRules(board=r.eyes.document), rr.RoutingRules)
+                    ok(f'the person {what}: no table', False)
+                except ApiError as e:
+                    ok(f'the person {what}: no table, as KiCad is busy', e.code == ApiStatusCode.AS_BUSY, e)
+                t = time.time()
+                code, out = kc(w, 'route', '--apply', plan)
+                ok('  --apply: refused, in plain words', code and 'KiCad is busy' in out and 'Nothing was changed' in out and 'Traceback' not in out, out)
+                note(f'after {time.time() - t:.0f} s: {out.strip()}')
+                ends()
+                same('  nothing changed', base, r.now())
+                r.eyes.client.send(rr.GetRoutingRules(board=r.eyes.document), rr.RoutingRules)
+                begins()
+                timer = threading.Timer(4, ends)
+                timer.start()
+                code, out = kc(w, 'route', '--apply', plan)
+                timer.join()
+                ok('  they are done after 4 s: `kc` has waited, and the plan is on the board', not code and r.there(plan), out)
+                r.back(1)
 
         for case in (nothing_changed, far_away, takes_up, part_moved, drawn_across, pad_deleted, net_renamed, undoes, track_changed, track_grouped,
-                     once_while_it_runs, across_while_it_runs, any_moment, all_the_time, in_the_middle_of_a_move):
+                     once_while_it_runs, across_while_it_runs, any_moment, all_the_time, rules_file_changed, person_is_busy):
             if not only or case.__name__ in only:
                 part(case)
 
 
-def standstill(project):
-    """All tracks and vias of a board, first removed, go there as one request, as --apply sends it: how long it takes, and how long KiCad
-    answers nobody meanwhile"""
-    with window(project, PCB) as w:
-        b, other = (w.client(300000) for _ in range(2))
-        b = b.get_board()
-        items = [*b.get_tracks(), *b.get_vias()]
-        for count in sorted({min(n, len(items)) for n in (100, 1000, 3000, len(items))}):
-            some = items[:count]
-            for filled in (False, True):
-                b.remove_items(some)
-                gaps, going = [], True
+def pairs_and_meanders():
+    """Pairs with vias, which take up those that are there; nets drawn out to one length, on a board that is bare otherwise"""
+    for what, demo, kind, lines in (('pairs', HUB, 'Via', ('U5D?', 'U1D?', '--again', '--pairs')), ('meanders', BUS, 'ArcTrack', ('/D?', '--match', '/D?=1'))):
+        with window(demo, PCB) as w:
+            r = Person(w)
+            if what == 'meanders':
+                r.eyes.remove_items([*r.eyes.get_tracks(), *r.eyes.get_vias()])
+            r.eyes.refill_zones()
+            r.base = r.now()
+            n = planned(w, *lines)
+            same('the plan changed nothing', r.base, r.now())
+            kinds = collections.Counter(type(i).__name__ for i in plan_of(w, n))
+            ok(f'{what}: the plan has them', kinds[kind], kinds)
+            part(r.goes, f'{what}, nothing changed since', n)
+            part(r.goes, f'{what}, and a change elsewhere', n, r.far_away)
+            part(r.refused, f'{what}: a track across', n, lambda: r.draws_across(w, n), r'track of GND .* in the way|crossing|clearance|short')
+            if what == 'pairs':
+                taken = next(t for t in r.of('/U5D+') if type(t) is Track)
+                part(r.refused, f'{what}: a track changed that is taken up', n, lambda: r.widen(taken), r'width')
+            kc(w, 'route', '--apply', n)
+            r.back(1)
+            out = kc(w, 'status')[1]
+            ok('that the person has undone it is told', re.search(r"the person undid your 'Route .*plan", out), out)
 
-                def asks():
-                    while going:
-                        t = time.time()
-                        other.ping()
-                        gaps.append(time.time() - t)
-                        time.sleep(0.01)
-                thread = threading.Thread(target=asks)
-                thread.start()
+
+def standstill(project):
+    """Tracks and vias of a board, first removed, go there as one request, as --apply sends it: how long KiCad answers nobody meanwhile. Beside it
+    how long the same takes on a copy without a window, and only the filling there: what a forecast can be made of"""
+    with window(project, PCB) as w, Headless(project, 'board') as h:
+        b, other, c = w.client(300000).get_board(), w.client(300000), h.kicad.get_board()
+        every = [*b.get_tracks(), *b.get_vias()]
+        for count in 100, 1000, 3000, 3000:
+            some, silent, times = every[:count], [], []
+            for board in b, c:
+                board.remove_items_by_id([i.id for i in some])
+                board.refill_zones(max_poll_seconds=300)
+            going = True
+
+            def asks():
+                while going:
+                    t = time.time()
+                    other.ping()
+                    silent.append(time.time() - t)
+                    time.sleep(0.01)
+            thread = threading.Thread(target=asks)
+            thread.start()
+            answers = []
+            for board in b, c:
                 t = time.time()
-                answer = b.apply_edits([b.create_command(some)], 'all', refill_zones=filled)
-                took = time.time() - t
-                going = False
-                thread.join()
-                note(f'{count} items{", zones filled" if filled else ""}: {took:.1f} s, KiCad silent for {max(gaps):.1f} s at a time' + (', zones stale' if answer.zones_stale else ''))
-                ok(f'{count} items: made', answer.changed, answer.message)
+                answers.append(board.apply_edits([board.create_command(some)], 'all', refill_zones=True))
+                times.append(time.time() - t)
+                if board is b:
+                    going = False
+                    thread.join()
+            t = time.time()
+            c.refill_zones(max_poll_seconds=300, poll_interval_seconds=0.05)
+            note(f'{len(some)} items: {times[0]:.1f} s, KiCad silent for {max(silent):.1f} s at a time. A copy: {times[1]:.1f} s, only filled {time.time() - t:.1f} s. '
+                 f'Load {os.getloadavg()[0]:.0f}')
+            ok(f'{len(some)} items: made', all(a.changed for a in answers), [a.message for a in answers])
 
 
 def long_filling(project):
@@ -348,6 +450,9 @@ if __name__ == '__main__':
         part(long_filling, os.path.abspath(sys.argv[2]))
         part(standstill, os.path.abspath(sys.argv[2]))
     else:
-        beside_a_person(sys.argv[1:])
+        if sys.argv[1:] != ['pairs_and_meanders']:
+            part(beside_a_person, sys.argv[1:])
+        if len(sys.argv) == 1 or 'pairs_and_meanders' in sys.argv:
+            part(pairs_and_meanders)
     print(f'{len(failed)} failed')
     raise SystemExit(bool(failed))

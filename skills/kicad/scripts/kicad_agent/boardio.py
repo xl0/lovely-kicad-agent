@@ -2,6 +2,7 @@
 import collections
 import fnmatch
 import math
+import time
 
 from kipy.board_types import Track, Via, Zone
 from kipy.geometry import Vector2
@@ -15,6 +16,7 @@ VERSION = 2  # of the snapshot, as router/router.cpp has it
 
 # Kinds of rules that the router neither heeds nor lets the DRC find afterwards: it would lay in vain
 REFUSED = {'CREEPAGE', 'CONNECTION_WIDTH', 'TRACK_ANGLE', 'TRACK_SEGMENT_LENGTH', 'DISALLOW'}
+APART = {'CLEARANCE', 'PHYSICAL_CLEARANCE', 'EDGE_CLEARANCE', 'HOLE_CLEARANCE', 'PHYSICAL_HOLE_CLEARANCE', 'HOLE_TO_HOLE'}
 LIMITS = {'TRACK_WIDTH', 'VIA_DIAMETER', 'HOLE_SIZE', 'ANNULAR_WIDTH'}
 TRACK, VIA, PAD, ZONE, SHAPE, EDGE, HOLE = (getattr(rr, f'RIK_{x}') for x in ('TRACK', 'VIA', 'PAD', 'ZONE', 'SHAPE', 'EDGE', 'HOLE'))
 
@@ -46,14 +48,16 @@ class Rules:
                 for layer in c.layers or layers:
                     self.rows[c.a.kind, c.a.group, region(c.a), c.b.kind, region(c.b)][which, getattr(c.b, which) if which else 0, layer] = tuple(
                         getattr(c, k).value_nm / MM if c.HasField(k) else None for k in ('copper', 'hole', 'hole_to_hole'))
-        self.floor, self.limits, self.everywhere, strange = collections.Counter(), [], [], []
+        self.floor, self.limits, self.everywhere, self.unheeded, strange = collections.Counter(), [], [], [], []
         for u in table.unresolved:
             kind = board_rules_pb2.CustomRuleConstraintType.Name(u.type)[5:]
             if kind in REFUSED:
                 strange.append(f'{u.rule} ({kind.lower()}: {u.condition or "always"})')
             elif kind in LIMITS:
                 self.limits.append((kind, u))
-            else:  # where it holds is not known here: everywhere, then
+            elif kind not in APART:
+                self.unheeded.append(f'{u.rule} ({kind.lower()})')
+            elif u.value.HasField('min'):  # where it holds is not known here: everywhere, then.  Without a value it only allows more
                 self.everywhere.append(u.rule)
                 self.floor[kind] = max(self.floor[kind], u.value.min / MM)
         if strange:
@@ -76,7 +80,7 @@ class Rules:
             rows = self.rows.get((kind, group, region, what, theirs_in)) or self.rows.get((kind, group, None, what, None), {})
             found = next((x for which, k in (('item_group', item), ('group', theirs), (None, 0)) if k is not None
                           if (x := rows.get((which, k, layer)))), (None, None, None))
-            floor = self.floor['EDGE_CLEARANCE'] if what == EDGE else max(self.floor['CLEARANCE'], self.floor['PHYSICAL_CLEARANCE'])
+            floor = max(self.floor['EDGE_CLEARANCE' if what == EDGE else 'CLEARANCE'], self.floor['PHYSICAL_CLEARANCE'])
             hole = max(self.floor['HOLE_CLEARANCE'], self.floor['PHYSICAL_HOLE_CLEARANCE'])
             self.known[key] = tuple(None if v is None else max(v, f) for v, f in zip(found, (floor, hole, self.floor['HOLE_TO_HOLE'])))
         return self.known[key]
@@ -97,8 +101,13 @@ def ratsnest(board, nets=()):
     return list(board.client.send(command, board_routing_pb2.RatsnestResponse).edges)
 
 
+FILLED = []  # how many seconds each refill() took. The first one on a board takes longest
+
+
 def refill(board):
+    t = time.time()
     board.refill_zones(poll_interval_seconds=0.05)
+    FILLED.append(time.time() - t)
 
 
 def parts(r, turn):

@@ -1,8 +1,9 @@
 """`kc route --apply N`: puts a plan on the open board, all of it as one undo step or nothing.
 
-The person may have gone on since the plan was made. If KiCad's revision of the board is still the plan's, it goes there at once. Else it
-is tried on a fresh copy, with the zones filled and the rules checked, and goes on the board only if it fits there as well as it did, and
-the board has not changed again meanwhile (`unchanged_since`). What the plan takes up must be as it was read then (`as_read`)."""
+The person may have gone on since the plan was made. If KiCad's revision of the board and the custom rules are still the plan's, it goes
+there at once. Else it is tried on a fresh copy, with the zones filled and the rules checked, and goes on the board only if it fits there as
+well as it did, and the board has not changed again meanwhile (`unchanged_since`). What the plan takes up must be as it was read then
+(`as_read`)."""
 import collections
 import contextlib
 import json
@@ -19,11 +20,11 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .boardio import ratsnest, refill
 from .facts import names as some, violations
-from .route import BESIDE, LONG, copied, copper, judged, kept, opened, picture, sigterm_cleans_up, wrong_in
+from .route import LONG, copied, copper, judged, kept, opened, picture, rules_of, sigterm_cleans_up, standstill, wrong_in
 from .session import Busy, Problem
 
 TRIES = 3  # so often the person may change the board while we look whether the plan fits
-FEW = 6  # nets and items told in full
+FEW, MOST = 6, 12  # nets and items told in full; reasons
 
 
 def apply(s, number):
@@ -33,29 +34,30 @@ def apply(s, number):
         raise Problem(f'no plan {number}; there are: {some(map(str, sorted(there))) or "none"}')
     s.pcb.writable()
     d, api = there[int(number)], s.pcb.api
-    if not os.path.exists(f'{d}/edits.pb'):
-        raise Problem(f'plan {number} is from an older kc: make it anew')
     with open(f'{d}/plan.json') as f:
         plan = json.load(f)
+    if 'rules' not in plan:
+        raise Problem(f'plan {number} is from an older kc: make it anew')
     with open(f'{d}/edits.pb', 'rb') as f:
         old, new = ec.ApplyEdits.FromString(f.read()).as_read
+    if not plan['new'] and not plan['removed']:
+        raise Problem(f'plan {number} has laid nothing')
     if not set(plan['new']).isdisjoint(copper(api)):
         raise Problem(f'plan {number} is on the board already, or a part of it')
     message = f'Route {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
     step, seconds, base = KIID(value=str(uuid.uuid4())), plan['seconds'], counted(plan['wrong'][0])
 
     with sigterm_cleans_up():
-        revision = api.revision()
+        revision = api.revision() if rules_of(s.project) == plan['rules'] else ''
         for _ in range(TRIES):
             if revision != plan['revision']:
                 with copy_of(s, d) as (c, revision):
-                    why, took, base = tried(c.pcb, plan, old, new)
-                seconds = max(took, plan['seconds'])
+                    why, seconds, base = tried(c.pcb, plan, old, new)
                 if why:
-                    raise Problem(f'nothing done: the board has changed, and plan {number} does not fit it any more\n  ' + '\n  '.join(why) +
+                    raise Problem(f'nothing done: the board has changed, and plan {number} does not fit it any more\n  ' + '\n  '.join(why[:MOST] + [f'{len(why) - MOST} more'] * (len(why) > MOST)) +
                                   f'\nMake the plan anew: {plan["command"]}')
-            if seconds * BESIDE > LONG:
-                print(f'(KiCad will stand still for some {seconds * BESIDE:.0f} s)', flush=True)
+            if standstill(seconds) > LONG:
+                print(f'(KiCad will stand still for some {standstill(seconds):.0f} s)', flush=True)
             t = time.time()
             answer = sent(api, plan, old, new, message, step, revision)
             seconds = time.time() - t

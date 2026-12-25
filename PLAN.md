@@ -62,8 +62,12 @@ Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, 
       changed one of its items meanwhile. 2. (built) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router (`router/`), with pairs that make way and nets of one length. To do: meanders as
-      tuning patterns, a way that keeps off pads for nets that need meanders, widths by current
+      tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
+      `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] Findings of the independent reviews: all done but `route` (last two mended, being tried again) and `transact`
+- [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
+- [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
+      (worked around in `apply.py`; a fix with its test is ready, for the next version)
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that

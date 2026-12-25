@@ -35,7 +35,7 @@ from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
 
 from .board import layer_name  # noqa: E402
-from .boardio import MM, Rules, as_laid, bare_places, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
+from .boardio import FILLED, MM, Rules, as_laid, bare_places, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, match, net_lengths  # noqa: E402
@@ -48,7 +48,13 @@ FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that is that dea
 ROOM = 1.0  # mm between nets that are to be of one length: meanders need it
 FEW = 12  # open lines told in full
 LONG = 1.5  # seconds that KiCad may stand still without a word: most of it is the filling of the zones
-BESIDE = 1.5  # times as long as in one without a window
+
+
+def standstill(seconds):
+    """How long KiCad with a window takes for what takes one without that many seconds, as test_apply.py --large measures it"""
+    return 1.2 * seconds + 0.5
+
+
 SEEDS, SMALL = 4, 5e6  # so many tries side by side, on boards of up to so many cells: each takes 200 bytes a cell
 
 
@@ -133,6 +139,16 @@ def copied(s, path):
     with open(path + '.kicad_pcb', 'w') as f:
         f.write(s.pcb.api.get_as_string())
     return revision
+
+
+def rules_of(path):
+    """The custom rules beside the project or copy `path`, as a copy gets them: from the disk, though KiCad may not have loaded a change yet, as
+    when it asks the person whose version is to hold"""
+    try:
+        with open(path + '.kicad_dru') as f:
+            return f.read()
+    except FileNotFoundError:
+        return ''
 
 
 @contextlib.contextmanager
@@ -347,20 +363,19 @@ def plan(s, a):
                         'person decides: ask them')
         told.append(f'{d}/plan.png\n  {made.pop("picture")}')
         command = shlex.join(['kc', *a.line])
-        told.append(f'The open board is as it was. This plan came from: {command}' + ('' if read_only else f'\n`kc route --apply {number}` puts it on the board' + (f'; KiCad stands still for some {made["seconds"] * BESIDE:.0f} s then, so tell the person first' if made['seconds'] * BESIDE > LONG else '')))
+        told.append(f'The open board is as it was. This plan came from: {command}' + ('' if read_only else '\nNothing was laid: there is nothing to put on it' if not made['new'] and not made['removed'] else f'\n`kc route --apply {number}` puts it on the board' + (f'; KiCad stands still for some {standstill(made["seconds"]):.0f} s then, so tell the person first' if standstill(made['seconds']) > LONG else '')))
         with open(f'{d}/edits.pb', 'wb') as f:
             f.write(made.pop('edits'))
         with open(f'{d}/plan.json', 'w') as f:
-            json.dump(dict(made=time.time(), command=command, told=told, revision=revision, **made), f)
+            json.dump(dict(made=time.time(), command=command, told=told, revision=revision, rules=rules_of(copy), **made), f)
         return told
 
 
 def lay_open(c, a, d):
     """What `plan` does on the copy, open in Session `c`. Returns the lines to tell, and what is to be kept (None: there was nothing to lay)"""
     board, api = c.pcb, c.pcb.api
-    t = time.time()
     refill(api)
-    seconds, every = time.time() - t, {n.name for n in api.get_nets() if n.name}
+    every = {n.name for n in api.get_nets() if n.name}
     parts = {p.ref: p for p in board.parts()}
     pads = [p for part in parts.values() for p in part.pads]
     edges = ratsnest(api)
@@ -514,6 +529,20 @@ def lay_open(c, a, d):
         heed(search(k, text, share, SEEDS if not k and cells(step) <= SMALL else 1, *(['gentle=1'] if laid else [])), numbers)
         lay(api, f'{d}/result{k}', numbers, 'Route', gone)
         gone, laid = set(), []
+    # In other nets the router joins what it takes for cut off from a zone. KiCad's filling is finer: what holds without that goes again
+    joins = collections.defaultdict(list)
+    for i, x in copper(api).items():
+        if i not in before and x.net.name not in names | of_pairs | give:
+            joins[x.net.name].append(x)
+    if joins:
+        with_them = collections.Counter(e.net.name for e in ratsnest(api))
+        api.remove_items([x for items in joins.values() for x in items])
+        refill(api)
+        without = collections.Counter(e.net.name for e in ratsnest(api))
+        joins = {n: items for n, items in joins.items() if without[n] > with_them[n]}
+        if joins:
+            api.create_items([x for items in joins.values() for x in items])
+            refill(api)
     after, errors_after = copper(api), judged(board)
     api.save()
 
@@ -542,6 +571,8 @@ def lay_open(c, a, d):
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
     if more := {n: still[n] - was_open[n] for n in still if n not in names and still[n] > was_open[n]}:
         lines.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(more.items())))
+    if joins:
+        lines.append('also new, where the tracks cut zones apart: ' + some(f'{n} ({len(items)} tracks and vias)' for n, items in sorted(joins.items())))
     lines += told
     if groups:
         length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_groups))}
@@ -574,7 +605,8 @@ def lay_open(c, a, d):
     by_layer = collections.Counter()
     for t in tracks:
         by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
-    lines.append('by layer: ' + ', '.join(f'{x}.Cu {by_layer[x]:.0f} mm' for x in costs if by_layer[x]))
+    if tracks:
+        lines.append('by layer: ' + ', '.join(f'{x}.Cu {by_layer[x]:.0f} mm' for x in costs if by_layer[x]))
     if of_power:
         lines.append(f'no tracks on {", ".join(x + ".Cu" for x in of_power)}: declared as power planes. --planes none allows them')
     if dear:
@@ -584,6 +616,8 @@ def lay_open(c, a, d):
             lines.append(f'nearer than {mm:g} mm, asked for {both}: ' + some(f'{x} and {y} for {length:.1f} mm' for length, x, y in near))
     if rules.everywhere:
         lines.append(f'rules that hold in some places only and were kept to everywhere: {some(sorted(set(rules.everywhere)))}')
+    if rules.unheeded:
+        lines.append(f'rules that were not looked at while planning, only by the rule check: {some(sorted(set(rules.unheeded)))}')
     fresh = [m for key, ms in errors_after.items() for m in ms[len(errors_before.get(key, ())):]]
     errors = sum(m.severity == RuleSeverity.RS_ERROR for m in fresh)
     lines.append(f'DRC, zones filled anew: {errors} errors and {len(fresh) - errors} warnings that were not there before')
@@ -593,7 +627,7 @@ def lay_open(c, a, d):
         lines.append('on the open board the meanders will be plain tracks, not tuning patterns that KiCad can change')
     # What `--apply` needs: the items as KiCad gave them, and what was open and wrong before and after
     edits = editor_commands_pb2.ApplyEdits(as_read=[api.as_read(removed), api.as_read(new)]).SerializeToString()
-    return lines, dict(edits=edits, seconds=seconds, names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
+    return lines, dict(edits=edits, seconds=min(FILLED), names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
                        wrong=[wrong_in(errors_before), wrong_in(errors_after)], picture=picture(c, new, left, names, box, f'{d}/plan'),
                        errors=errors, open=lines_left, new=[x.id.value for x in new], removed=[x.id.value for x in removed])
 
