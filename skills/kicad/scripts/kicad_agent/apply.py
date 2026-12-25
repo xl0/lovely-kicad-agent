@@ -1,0 +1,189 @@
+"""`kc route --apply N`: puts a plan on the open board, all of it as one undo step or nothing.
+
+The person may have gone on since the plan was made. If KiCad's revision of the board is still the plan's, it goes there at once. Else it
+is tried on a fresh copy, with the zones filled and the rules checked, and goes on the board only if it fits there as well as it did, and
+the board has not changed again meanwhile (`unchanged_since`). What the plan takes up must be as it was read then (`as_read`)."""
+import collections
+import contextlib
+import json
+import os
+import shutil
+import tempfile
+import time
+import uuid
+
+from kipy.board_types import Via
+from kipy.errors import ConnectionError
+from kipy.proto.common.commands import editor_commands_pb2 as ec
+from kipy.proto.common.types.base_types_pb2 import KIID
+
+from .boardio import ratsnest, refill
+from .facts import names as some, violations
+from .route import BESIDE, LONG, copied, copper, judged, kept, opened, picture, sigterm_cleans_up, wrong_in
+from .session import Busy, Problem
+
+TRIES = 3  # so often the person may change the board while we look whether the plan fits
+FEW = 6  # nets and items told in full
+
+
+def apply(s, number):
+    """Puts plan `number` on the board of Session `s` and tells about it. Returns whether all is as the plan said"""
+    there = kept(s.project)
+    if not number.isdigit() or int(number) not in there:
+        raise Problem(f'no plan {number}; there are: {some(map(str, sorted(there))) or "none"}')
+    s.pcb.writable()
+    d, api = there[int(number)], s.pcb.api
+    if not os.path.exists(f'{d}/edits.pb'):
+        raise Problem(f'plan {number} is from an older kc: make it anew')
+    with open(f'{d}/plan.json') as f:
+        plan = json.load(f)
+    with open(f'{d}/edits.pb', 'rb') as f:
+        old, new = ec.ApplyEdits.FromString(f.read()).as_read
+    if not set(plan['new']).isdisjoint(copper(api)):
+        raise Problem(f'plan {number} is on the board already, or a part of it')
+    message = f'Route {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
+    step, seconds, base = KIID(value=str(uuid.uuid4())), plan['seconds'], counted(plan['wrong'][0])
+
+    with sigterm_cleans_up():
+        revision = api.revision()
+        for _ in range(TRIES):
+            if revision != plan['revision']:
+                with copy_of(s, d) as (c, revision):
+                    why, took, base = tried(c.pcb, plan, old, new)
+                seconds = max(took, plan['seconds'])
+                if why:
+                    raise Problem(f'nothing done: the board has changed, and plan {number} does not fit it any more\n  ' + '\n  '.join(why) +
+                                  f'\nMake the plan anew: {plan["command"]}')
+            if seconds * BESIDE > LONG:
+                print(f'(KiCad will stand still for some {seconds * BESIDE:.0f} s)', flush=True)
+            t = time.time()
+            answer = sent(api, plan, old, new, message, step, revision)
+            seconds = time.time() - t
+            if answer.status != ec.AES_DOCUMENT_CHANGED:
+                break
+            revision = ''
+        else:
+            raise Problem(f'nothing done: the board was changed again each of the {TRIES} times that the plan was checked against it. If the person is '
+                          'at work there, ask them to pause for a moment, or try later')
+        if why := refusal(answer):
+            raise Problem(f'nothing done: {why}')
+        if answer.changed:
+            s.steps.add(s.pcb, step.value, message)
+        print(f'plan {number} is on the board, in {seconds:.1f} s: {len(plan["new"])} tracks and vias new, {len(plan["removed"])} taken up' +
+              ('' if s.headless else f'. One undo step, {message!r}: `kc undo` takes it back'), flush=True)  # now: the check may fail
+        if answer.zones_stale:
+            print('THE ZONES ARE STILL FILLED AS BEFORE: the person has cancelled that, or it failed. `kc refill` does it; what follows is with them filled')
+        with copy_of(s, d) as (c, _):
+            told, good = looked_at(c, plan, base, f'{d}/applied')
+        print('\n'.join(told))
+        return good
+
+
+@contextlib.contextmanager
+def copy_of(s, d):
+    """(a Session with a copy of the board as it is now, zones filled, in a KiCad without a window; KiCad's revision of it). Each time a new
+    one: KiCad would not write the settings and rules over those of an earlier copy"""
+    d = tempfile.mkdtemp(dir=d)
+    try:
+        path = f'{d}/{os.path.basename(s.project)}'
+        revision = copied(s, path)
+        with opened(path, d) as c:
+            refill(c.pcb.api)
+            yield c, revision
+    finally:
+        shutil.rmtree(d)
+
+
+def sent(api, plan, old, new, message, step, revision=''):
+    """The answer to the plan as one ApplyEdits"""
+    remove, create = api.remove_command([KIID(value=i) for i in plan['removed']]), api.create_command([])
+    create.items.extend(new.items)
+    read = ec.ItemsAsRead(items=old.items)
+    read.header.document.CopyFrom(api.document)
+    edits = [e for e, m in ((remove, old), (create, new)) if m.items]
+
+    def send():
+        return api.apply_edits(edits, message, [read] if old.items else [], refill_zones=True, id=step, unchanged_since=revision)
+    with contextlib.suppress(ConnectionError):
+        return send()
+    try:  # KiCad knows the id: what it has done it doesn't do again, but tells
+        return send()
+    except (ConnectionError, Busy) as e:
+        raise Problem(f'{e}. Whether the plan is on the board is not known: look (`kc status`) before anything else') from None
+
+
+def refusal(answer):
+    """Why KiCad did not do it, in words; '' if it did"""
+    if answer.status in (ec.AES_OK, ec.AES_ALREADY_APPLIED):
+        return ''
+    if answer.changed_items:
+        return 'of what the plan takes up, ' + some([f'{c.description} was deleted' if c.deleted else f'{c.description} is another now (' + '; '.join(
+            f'{f.field}: {f.as_read or "nothing"} -> {f.now or "nothing"}' for f in c.fields) + ')' for c in answer.changed_items], FEW)
+    if answer.unknown_nets:
+        return f'the board has no more: {some(answer.unknown_nets)}: renamed or deleted'
+    return answer.message
+
+
+def counted(wrong):
+    return collections.Counter({(kind, tuple(items)): n for kind, items, n in wrong})
+
+
+def tried(board, plan, old, new):
+    """Puts the plan on a copy of the board as it is now. Returns (why it does not fit, [] if it does; the seconds it took KiCad; what was
+    wrong on the board before, as `counted`)"""
+    api, why = board.api, []
+    now, base = collections.Counter(e.net.name for e in ratsnest(api)), counted(wrong_in(judged(board)))
+    grouped = {i.value for g in api.get_groups() for i in g.proto.items}
+    if n := len(grouped.intersection(plan['removed'])):
+        why.append(f'{n} tracks or vias that it takes up are in a group now')
+    for n in plan['names']:
+        if now[n] < plan['nets'][n][0]:
+            why.append(f'{n}: {now[n]} lines are open there, no longer {plan["nets"][n][0]}: laid meanwhile, or pads are gone')
+    theirs, t = copper(api), time.time()
+    if refused := refusal(sent(api, plan, old, new, 'try', KIID(value=str(uuid.uuid4())))):
+        return [*why, refused], 0, base
+    seconds = time.time() - t
+    # A loose track gets the net of what comes to touch it: the rule check has nothing to say about that
+    for i, x in copper(api).items():
+        if i in theirs and x.net.name != theirs[i].net.name:
+            p = x.position if isinstance(x, Via) else x.start
+            why.append(f'a {"via" if isinstance(x, Via) else "track"} of {theirs[i].net.name or "no net"} at {p.x / 1e6:.2f},{p.y / 1e6:.2f} is in the way: it would become {x.net.name}')
+    left = collections.defaultdict(list)
+    for e in ratsnest(api):
+        left[e.net.name].append(e)
+    label = {p.id: str(p) for part in board.parts() for p in part.pads}
+    for n, edges in left.items():
+        was, planned = plan['nets'].get(n, (0, 0))
+        if len(edges) > planned + max(0, now[n] - was):
+            why.append(f'{n}: would be open from {some([ends(e, label) for e in edges], FEW)}')
+    return why + wrongs(board, judged(board), counted(plan['wrong'][1]) | base)[0], seconds, base
+
+
+def ends(edge, label):
+    return ' to '.join(label.get(e.item.value) or f'{e.position.x_nm / 1e6:.2f},{e.position.y_nm / 1e6:.2f}' for e in (edge.start, edge.end))
+
+
+def wrongs(board, markers, known):
+    """(lines about those `markers`, as of `judged`, that are not `known`, the number of errors in them)"""
+    more, fresh = counted(wrong_in(markers)) - known, []
+    for (kind, _, items, *_), ms in markers.items():
+        fresh += ms[:max(0, more[kind, items])]
+        more[kind, items] -= len(ms)
+    return violations(board, fresh, True) if fresh else ([], 0)
+
+
+def looked_at(c, plan, base, out):
+    """(lines about the board with the plan on it, whether that is as the plan said). `c`: a Session with a copy of it"""
+    board, left = c.pcb, ratsnest(c.pcb.api)
+    label = {p.id: str(p) for part in board.parts() for p in part.pads}
+    still = [e for e in left if e.net.name in plan['names']]
+    lines = [f'open: {e.net.name} from {ends(e, label)}' for e in still[:FEW]] + [f'open: {len(still) - FEW} more'] * (len(still) > FEW) or ['nothing open in these nets']
+    markers = judged(board)
+    fresh, errors = wrongs(board, markers, base)
+    lines += [f'DRC of a copy of the board as it is now, zones filled: {errors} errors that were not there before', *('  ' + x for x in fresh)]
+    if good := not wrongs(board, markers, counted(plan['wrong'][1]) | base)[0] and len(still) <= plan['open']:
+        lines.append('as the plan said')
+    else:
+        lines.append('NOT AS THE PLAN SAID: something came in between. Look at it, or `kc undo`')
+    shown = picture(c, [x for i, x in copper(board.api).items() if i in set(plan['new'])], left, plan['names'], None, out)
+    return [*lines, f'{out}.png\n  {shown}'], good

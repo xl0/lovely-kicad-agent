@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`kc route` on copies of KiCad's demos, in KiCads without a window: what it promises. About a minute. Ends with 1 if something failed.
+"""`kc route` on copies of KiCad's demos, in KiCads without a window: what it promises. Two to three minutes. Ends with 1 if something failed.
 
     KICAD_AGENT_PREFIX=dist/NAME test_route.py [--source KICAD_SOURCE_TREE]"""
 import argparse
@@ -112,6 +112,14 @@ def main():
     found = errors(glob.glob(f'{d}/*.kicad_pcb')[0]) if d else None
     check('KiCad\'s command line finds no error more in the plan, and nothing open', found and not found[0] - original[0] and found[1] == original[1], f'{original}\n{found}')
     check('a picture', os.path.getsize(f'{d}/plan.png') > 10000)
+    code, out = pic.kc('route', '--apply', os.path.basename(d))
+    there = json.loads(pic.py('\nimport json; print(json.dumps([i.id.value for i in (*pcb.api.get_tracks(), *pcb.api.get_vias())]))'))
+    check('--apply without a window: on the board', not code and 'as the plan said' in out and set(plan['new']) <= set(there), out)
+    pic.kc('save')
+    found = errors(pic.pro.replace('.kicad_pro', '.kicad_pcb'))
+    check('saved, KiCad\'s command line finds no error more on the board, and nothing open', not found[0] - original[0] and found[1] == original[1], f'{original}\n{found}')
+    check('--apply a second time: refused', pic.kc('route', '--apply', os.path.basename(d))[0], '')
+    pic.py(UNROUTE, '/CLOCK-RB6', '/DATA-RB7')
     check('only this user can read plans', os.stat(PLANS).st_mode & 0o777 == 0o700 and os.stat(d).st_mode & 0o777 == 0o700)
     check('no KiCad of a plan is left', not servers())
     code, out, plan, _ = pic.route('VCC', '--again', '--width', 'VCC=0.9')
@@ -155,7 +163,13 @@ print(*next((n, n[:-1] + '-') for n in sorted(names) if n.endswith('+') and n[:-
     check('--single lays it', not code and plan and plan['new'], out)
     if subprocess.run(['grep', '-rqs', 'RouteDiffPair', f'{os.environ["KICAD_AGENT_PREFIX"]}/python/kipy/proto/board'], check=False).returncode == 0:
         code, out, plan, _ = hub.route('--all', '--pairs')
+        check('--pairs on a board that is full: laid, or told who is in the way', not code and plan and ('1 of 1 differential' in out or 'NO WAY FOUND' in out and 'not to be moved: tracks of' in out), out)
+        hub.py(UNROUTE, '/U5D+', '/U5D-')  # one of the three that find a way between all the others
+        code, out, plan, _ = hub.route('U5D?', '--pairs')
         check('--pairs lays it side by side', not code and plan and not plan['open'] and '1 of 1 differential pairs laid' in out, out)
+        code, out, plan, _ = hub.route('LED[1-4]', '--again', '--match', 'LED[1-4]=1')
+        check('--match: how many came to one length, and why the others did not', not code and plan and
+              (m := re.search(r'(\d) of 4 nets of one length', out)) and out.count('NOT MATCHED') == 4 - int(m[1]), out)
     hub.kc('stop', '--discard')
 
     air = Project('openair-max', 'One-Air-Max')

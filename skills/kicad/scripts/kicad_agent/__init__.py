@@ -6,7 +6,8 @@
     with s.pcb.edit('Place C9') as e: ...
 
 session: finding KiCad, edits as undo steps, the file rules. schematic, board: reading and editing. facts: what things are, in
-words. look: pictures. pointing: select, zoom, highlight. export: files."""
+words. look: pictures. route: plans for tracks, on a copy; boardio: a board as
+text for the router. pointing: select, zoom, highlight. export: files."""
 from .facts import describe, selection
 from .look import look
 from .pointing import highlight, show

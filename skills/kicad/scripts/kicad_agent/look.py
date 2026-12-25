@@ -129,15 +129,7 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             result = document.api.for_sheet(sheet).export_pdf(pdf, settings)
         if not os.path.exists(pdf):
             raise Problem(f'KiCad exported nothing: {result.proto.message}')
-        size = page(pdf)
-        area = area or (0, 0, *size)
-        area = max(area[0], 0), max(area[1], 0), min(area[2], size[0]), min(area[3], size[1])
-        w, h = area[2] - area[0], area[3] - area[1]
-        if w <= 0 or h <= 0:
-            raise Problem('that is outside the page')
-        scale = min(width / w, width / h)  # pixels per mm
-        subprocess.run(['pdftoppm', '-png', '-singlefile', '-r', f'{scale * 25.4:.4f}', '-x', str(round(area[0] * scale)), '-y',
-                        str(round(area[1] * scale)), '-W', str(round(w * scale)), '-H', str(round(h * scale)), pdf, out[:-4]], check=True)
+        area, scale = cut(pdf, area, width, out)
     return out, area, scale, what
 
 
@@ -157,6 +149,21 @@ def target(document, out):
         raise Problem(f'{out}: the picture is a PNG, name it .png')
     os.makedirs(os.path.dirname(out), exist_ok=True)
     return out
+
+
+def cut(pdf, area, width, out):
+    """Makes the area (mm; None: all) of a plot at 1:1 a PNG, `width` pixels on its longer side. Returns that area, no more than the page,
+    and the pixels per mm."""
+    size = page(pdf)
+    area = area or (0, 0, *size)
+    area = max(area[0], 0), max(area[1], 0), min(area[2], size[0]), min(area[3], size[1])
+    w, h = area[2] - area[0], area[3] - area[1]
+    if w <= 0 or h <= 0:
+        raise Problem('that is outside the page')
+    scale = min(width / w, width / h)
+    subprocess.run(['pdftoppm', '-png', '-singlefile', '-r', f'{scale * 25.4:.4f}', '-x', str(round(area[0] * scale)), '-y',
+                    str(round(area[1] * scale)), '-W', str(round(w * scale)), '-H', str(round(h * scale)), pdf, out[:-4]], check=True)
+    return area, scale
 
 
 def page(pdf):

@@ -90,6 +90,8 @@ one block; for the next one read it again or give its reference.
 - [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove. Read it before
   the first schematic edit
 - [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync. Likewise for the board
+- [references/routing.md](references/routing.md): `kc route 'SPI_*'` plans tracks for open lines, with a rule check and a picture;
+  `--apply N` puts the plan on the open board as one undo step
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad
   does something odd
 

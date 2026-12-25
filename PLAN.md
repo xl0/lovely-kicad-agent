@@ -48,7 +48,7 @@ Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, 
       No merging: with unsaved edits the user picks a side, the other goes to local history
 - [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export. Parts are dragged with their wires in the
       schematic. Read-only and conversion as KiCad says
-- [ ] Skill: `kc route`, a plan with picture and DRC first, `--apply` puts it on the board as one undo step
+- [x] Skill: `kc route`, a plan with picture and DRC first; `--apply` puts it on the board as one undo step
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [ ] One branch with everything, `next`: has `ide`, `schedit`, `live`, `files`, `fastsave` with the reviews' fixes, and the
       bug-fix project's. Tested as a whole before each publication (`agent-loop/all.sh`). To come: transactions (then `next`
@@ -61,9 +61,8 @@ Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, 
       person. 1. (in `next`) A whole edit in one request, all or nothing, refused if the person
       changed one of its items meanwhile. 2. (built) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
-- [ ] Routing by an agent: our own router for a whole board (`agent-loop/routing`, to be `router/`, built into the install), chosen
-      over KiCad's one by one and Freerouting. KiCad gives it the resolved rules (branch `rules`). To do: vias without a reason,
-      widths by current, pairs first and with a way back, matched groups. Pairs and lengths by KiCad: branch `pairs`
+- [ ] Routing by an agent: our own router (`router/`), with pairs that make way and nets of one length. To do: meanders as
+      tuning patterns, a way that keeps off pads for nets that need meanders, widths by current
 - [ ] Findings of the independent reviews: all done but `route` (last two mended, being tried again) and `transact`
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a

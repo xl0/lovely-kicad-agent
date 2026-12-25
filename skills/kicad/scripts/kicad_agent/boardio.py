@@ -590,13 +590,13 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     return '\n'.join(head + out) + '\n', {i: n for n, i in number.items()}, len(edges)
 
 
-def bare_places(board):
-    """[(copper layer, outline in mm)] of what is drawn on the solder masks, for the pads aside: no copper of another net may be there.
-    Openings with a pad on that side in them are left out."""
+def bare_places(board, nets):
+    """[(copper layer, outline in mm)] of what is drawn on the solder masks, for the pads aside: no copper of `nets` may be there. Openings
+    with a pad of these in them are left out, and those that bridge several nets already."""
     copper = {bt.BL_F_Mask: bt.BL_F_Cu, bt.BL_B_Mask: bt.BL_B_Cu}
     drawn = [(s, None) for s in (*board.get_shapes(), *board.get_text())]
     drawn += [(i, f) for f in board.get_footprints() for i in f.definition.items]
-    pads = [((p.position.x / MM, p.position.y / MM), None if p.proto.type in (bt.PT_PTH, bt.PT_NPTH) else set(p.padstack.layers)) for p in board.get_pads()]
+    pads = [((p.position.x / MM, p.position.y / MM), p.net.name if p.net else '', None if p.proto.type in (bt.PT_PTH, bt.PT_NPTH) else set(p.padstack.layers)) for p in board.get_pads()]
     out, texts = [], []
     for item, f in drawn:
         layer = copper.get(getattr(item, 'layer', None))
@@ -611,7 +611,8 @@ def bare_places(board):
             xs, ys = [p[0] for p in line], [p[1] for p in line]
             filled = len(line) > 3 and line[0] == line[-1] and item.proto.shape.attributes.fill.fill_type != base.GFT_UNFILLED
             if filled:
-                if not any((on is None or layer in on) and inside(line, p) for p, on in pads):
+                within = {n for p, n, on in pads if (on is None or layer in on) and inside(line, p)}
+                if len(within) < 2 and not within & nets:
                     out.append((layer, line[:-1]))
                 continue
             for (a, b), (c, d) in zip(line, line[1:]):

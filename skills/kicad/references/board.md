@@ -19,8 +19,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 - A pad with a hole may be what joins tracks on two layers. Then the part's going opens a connection between others: it says
   "open now at x,y" and keeps those tracks; a via there closes it.
 - `near` looks at courtyards only, not at tracks: look at the result.
-- `track` draws straight lines where told and checks nothing: `kc drc` does. There is no router. For more than short hops
-  ask the person to route, after showing them the net (`kc show NET`).
+- `track` draws straight lines where told and checks nothing: `kc drc` does. For more than short hops: `kc route`,
+  [routing.md](routing.md).
 - Zones that an edit touches are filled anew in the same undo step. What else is out of date `kc drc` and `kc export gerbers`
   fill, and say so; `kc undo` takes it back with your last edit. Before a picture of the copper: `kc refill`.
 

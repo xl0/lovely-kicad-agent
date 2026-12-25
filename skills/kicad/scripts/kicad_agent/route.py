@@ -1,0 +1,726 @@
+"""`kc route`: lays the open lines of some nets with the router (router/ of the repository) on a copy of the open board, in a KiCad of its
+own without a window. The open board stays as it is. What comes out is a plan: the copy with the new copper, judged by KiCad's rule
+check, and a picture. Plans are in a directory that only this user can read, and go after a day."""
+import collections
+import contextlib
+import fnmatch
+import glob
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import tempfile
+import time
+
+from . import session as sessions
+from .session import PCB, PREFIX, Problem
+
+ROUTER = f'{PREFIX}/bin/kicad-router'
+if not os.path.exists(ROUTER) or not importlib.util.find_spec('kipy.proto.board.board_routing_rules_pb2'):
+    raise Problem(f'the KiCad at {PREFIX} is older than `kc route`: it needs one from build/build.sh with GetRoutingRules, GetRatsnest and '
+                  'bin/kicad-router')
+
+from kipy.board_jobs import PlotSettings  # noqa: E402
+from kipy.board_types import ArcTrack, BoardCircle, BoardSegment, Via, Zone  # noqa: E402
+from kipy.geometry import Vector2  # noqa: E402
+from kipy.proto.board import board_routing_pb2, board_rules_pb2, board_types_pb2 as bt  # noqa: E402
+from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
+from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
+
+from .board import layer_name  # noqa: E402
+from .boardio import MM, Rules, as_laid, bare_places, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
+from .facts import names as some, short, violations  # noqa: E402
+from .look import cut, widened  # noqa: E402
+from .pairs import lay_all, match, net_lengths  # noqa: E402
+
+ROOT = f'{tempfile.gettempdir()}/kicad-route-{os.getuid()}'
+KEPT = 24 * 3600  # seconds a plan is there
+STEPS, CELLS = (0.05, 0.1), 3e6  # mm, the router's grid: the finer one, which saves vias, if the board has no more cells than that
+VIA = 4  # what the router takes a via for, in mm of track
+FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that is that dear
+ROOM = 1.0  # mm between nets that are to be of one length: meanders need it
+FEW = 12  # open lines told in full
+LONG = 1.5  # seconds that KiCad may stand still without a word: most of it is the filling of the zones
+BESIDE = 1.5  # times as long as in one without a window
+SEEDS, SMALL = 4, 5e6  # so many tries side by side, on boards of up to so many cells: each takes 200 bytes a cell
+
+
+# ---- the plans' files
+
+def plans(project):
+    """The directory of a project's plans. Those past their time go, of every project."""
+    os.makedirs(ROOT, 0o700, exist_ok=True)
+    s = os.lstat(ROOT)
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
+        raise Problem(f'{ROOT} is not a directory that only you can read: designs do not go there. Remove it')
+    for d in glob.glob(f'{glob.escape(ROOT)}/*/*/'):
+        if os.path.getmtime(d) < time.time() - KEPT:
+            shutil.rmtree(d, ignore_errors=True)
+    d = f'{ROOT}/{os.path.basename(project)[:30]}-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:6]}'
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def kept(project):
+    """{number: directory} of the plans that are finished"""
+    return {int(os.path.basename(os.path.dirname(p))): os.path.dirname(p) for p in sorted(glob.glob(f'{glob.escape(plans(project))}/*/plan.json'))}
+
+
+def listed(project):
+    lines = []
+    for number, d in sorted(kept(project).items()):
+        with open(f'{d}/plan.json') as f:
+            plan = json.load(f)
+        lines += [f'{time.strftime("%H:%M", time.localtime(plan["made"]))} {plan["told"][0]}', f'  {plan["command"]}', f'  {d}/plan.png']
+    return lines or ['no plans']
+
+
+def dropped(project, number):
+    there = kept(project)
+    if number != 'all' and (not number.isdigit() or int(number) not in there):
+        raise Problem(f'no plan {number}; there are: {some(map(str, sorted(there))) or "none"}')
+    for n, d in there.items():
+        if number in ('all', str(n)):
+            shutil.rmtree(d)
+
+
+@contextlib.contextmanager
+def new_plan(project):
+    """(number, directory) of a new plan. If it comes to nothing, nothing of it stays."""
+    root, number = plans(project), 0
+    if os.path.exists(f'{root}/last'):  # a number is not given twice, though its plan may be gone
+        with open(f'{root}/last') as f:
+            number = int(f.read())
+    while True:
+        number += 1
+        with contextlib.suppress(FileExistsError):  # another agent makes one too
+            os.mkdir(f'{root}/{number}', 0o700)
+            break
+    with open(f'{root}/last', 'w') as f:
+        f.write(str(number))
+    try:
+        with sigterm_cleans_up():
+            yield number, f'{root}/{number}'
+    except BaseException:
+        shutil.rmtree(f'{root}/{number}')
+        raise
+
+
+@contextlib.contextmanager
+def sigterm_cleans_up():
+    """SIGTERM ends the program as any other error does"""
+    def ended(*_):
+        raise SystemExit(143)
+    before = signal.signal(signal.SIGTERM, ended)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
+def copied(s, path):
+    """Writes the open board as it is now, its settings and rules as a new project `path`. Returns KiCad's revision of it, which is never a
+    later one than what was written"""
+    s.pcb.api.save_as(path + '.kicad_pcb')
+    revision = s.pcb.api.revision()  # saving a copy raises it, so it is asked for now, and the board read again after that
+    with open(path + '.kicad_pcb', 'w') as f:
+        f.write(s.pcb.api.get_as_string())
+    return revision
+
+
+@contextlib.contextmanager
+def opened(project, d):
+    """The Session of a KiCad without a window that has the project, a copy in `d`. Its settings are there too: the person's are left alone."""
+    home, socket = f'{d}/settings', f'{ROOT}/agent-{os.getpid()}.sock'  # a socket's path must be short
+    colors = f'{home}/{sessions.version()}/colors'
+    os.makedirs(colors)
+    with open(f'{colors}/plan.json', 'w') as f:
+        json.dump(theme(), f)
+    env = {k: v for k, v in os.environ.items() if k != 'KICAD_API_SOCKET'} | {
+        'KICAD_CONFIG_HOME': home, 'XDG_DATA_HOME': f'{home}/data', 'XDG_CACHE_HOME': f'{home}/cache'}
+    with open(f'{d}/kicad.log', 'w') as log:
+        process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', socket], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    try:
+        while not os.path.exists(socket):
+            if process.poll() is not None:
+                with open(f'{d}/kicad.log') as log:
+                    raise Problem(f'the KiCad for the copy did not start: {log.read()[-500:]}')
+            time.sleep(0.05)
+        client = sessions.client_at(socket)
+        client.open_document(project + '.kicad_pcb', PCB)
+        yield sessions.Session(project, socket, client)
+    finally:
+        process.terminate()
+        process.wait()
+        shutil.rmtree(home, ignore_errors=True)
+
+
+# ---- what is asked for
+
+def pairs_in(text, what):
+    """[(name, value)] of 'NAME=VALUE' each"""
+    out = []
+    for t in text:
+        name, equals, value = t.rpartition('=')
+        if not equals:
+            raise Problem(f'{what}: write NAME=VALUE, not {t!r}')
+        out.append((name, value))
+    return out
+
+
+def number_of(value, what):
+    try:
+        x = float(value)
+    except ValueError:
+        x = 0
+    if not 0 < x < math.inf:
+        raise Problem(f'{what}: {value!r} is not a number above 0')
+    return x
+
+
+def matching(patterns, every):
+    """The names among `every` that the patterns mean, a pattern being all of a name or its last part"""
+    out = set()
+    for p in patterns:
+        found = {n for n in every if fnmatch.fnmatchcase(n, p) or fnmatch.fnmatchcase(n.split('/')[-1], p)}
+        if not found:
+            raise Problem(f'no net {p!r} on the board')
+        out |= found
+    return out
+
+
+def box_of(text):
+    try:
+        a, b, c, d = map(float, text.split(','))
+    except ValueError:
+        raise Problem(f'--area x1,y1,x2,y2 in mm, not {text!r}') from None
+    return min(a, c), min(b, d), max(a, c), max(b, d)
+
+
+def other_of_pair(name, every):
+    """The other net of a differential pair, as KiCad tells them: names alike but for the last P and N, or + and -"""
+    m = re.fullmatch(r'(.*)([PN+-])([\d_]*)', name)
+    other = m and m[1] + dict(zip('PN+-', 'NP-+'))[m[2]] + m[3]
+    return other if other in every else None
+
+
+def wishes(a, board, rules_planes):
+    """(planes, costs by layer as `snapshot` takes them, cost of a via, the layers treated so of our own accord) of --planes, --cost, --prefer"""
+    plain = lambda name: layer_name(board.layer(name)).removesuffix('.Cu')
+    copper = [layer_name(x).removesuffix('.Cu') for x in board.api.get_enabled_layers() if layer_name(x).endswith('.Cu')]
+
+    def layer(name, what):
+        if (found := plain(name)) not in copper:
+            raise Problem(f'{what}: {name} is no copper layer')
+        return found
+    cost, via, prefer = {}, 1, {}
+    for name, value in pairs_in(a.cost, '--cost'):
+        if name == 'via':
+            via = number_of(value, '--cost')
+        else:
+            cost[layer(name, '--cost')] = number_of(value, '--cost')
+    for name, value in pairs_in(a.prefer, '--prefer'):
+        if value not in ('h', 'v'):
+            raise Problem(f'--prefer {name}: h or v, not {value!r}')
+        prefer[layer(name, '--prefer')] = value
+    if a.planes is None:
+        planes, dear = rules_planes
+        dear = [x for x in dear if x not in cost]
+    else:
+        planes, dear = [layer(x, '--planes') for x in a.planes.split(',') if x and x != 'none'], []
+    planes = [x for x in planes if x not in cost]  # who gives it a price wants tracks there
+    if not set(copper) - set(planes):
+        raise Problem('no layer is left for tracks')
+    cost.update(dict.fromkeys(dear, DEAR))
+    return planes, {x: (cost.get(x, 1), prefer.get(x, '-')) for x in copper}, via, (planes if a.planes is None else [], dear)
+
+
+def power_layers(pcb, board):
+    """([inner layers that the board declares as power planes], [an outer one so declared, which has the parts' pads, and inner layers that
+    zones mostly fill])"""
+    with open(pcb) as f:  # the API does not tell a layer's type. The file is our own copy
+        head = f.read(20000)
+    power = [m[1].removesuffix('.Cu') for m in re.finditer(r'\(\d+ "([\w.]+\.Cu)" power\b', head)]
+    x1, y1, x2, y2 = board.outline() or (0, 0, 0, 0)
+    filled = collections.Counter()
+    for z in board.api.get_zones():
+        if z.proto.type == bt.ZT_COPPER:
+            for layer, polygons in z.filled_polygons.items():
+                filled[layer_name(layer).removesuffix('.Cu')] += sum(area(flat(p.proto.outline)) - sum(area(flat(h)) for h in p.proto.holes) for p in polygons)
+    full = [x for x, v in filled.items() if x.startswith('In') and v > FULL * (x2 - x1) * (y2 - y1) > 0]
+    return [x for x in power if x.startswith('In')], sorted({x for x in power + full if not (x in power and x.startswith('In'))})
+
+
+def area(p):
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:] + p[:1]))) / 2
+
+
+# ---- the work
+
+def copper(board):
+    return {x.id.value: x for x in (*board.get_tracks(), *board.get_vias())}
+
+
+def free(board, nets, within=None):
+    """Ids of the tracks and vias that may be laid anew: of these nets, not locked, in no group, all of it inside"""
+    grouped = {i.value for g in board.get_groups() for i in g.proto.items}
+    ok = lambda p: not within or (within[0] <= p.x / MM <= within[2] and within[1] <= p.y / MM <= within[3])
+    return {i for i, x in copper(board).items() if x.net.name in nets and not x.locked and i not in grouped
+            and all(map(ok, (x.position,) if isinstance(x, Via) else (x.start, x.end)))}
+
+
+def router(d, k, text, options, threads, seeds):
+    """Runs it, behind what the person does: with several seeds side by side, since chance decides about the last lines. Returns the
+    lines of the best result, split, and leaves it in `d`/result`k`"""
+    with open(f'{d}/snapshot{k}', 'w') as f:
+        f.write(text)
+    threads = threads or max(1, len(os.sched_getaffinity(0)) // 2)
+    seeds = min(seeds, threads)
+    running, done, t0, until = {}, {}, time.time(), math.inf
+    try:
+        for seed in range(1, seeds + 1):
+            with open(f'{d}/router{k}.{seed}.log', 'w') as log:
+                running[seed] = subprocess.Popen(['nice', '-n', '10', ROUTER, f'{d}/snapshot{k}', f'{d}/result{k}.{seed}', f'seed={seed}', f'threads={threads // seeds}', *options],
+                                                 stderr=log)
+        while running and time.time() < until:
+            time.sleep(0.05)
+            for seed, process in list(running.items()):
+                if process.poll() is not None:
+                    del running[seed]
+                    with open(f'{d}/router{k}.{seed}.log') as f:
+                        log = f.read()
+                    m = re.search(r'polished: (\d+) open, (\d+) starved, ([\d.e+]+) mm, (\d+) vias', log)
+                    if process.returncode or not m:
+                        raise Problem(f'the router failed: {log.strip()[-500:] or f"signal {-process.returncode}"}')
+                    crossed = re.search(r'(\d+) of the soft ones have to go', log)
+                    done[int(m[1]) + 2 * int(crossed[1] if crossed else 0), int(m[2]), float(m[3]) + 4 * VIA * int(m[4])] = seed
+                    if m[1] == '0':  # the others get half as long again to do it better
+                        until = min(until, time.time() + (time.time() - t0) / 2)
+    finally:
+        for process in running.values():
+            process.kill()
+            process.wait()
+    os.replace(f'{d}/result{k}.{done[min(done)]}', f'{d}/result{k}')
+    with open(f'{d}/result{k}') as f:
+        return [line.split() for line in f]
+
+
+def judged(board):
+    """KiCad's markers by what they are about. Open lines are not among them: those are counted by `ratsnest`"""
+    out = collections.defaultdict(list)
+    for m in board.api.run_drc(report_all_track_errors=True, require_zones_filled=True):
+        if not m.excluded and m.error_type != board_rules_pb2.DRCET_UNCONNECTED_ITEMS:
+            out[m.error_type, m.severity, tuple(sorted(i.value for i in m.items)), round(m.position.x_nm / 1e5), round(m.position.y_nm / 1e5)].append(m)
+    return out
+
+
+def plan(s, a):
+    """Makes a plan for the project of Session `s`, by the arguments `a` of `kc route`. Returns the lines to tell."""
+    if not (a.nets or a.at or a.area or a.all):
+        raise Problem("say what to lay: nets ('SPI_*' CLK), --at U3, --area x1,y1,x2,y2 or --all")
+    if a.inside and not a.area:
+        raise Problem('--inside goes with --area')
+    matching([*a.nets, *a.may_move, *a.single], {n.name for n in s.pcb.api.get_nets() if n.name})  # before anything is copied
+    name, t0 = os.path.basename(s.project), time.time()
+    with new_plan(s.project) as (number, d):
+        copy = f'{d}/{name}'
+        revision = copied(s, copy)
+        read_only = s.pcb.read_only()
+        with opened(copy, d) as c:
+            try:
+                told, made = lay_open(c, a, d)
+            except ValueError as e:  # of boardio: a rule that can't be kept to
+                raise Problem(f'nothing laid: {e}') from None
+        if made is None:
+            shutil.rmtree(d)
+            return told
+        told[0] = f'plan {number}: {told[0]}, {time.time() - t0:.0f} s'
+        if read_only:
+            told.append("the open board is read-only, in an older format: this plan can go on it only after converting the project for good, which the "
+                        'person decides: ask them')
+        told.append(f'{d}/plan.png\n  {made.pop("picture")}')
+        command = shlex.join(['kc', *a.line])
+        told.append(f'The open board is as it was. This plan came from: {command}' + ('' if read_only else f'\n`kc route --apply {number}` puts it on the board' + (f'; KiCad stands still for some {made["seconds"] * BESIDE:.0f} s then, so tell the person first' if made['seconds'] * BESIDE > LONG else '')))
+        with open(f'{d}/edits.pb', 'wb') as f:
+            f.write(made.pop('edits'))
+        with open(f'{d}/plan.json', 'w') as f:
+            json.dump(dict(made=time.time(), command=command, told=told, revision=revision, **made), f)
+        return told
+
+
+def lay_open(c, a, d):
+    """What `plan` does on the copy, open in Session `c`. Returns the lines to tell, and what is to be kept (None: there was nothing to lay)"""
+    board, api = c.pcb, c.pcb.api
+    t = time.time()
+    refill(api)
+    seconds, every = time.time() - t, {n.name for n in api.get_nets() if n.name}
+    parts = {p.ref: p for p in board.parts()}
+    pads = [p for part in parts.values() for p in part.pads]
+    edges = ratsnest(api)
+    was_open = collections.Counter(e.net.name for e in edges)
+    box = box_of(a.area) if a.area else None
+
+    # Which nets
+    asked = matching(a.nets, every)
+    for t in a.at:
+        found = [p for p in pads if str(p) == t or p.part.ref == t]
+        if not found:
+            raise Problem(f'no part or pad {t!r} on the board')
+        asked |= {p.net for p in found if p.net}
+    if box:
+        asked |= {p.net for p in pads if p.net and box[0] <= p.at[0] <= box[2] and box[1] <= p.at[1] <= box[3]}
+    if a.all:
+        asked |= set(was_open)
+    singles = matching(a.single, every) if a.single else set()
+    twins = {m for n in asked - singles if other_of_pair(n, every) for m in (n, other_of_pair(n, every))}
+    poured = {z.net.name for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name}
+    names = asked - twins
+    if not a.again:
+        names = {n for n in names if was_open[n]}
+    told = []
+    open_twins, pairs = sorted(n for n in twins if was_open[n]), []
+    if a.pairs:
+        if not hasattr(board_routing_pb2, 'RouteDiffPair'):
+            raise Problem(f'the KiCad at {PREFIX} cannot lay pairs: --pairs needs one with RouteDiffPair')
+        if a.may_move or a.inside:
+            raise Problem('--pairs does not go with --may-move or --inside yet')
+        pairs = sorted({tuple(sorted((n, other_of_pair(n, every)), key=lambda x: x[-1] in 'N-' or 'N' in x[-3:])) for n in (twins if a.again else open_twins)})
+    elif open_twins:
+        told.append(f'left alone, differential pairs: {some(open_twins)}. --pairs lays them side by side; as two single tracks: --single')
+    if not names and not pairs:
+        return ['nothing to lay: all of these nets are whole' + (' but the pairs' if open_twins else ''), *told], None
+    within = box if a.inside else None
+    give = matching(a.may_move, every) - names - twins if a.may_move else set()
+    of_pairs = {n for p in pairs for n in p}
+
+    # On what terms
+    planes, costs, via, (of_power, dear) = wishes(a, board, power_layers(f'{c.project}.kicad_pcb', board))
+    widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(a.width, '--width') for n in matching([pattern], every)]
+    apart, keep_apart = [], []
+    for both, v in pairs_in(a.apart, '--apart'):
+        if both.count(',') != 1:
+            raise Problem(f"--apart 'ONE,OTHER=MM', not {both!r}")
+        one, other = (matching([x], every) for x in both.split(','))
+        apart.append((both, one, other, number_of(v, '--apart')))
+        keep_apart.append((*both.split(','), apart[-1][-1]))
+    groups = []  # to be of one length: (as asked, nets, mm)
+    for what, v in pairs_in(a.match, '--match'):
+        if not hasattr(board_routing_pb2, 'MatchLengths'):
+            raise Problem(f'the KiCad at {PREFIX} cannot match lengths: --match needs one with MatchLengths')
+        group = matching(what.split(','), every)
+        if bad := sorted(group & twins or group & poured):
+            raise Problem(f'--match: {some(bad)}: not for pairs, nor for nets with a zone')
+        if len(group) < 2 or not group <= names:
+            raise Problem(f'--match {what!r}: it takes two nets or more, all of them to be laid now; with --again if they lie already')
+        groups.append((what, group, number_of(v, '--match')))
+        keep_apart += [(x, y, ROOM) for i, x in enumerate(what.split(',')) for y in what.split(',')[i:]]
+    of_groups = {n for _, group, _ in groups for n in group}
+    layers = [x for x in api.get_enabled_layers() if layer_name(x).endswith('.Cu')]
+    rules = Rules(api, sorted(layers, key=lambda x: (x == bt.BL_B_Cu, x)))
+    x1, y1, x2, y2 = board.outline() or (0, 0, 1e3, 1e3)
+    cells = lambda s: (x2 - x1) * (y2 - y1) / s ** 2 * len(layers)
+    step = next((s for s in STEPS if cells(s) <= CELLS), STEPS[-1])
+    job = lambda gone=(), nets=None, near=False, **more: snapshot(api, step, planes, names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, **more)
+
+    errors_before, before = judged(board), copper(api)
+    gone, laid = free(api, names | of_pairs, within) if a.again else set(), []
+    if give:
+        may = free(api, give)
+        give -= {x.net.name for i, x in before.items() if x.net.name in give and i not in may}
+        laid = as_laid(api, give, job(gone)[0][:4000])
+        give = {n for n, _ in laid}
+        gone |= free(api, give)
+
+    # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
+    # tried again: the first round's copper is fixed then
+    stuck, rivals, spare = {}, collections.defaultdict(set), []
+
+    def search(k, text, share, seeds, *more):
+        return router(d, k, text, [f'seconds={0.7 * share:.0f}', f'tidy={0.2 * share:.0f}', f'via={VIA * via:g}', *more], a.threads, seeds)
+
+    def heed(result, numbers):
+        """Why lines stayed open, and where vias could be spared"""
+        by_word = {n.replace(' ', '_'): n for n in numbers.values()}  # as they are in the router's text
+        for w in result:
+            if w[0] == 'open':
+                stuck.setdefault(numbers[int(w[1])], (w[3] == 'no-way', [(float(x), float(y)) for x, y in zip(w[4::2], w[5::2])]))
+            elif w[0] == 'clash':
+                rivals[by_word[w[3]]].update(by_word[x] for x in w[4:])
+            elif w[0] == 'vias' and int(w[3]) < int(w[2]):
+                spare.append((float(w[4]), numbers[int(w[1])], int(w[2]), int(w[3])))
+
+    if gone and (pairs or groups):
+        api.remove_items([x for i, x in copper(api).items() if i in gone])
+        refill(api)
+        gone = set()
+
+    # Those of one length first, while each can still go the short way: the longest is what all the others are drawn out to
+    off, tries, label_of = {}, collections.defaultdict(list), {p.id: f'pad {p}' for p in pads}
+    for k, (what, group, mm) in enumerate(groups):
+        best = None
+        for again in range(3):
+            for near in (False, True):  # so far apart, or if there is no room for that, as near as the rules allow
+                if todo := group & {e.net.name for e in ratsnest(api)}:
+                    text, numbers, _ = job(nets=todo, near=near)
+                    search(f'g{k}', text, a.seconds / 8, SEEDS if cells(step) <= SMALL else 1)
+                    lay(api, f'{d}/resultg{k}', numbers)
+            answer = match(api, sorted(group), mm, min(max(a.seconds, 20), 100))  # the client gives up after 120
+            wrong = {n: p for n, p in zip(sorted(group), answer.paths) if p.status not in (board_routing_pb2.LMS_WITHIN, board_routing_pb2.LMS_TUNED)}
+            now = copper(api)
+            beside_it = {n: [now[i.value].net.name if i.value in now else label_of.get(i.value) for i in p.obstacles] for n, p in wrong.items()}
+            tries[what].append(f'{len(group) - len(wrong)}')
+            if best is None or len(wrong) < len(best[0]):
+                best = wrong, [x for i, x in copper(api).items() if x.net.name in group and i not in before], beside_it
+            # Who has no room beside the meanders of the others is laid once more, away from these. Beside pads or the like it would go the same way
+            crowded = {n for n, p in wrong.items() if p.status == board_routing_pb2.LMS_NO_ROOM and group & set(beside_it[n])}
+            if not crowded or again == 2:
+                break
+            api.remove_items([x for i, x in copper(api).items() if i in free(api, crowded) and i not in before])
+            refill(api)
+        if len(wrong) > len(best[0]):  # back to the best try
+            api.remove_items([x for i, x in copper(api).items() if x.net.name in group and i not in before])
+            api.create_items(best[1])
+        off[what] = {n: p.message or board_routing_pb2.LengthMatchStatus.Name(p.status)[4:].lower().replace('_', ' ') + (f' Beside it: {some(list(dict.fromkeys(filter(None, best[2][n]))), 5)}' if any(best[2][n]) else '')
+                     for n, p in best[0].items()}
+        refill(api)
+
+    if pairs:
+        def turn(gone, laid, k, soft):
+            # A zone that a pair cuts is to be joined as well
+            cut_off = {n for n in poured if any(e.net.name == n for e in ratsnest(api))}
+            text, numbers, _ = job(gone, names - of_groups | cut_off, laid=laid, soft=soft)
+            search(k, text, a.seconds / 4, SEEDS if cells(step) <= SMALL else 1)
+            return f'{d}/result{k}', numbers
+        steps = []
+        *_, result = lay_all(api, pairs, turn, lambda: judged(board), bare_places(api, of_pairs), steps.append, seconds=a.seconds)
+        with open(result) as f:
+            heed([line.split() for line in f], job()[1])
+    for k in range(1 if pairs else 0, 3):
+        now_open = collections.Counter(e.net.name for e in ratsnest(api))
+        cut_off = {n for n in poured if now_open[n] > was_open[n]}
+        todo = ({n for n in names if now_open[n] and n not in stuck} | cut_off) - of_pairs if k else names - of_groups | give
+        if not todo:
+            break
+        text, numbers, _ = job(gone, todo)
+        text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
+        share = a.seconds / (1 if not k else 4)
+        heed(search(k, text, share, SEEDS if not k and cells(step) <= SMALL else 1, *(['gentle=1'] if laid else [])), numbers)
+        lay(api, f'{d}/result{k}', numbers, 'Route', gone)
+        gone, laid = set(), []
+    after, errors_after = copper(api), judged(board)
+    api.save()
+
+    names |= of_pairs
+
+    # What came of it
+    new, removed = [x for i, x in after.items() if i not in before], [x for i, x in before.items() if i not in after]
+    tracks, vias = [x for x in new if not isinstance(x, Via)], [x for x in new if isinstance(x, Via)]
+    left = ratsnest(api)
+    still = collections.Counter(e.net.name for e in left)
+    wanted = sum(1 for e in edges if e.net.name in names)
+    lines_left = sum(still[n] for n in names)
+    straight = sum(e.length.value_nm for e in edges if e.net.name in names) / MM
+    lines = [f'{len(names)} net{"s" * (len(names) > 1)}, ' + (f'{wanted} lines: {max(wanted - lines_left, 0)} laid, {lines_left} open' if wanted else f'laid again, {lines_left} open') +
+             f'. {sum(t.length() for t in tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
+    label = {p.id: str(p) for p in pads}
+    is_open = [e for e in left if e.net.name in names and e.net.name not in of_pairs]
+    if within:
+        ends_in = lambda e: all(within[0] <= p.position.x_nm / MM <= within[2] and within[1] <= p.position.y_nm / MM <= within[3] for p in (e.start, e.end))
+        if out := [e for e in is_open if not ends_in(e)]:
+            lines.append(f'{len(out)} of the open lines lead out of the area')
+        is_open = [e for e in is_open if ends_in(e)]
+    for e in is_open[:FEW]:
+        lines.append('open: ' + reason(e, stuck.get(e.net.name), rivals[e.net.name], label, pads, after, {x.id.value for x in new}))
+    if len(is_open) > FEW:
+        lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
+    if more := {n: still[n] - was_open[n] for n in still if n not in names and still[n] > was_open[n]}:
+        lines.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(more.items())))
+    lines += told
+    if groups:
+        length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_groups))}
+    for what, group, mm in groups:
+        there = [length[n] for n in group if n not in off[what]]
+        lines.append(f'{what}: {len(there)} of {len(group)} nets of one length within {mm:g} mm' + (f', {min(there):.2f} to {max(there):.2f} mm' if there else '') + (f' (tries: {", ".join(tries[what])})' if off[what] else ''))
+        lines += [f'  NOT MATCHED: {short(n)}, {length[n]:.2f} mm: {why}' for n, why in off[what].items()]
+    if pairs:
+        apart_ = [p for p in pairs if still[p[0]] or still[p[1]]]
+        length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_pairs))}
+        lines.append(f'{len(pairs) - len(apart_)} of {len(pairs)} differential pairs laid, the most skew first: ' + some([f'{p[0]} {length[p[0]]:.1f} mm, skew {length[p[0]] - length[p[1]]:+.2f}' for p in sorted(pairs, key=lambda p: -abs(length[p[0]] - length[p[1]])) if p not in apart_], 8))
+        if apart_:
+            lines.append(f'NO WAY FOUND for the pairs {some([p[0] for p in apart_])}, though what was in their way was laid elsewhere where it could be. If older '
+                         'tracks are named below, it may help to lay these nets anew together with the pair (--again); else move a part')
+        if lines_left:
+            lines += ['what was tried with the pairs, step by step:', *(f'  {s.strip()}' for s in steps[-FEW:])]
+    if removed:
+        lines.append(f'takes up {sum(not isinstance(x, Via) for x in removed)} tracks and {sum(isinstance(x, Via) for x in removed)} vias that are there, of {some(sorted({x.net.name for x in removed}))}')
+    if moved := sorted({x.net.name for x in removed} & give):
+        lines.append(f'moved to make room: {some(moved)}')
+    if a.may_move and (fixed := sorted(matching(a.may_move, every) - names - give - {n for n in every if n not in {x.net.name for x in before.values()}})):
+        lines.append(f'could not be moved (locked, grouped, or not on the router\'s grid of {step} mm): {some(fixed, 8)}')
+    for n in sorted(names & poured):
+        own = [x for x in new if x.net.name == n]
+        lines.append(f'{n} has a zone, which joins its pads: ' + (f'{sum(isinstance(x, Via) for x in own)} vias and {sum(not isinstance(x, Via) for x in own)} '
+                                                                 'tracks to it' if own else 'nothing to add'))
+    if own := [x for x in vias if x.net.name not in poured]:
+        lines.append(f'{len(own)} vias in nets without a zone; ' + ('with the other lines as they lie, fewer would do in ' + some(
+            [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie'))
+    by_layer = collections.Counter()
+    for t in tracks:
+        by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
+    lines.append('by layer: ' + ', '.join(f'{x}.Cu {by_layer[x]:.0f} mm' for x in costs if by_layer[x]))
+    if of_power:
+        lines.append(f'no tracks on {", ".join(x + ".Cu" for x in of_power)}: declared as power planes. --planes none allows them')
+    if dear:
+        lines.append(f'tracks avoid {", ".join(x + ".Cu" for x in dear)}, which zones fill or the board declares as power planes: {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
+    for both, one, other, mm in apart:
+        if near := beside(tracks, after.values(), one, other, mm):
+            lines.append(f'nearer than {mm:g} mm, asked for {both}: ' + some(f'{x} and {y} for {length:.1f} mm' for length, x, y in near))
+    if rules.everywhere:
+        lines.append(f'rules that hold in some places only and were kept to everywhere: {some(sorted(set(rules.everywhere)))}')
+    fresh = [m for key, ms in errors_after.items() for m in ms[len(errors_before.get(key, ())):]]
+    errors = sum(m.severity == RuleSeverity.RS_ERROR for m in fresh)
+    lines.append(f'DRC, zones filled anew: {errors} errors and {len(fresh) - errors} warnings that were not there before')
+    if fresh:
+        lines += ['  ' + x for x in violations(board, fresh)[0]]
+    if groups:
+        lines.append('on the open board the meanders will be plain tracks, not tuning patterns that KiCad can change')
+    # What `--apply` needs: the items as KiCad gave them, and what was open and wrong before and after
+    edits = editor_commands_pb2.ApplyEdits(as_read=[api.as_read(removed), api.as_read(new)]).SerializeToString()
+    return lines, dict(edits=edits, seconds=seconds, names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
+                       wrong=[wrong_in(errors_before), wrong_in(errors_after)], picture=picture(c, new, left, names, box, f'{d}/plan'),
+                       errors=errors, open=lines_left, new=[x.id.value for x in new], removed=[x.id.value for x in removed])
+
+
+def wrong_in(markers):
+    """[(kind, ids of the items, how many)] of `judged`: errors, and copper that ends in nothing"""
+    out = collections.Counter()
+    for (kind, severity, items, *_), ms in markers.items():
+        if severity == RuleSeverity.RS_ERROR or kind in (board_rules_pb2.DRCET_DANGLING_TRACK, board_rules_pb2.DRCET_DANGLING_VIA):
+            out[kind, items] += len(ms)
+    return [(kind, items, n) for (kind, items), n in out.items()]
+
+
+def reason(edge, stuck, rivals, label, pads, items, new):
+    """An open line and what stands in its way, in words. stuck: (whether no way was found even across other lines, places where searches
+    began in vain). rivals: nets that wanted the same room"""
+    at = lambda p: (p.x_nm / MM, p.y_nm / MM)
+    end = lambda e: label.get(e.item.value) or '{:.2f},{:.2f}'.format(*at(e.position))
+    text = f'{edge.net.name} from {end(edge.start)} to {end(edge.end)}: '
+    if not stuck:
+        return text + 'laid, but KiCad does not take it for joined: the zone does not reach it'
+    no_way, places = stuck
+    text += 'no way through, even across the other new lines' if no_way else 'other lines took the room' + (f': {some(sorted(rivals), 6)}' if rivals else '')
+    if not places:
+        return text
+    place = min(places, key=lambda p: min(math.dist(p, at(e.position)) for e in (edge.start, edge.end)))
+    near = [(max(0, math.dist(place, p.at) - max(p.item.padstack.copper_layers[0].size.x, p.item.padstack.copper_layers[0].size.y) / MM / 2), f'pad {p} [{short(p.net) or "-"}]')
+            for p in pads if p.net != edge.net.name]
+    for i, x in items.items():
+        if x.net.name != edge.net.name:
+            far = math.dist(place, (x.position.x / MM, x.position.y / MM)) if isinstance(x, Via) else \
+                distance(place, (x.start.x / MM, x.start.y / MM), (x.end.x / MM, x.end.y / MM))
+            near.append((far, f'{"new " * (i in new)}{"via" if isinstance(x, Via) else "track"} [{short(x.net.name)}]' + ('' if isinstance(x, Via) else f' {layer_name(x.layer)}')))
+    around = list(dict.fromkeys(what for far, what in sorted(near) if far < 1.5))[:4]
+    return text + '; stuck at {:.2f},{:.2f}'.format(*place) + (f' near {", ".join(around)}' if around else '')
+
+
+def beside(new, items, one, other, gap):
+    """[(mm, net, net)]: how far new tracks run nearer than gap to tracks of the other side of a pair of net sets, on the same layer"""
+    ends = lambda t: ((t.start.x / MM, t.start.y / MM), (t.end.x / MM, t.end.y / MM))
+    out, cells = collections.Counter(), collections.defaultdict(list)
+    for t in items:
+        if not isinstance(t, Via) and t.net.name in one | other:
+            a, b = ends(t)
+            for k in range(n := max(1, int(math.dist(a, b)))):
+                p, q = [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in (k, k + 1)]
+                cells[t.layer, int(p[0]), int(p[1])].append((t.net.name, t.width / MM, p, q))
+    reach = range(-2 - math.ceil(gap), 3 + math.ceil(gap))
+    for t in new:
+        for mine, theirs in ((one, other), (other, one)):
+            if t.net.name in mine:
+                a, b = ends(t)
+                for k in range(n := max(1, round(math.dist(a, b) / 0.2))):
+                    p = (a[0] + (b[0] - a[0]) * (k + 0.5) / n, a[1] + (b[1] - a[1]) * (k + 0.5) / n)
+                    for who in {m for x in reach for y in reach for m, w, c, e in cells[t.layer, int(p[0]) + x, int(p[1]) + y]
+                                if m in theirs and m != t.net.name and distance(p, c, e) < (w + t.width / MM) / 2 + gap - 0.001}:
+                        out[tuple(sorted((t.net.name, who)))] += math.dist(a, b) / n
+    return sorted(((v, *k) for k, v in out.items() if v > 0.05), reverse=True)
+
+
+# ---- the picture: the board as it was in pale colours, the new copper over it in full ones, on layers that the board does not use
+
+COLORS = {'F.Cu': ('red', (200, 0, 0)), 'B.Cu': ('blue', (0, 60, 220)), 'In1.Cu': ('green', (0, 140, 50)), 'In2.Cu': ('orange', (225, 120, 0)),
+          'In3.Cu': ('purple', (150, 0, 180)), 'In4.Cu': ('turquoise', (0, 150, 160)), 'In5.Cu': ('brown', (120, 70, 20)), 'In6.Cu': ('olive', (120, 125, 0))}
+VIAS, OPEN = bt.BL_User_44, bt.BL_User_45
+
+
+def drawn_on(copper_layer):
+    """The user layer for the new tracks of a copper layer"""
+    name = layer_name(copper_layer)
+    return bt.BoardLayer.Value(f'BL_User_{ {"F.Cu": 43, "B.Cu": 12}.get(name) or 12 + int(name[2:-3]) }')
+
+
+def color(name):
+    return COLORS.get(name) or COLORS[f'In{(int(name[2:-3]) - 1) % 6 + 1}.Cu']
+
+
+def theme():
+    """KiCad's settings of the colours"""
+    rgb = lambda c: 'rgb({}, {}, {})'.format(*c)
+    pale = lambda c: rgb([round(255 - (255 - x) * 0.22) for x in c])
+    board = {'background': 'rgb(255, 255, 255)', 'edge_cuts': 'rgb(0, 0, 0)', 'f_mask': 'rgb(190, 190, 190)', 'b_mask': 'rgb(215, 215, 215)',
+             'f_silks': 'rgb(110, 110, 110)', 'via_hole': 'rgb(255, 255, 255)', 'user_44': 'rgb(0, 0, 0)', 'user_45': 'rgb(255, 0, 255)', 'copper': {}}
+    for name in ('F.Cu', 'B.Cu', *(f'In{i}.Cu' for i in range(1, 31))):
+        board['copper'][name[:-3].lower()] = pale(color(name)[1])
+        board[bt.BoardLayer.Name(drawn_on(bt.BoardLayer.Value(f'BL_{name[:-3]}_Cu')))[3:].lower()] = rgb(color(name)[1])
+    return {'meta': {'name': 'plan', 'version': 5}, 'board': board}
+
+
+def picture(c, new, left, names, box, out):
+    """Writes OUT.png and returns what it shows, in words. The copy gets the drawing, unsaved."""
+    if not shutil.which('pdftoppm'):
+        raise Problem('pdftoppm is missing (package poppler-utils)')
+    api, shapes = c.pcb.api, []
+
+    def segment(a, b, width, layer):
+        s = BoardSegment()
+        s.start, s.end, s.layer, s.attributes.stroke.width = a, b, layer, round(width)
+        shapes.append(s)
+    for x in new:
+        if isinstance(x, Via):
+            s = BoardCircle()
+            s.center, s.layer = x.position, VIAS
+            s.radius_point = Vector2.from_xy(x.position.x + round(x.diameter / 2), x.position.y)
+            s.attributes.fill.filled = True
+            shapes.append(s)
+        else:
+            segment(x.start, x.end, x.width, drawn_on(x.layer))
+    missing = [e for e in left if e.net.name in names]
+    for e in missing:
+        segment(Vector2(e.start.position), Vector2(e.end.position), 0.15 * MM, OPEN)
+    enabled = api.get_enabled_layers()
+    layers = sorted((x for x in enabled if layer_name(x).endswith('.Cu')), key=lambda x: (x != bt.BL_B_Cu, x == bt.BL_F_Cu, -x))  # the front last
+    own = [*map(drawn_on, layers), VIAS, OPEN]
+    api.set_enabled_layers(len(layers), [*(x for x in enabled if x not in layers and x not in own), *own])
+    if shapes:
+        api.create_items(shapes)
+    settings = PlotSettings()
+    settings.layers = [*layers, bt.BL_B_Mask, bt.BL_F_Mask, bt.BL_F_SilkS, *own, bt.BL_Edge_Cuts]
+    settings.scale, settings.color_theme, settings.plot_reference_designators = 1, 'plan', True
+    result = api.export_pdf(out + '.pdf', settings, single_document=False)
+    if not os.path.exists(out + '.pdf'):
+        raise Problem(f'KiCad exported nothing: {result.proto.message}')
+    ends = [(p.x / MM, p.y / MM) for x in new for p in ((x.position,) if isinstance(x, Via) else (x.start, x.end))] + \
+        [(p.position.x_nm / MM, p.position.y_nm / MM) for e in missing for p in (e.start, e.end)]
+    shown, scale = cut(out + '.pdf', box or widened([(*p, *p) for p in ends], 3) if ends else None, 1600, out + '.png')
+    os.remove(out + '.pdf')
+    used = {layer_name(x.layer) for x in new if not isinstance(x, Via)}
+    return 'x {:.2f}..{:.2f}, y {:.2f}..{:.2f} mm, {:.2f} pixels per mm'.format(shown[0], shown[2], shown[1], shown[3], scale) + \
+        '. New: ' + ', '.join([*(f'{x} {color(x)[0]}' for x in map(layer_name, reversed(layers)) if x in used), 'vias black', *(['open lines pink'] if missing else [])]) + '; what was there is pale'

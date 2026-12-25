@@ -58,6 +58,24 @@ command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do i
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}))
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
+command('route', 'plan tracks for open lines, all at once: numbers, a rule check and a picture. Only --apply changes the open board',
+        ('nets', {'nargs': '*', 'help': "'SPI_*' CLK"}), ('--at', {'nargs': '+', 'default': [], 'help': 'the nets of these parts or pads: U3 U4.7'}),
+        ('--area', {'help': 'x1,y1,x2,y2 in mm: the nets with a pad in there'}), ('--all', {**FLAG, 'help': 'all that is open'}),
+        ('--inside', {**FLAG, 'help': 'no new copper outside of --area'}),
+        ('--again', {**FLAG, 'help': 'take up what these nets have, but for what is locked or grouped, and lay them anew'}),
+        ('--may-move', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets that may be laid another way if the room is needed'}),
+        ('--pairs', {**FLAG, 'help': 'open differential pairs too, side by side; without this they are named and left alone'}),
+        ('--single', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets named like a differential pair that are none (VIN+ VIN-)'}),
+        ('--width', {'nargs': '+', 'default': [], 'metavar': 'NET=MM', 'help': "'+5V=0.8', if the rules allow it"}),
+        ('--apart', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'SW_*,ADC_*=1.0': farther from each other than the rules ask, where there is room"}),
+        ('--match', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'DQ*,DQS=0.5': one length within so many mm, by meanders"}),
+        ('--planes', {'help': "In1.Cu,In2.Cu: layers without tracks; 'none'. Default: those that the board declares as power planes, and inner ones that zones fill are dear"}),
+        ('--cost', {'nargs': '+', 'default': [], 'metavar': 'WHAT=TIMES', 'help': 'In2.Cu=3 via=2: how much dearer than usual'}),
+        ('--prefer', {'nargs': '+', 'default': [], 'metavar': 'LAYER=h|v', 'help': 'F.Cu=h B.Cu=v: direction of most tracks on a layer'}),
+        ('--seconds', {'type': int, 'default': 60, 'help': 'for the search, at most; the checks come on top'}),
+        ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
+        ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
+        ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
 command('undo', 'take back what the last `kc` command that changed something did; again: the one before')
 command('redo', 'the reverse of undo')
 command('save', 'write the open documents to their files, if their KiCad does not do so by itself', ('--asked', {**FLAG, 'help': 'the person said to save'}))
@@ -174,6 +192,16 @@ def run(a):
         print('\n'.join(changes) or 'the board has it all already')
         if new:
             print(f'new on the board, to be placed: {" ".join(new)}')
+    elif a.command == 'route':
+        from . import route  # needs a KiCad that has what it asks for
+        if a.drop:
+            route.dropped(s.project, a.drop)
+        elif a.apply:
+            from .apply import apply
+            return 0 if apply(s, a.apply) else 1
+        else:
+            a.line = sys.argv[1:]
+            print('\n'.join(route.listed(s.project) if a.plans else route.plan(s, a)))
     elif a.command == 'rename':
         # a pad that no pin has is told each time and is no change
         ahead = facts.has_board(s) and [l for l in s.pcb.sync(dry_run=True)[0] if not l.startswith('No net found for component')]

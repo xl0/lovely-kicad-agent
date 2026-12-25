@@ -44,7 +44,7 @@ def tried(bare, seed, a):
             print(f'seed {seed} {time.time() - began:4.0f} s  {s}', file=sys.stderr, flush=True)
         zones = lambda: sorted((z.id.value, z.net.name if z.net else '', z.priority, str(z.proto.outline), str(z.proto.copper_settings)) for z in board.get_zones())
         zones_before = zones()
-        broken, left, _ = pairs.lay_all(board, twins, route, lambda: judged(Judged(board)), bare_places(board), tell, a.rounds)
+        broken, left, _ = pairs.lay_all(board, twins, route, lambda: judged(Judged(board)), bare_places(board, {n for p in twins for n in p}), tell, a.rounds)
         assert zones() == zones_before, 'the zones are not what they were'
         new = [m for key, ms in judged(Judged(board)).items() for m in ms[len(before.get(key, ())):]]
         found = collections.Counter(board_rules_pb2.DrcErrorType.Name(m.error_type)[6:].lower() for m in new)

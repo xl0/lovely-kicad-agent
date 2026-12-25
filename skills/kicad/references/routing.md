@@ -1,0 +1,57 @@
+# Routing: `kc route`
+
+Lays the open lines of the nets you name, all at once, so that they make room for each other. It works on a copy: the open board,
+the person's too, is not touched, and unsaved edits are in the copy. You get a plan: numbers, KiCad's rule check, a picture.
+Show the person the picture and the numbers; what they agree to goes on the open board:
+
+    kc route --apply 3                    # all of plan 3 as one undo step, `kc undo` takes it back
+
+The person can go on working meanwhile. If the board has changed since the plan, it is first tried on a fresh copy: it goes on the board
+only if it joins as much there as it did and the rule check finds nothing that it did not find then. Else nothing is done, and the answer
+names what is in the way and the command to plan anew: do that, look at the new plan, apply it. Nothing of the person's is moved or
+deleted but what the plan said it takes up, and that only if it is still as it was. Exit code 1: refused, or not as the plan said.
+
+    kc route 'SPI_*' CLK                  # quotes: the shell must not expand the *
+    kc route --at U3 U4.7                 # the nets of these parts and pads
+    kc route --area 80,50,120,80          # the nets with a pad in there; --inside: no new copper outside
+    kc route --all --seconds 120          # all that is open
+    kc route SDA SCL --again              # take up what they have and lay it anew; locked and grouped tracks stay
+    kc route CLK --may-move 'GPIO*'       # these may be laid another way if CLK needs the room
+    kc route --all --pairs                # differential pairs too, side by side
+    kc route --plans                      # they go after a day; --drop N, or all
+
+It takes the search's seconds (at most `--seconds`, 60 by default) and a rule check before and after. Give the command time to end.
+Small boards get four tries side by side, of which the best is kept, so the same command can give another plan. Meant for some
+hundred lines: a board with thousands does not get finished, lay it part by part.
+
+## Wishes
+
+What KiCad's rules say is kept to anyway: widths, distances, via sizes, keep-outs, rule areas. On top of that:
+
+    --width '+5V=0.8'                     # mm; refused if a rule forbids it
+    --apart 'SW_*,ADC_*=1.0'              # mm between tracks of these, where there is room; the answer says where there was none
+    --match 'DQ*,DQS=0.5'                 # nets of one length within 0.5 mm: laid first and apart, then drawn out by meanders
+    --cost In2.Cu=3 via=2                 # so many times dearer than usual
+    --prefer F.Cu=h B.Cu=v                # most tracks this way
+    --planes In1.Cu,In2.Cu                # no tracks there; `none`: tracks everywhere
+
+On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole: about half the tracks there, some more vias.
+Without `--planes` the inner layers that the board declares as power planes get no tracks, and those that zones mostly fill are dear.
+The answer says which, and how much went there all the same.
+
+## Reading the answer
+
+- `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.
+  "no way through, even across the other new lines": something fixed is in the way, more time won't help.
+- Differential pairs are left alone and named, unless you say `--pairs`. Nets that are only named like one (`VIN+`, `VIN-`): `--single 'VIN*'`.
+- `--pairs`: the pairs first, side by side, then the rest around them. A pair that is in the way of other lines is taken up and laid again
+  elsewhere, a few rounds at most; `NO WAY FOUND` names those that it did not work out for. Skew is told but not evened out. Takes some
+  minutes on a board with dozens of pairs. Not with `--may-move` or `--inside`.
+- A net with a zone is joined by it; it gets a via or a short track only where the zone does not reach.
+- Vias: how many of them the nets could do without as the other lines lie, and for how much more track.
+- `takes up`: tracks and vias on the board that the plan replaces.
+- `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.
+- "rules that ... were kept to everywhere": KiCad can't tell where they hold, so nothing was laid nearer anywhere.
+- `--match`: the length they came to, and `NOT MATCHED` with the reason. Meanders need room: some 1 mm between the nets. The longest sets
+  the length, so a net with a detour, or with many pads, makes it hard for all: leave it out, or move its part.
+- Arcs, blind vias, a match between pairs: not done. Rules for lengths are not looked at while laying; the DRC reports them.

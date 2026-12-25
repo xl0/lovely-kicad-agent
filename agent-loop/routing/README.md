@@ -9,6 +9,8 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     g++ -O2 -fopenmp -std=c++20 -o $LAB/router router/router.cpp # no libraries, 13 s; -O3 and -march=native gain nothing
 
     $P test_route.py [--source KICAD_TREE]                 # `kc route`, what it promises: a minute
+    test_apply.py [CASE ...]                               # `kc route --apply` beside a person, in a bed of its own: 4 minutes
+    test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
     $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: a minute. After every
                                                            # change to the router or boardio.py: they are content with their own mistakes
     $P test_pairs.py [--source KICAD_TREE] [PROJECT ...]   # differential pairs and the rest from nothing, what the way back gains
@@ -25,13 +27,22 @@ built on it; here it is measured, on whole boards and with rules made for that. 
   last (`legal`), each net once more (`polish`), and one net through others that give way, if all together gain by it
   (`tidy=SECONDS`). `seconds` ends the rounds. It uses half of the CPUs it is allowed, unless `threads` says otherwise.
 - `skills/kicad/scripts/kicad_agent/boardio.py`: a board as that text (`snapshot`), the result on the board as one commit (`lay`).
+- `skills/kicad/scripts/kicad_agent/apply.py`: a plan onto the open board. What the tests found, and the rule check does not see: a loose
+  track of the person's takes the net of a planned one that crosses it, so nets are compared before and after. KiCad stands still for the
+  filling of the zones more than for the tracks (`video`, 8 700 tracks and vias: 0.3 to 2 s without it; with it 2.5 to 5.6 s. `vme-wren`: 8 s
+  for 100, 19 s for 3000). So a plan is one step: in several, the zones would be filled as often.
 - `job.py`: some nets of an open board. Kinds of net: to lay, `movable` (stay unless the room is needed), all others fixed. Before
   anything goes on the board it is read again; what no longer fits is laid again. Locked and grouped tracks are never taken up.
 - `skills/kicad/scripts/kicad_agent/pairs.py`: differential pairs (KiCad lays them) and the rest, with a way back. Pairs' copper is `soft`
   for the router: crossed only where nothing else helps, and the result names it (`crossed`). StickHub from nothing, 8 pairs and 128
-  lines: 4 to 9 open with the pairs first and fixed, 0 to 2 after the rounds, none at all with every second seed. cm5_minima: 32 pairs.
+  lines, 6 seeds, one try of the router a round: 4 to 10 open with the pairs first and fixed, 0 to 4 after the rounds. cm5_minima:
+  16 of the 18 pairs that `kc route` had to lay, 4 lines open, 4 minutes. It took 13 while pairs were tried at length between the zones first:
+  now 2 s, and who finds no way there goes on without heed to them. On a finished StickHub only 3 of 8 pairs, taken up alone, find a way again.
   What made it work: pairs in order of name; the nets that needed the room stay, then the pair, then the rest; the zones away while a
   pair is laid again (RouteDiffPair refuses to cut one, but here the router joins the pieces).
+- Nets of one length (`--match`): the group is laid first, 1 mm apart, and drawn out at once. Laid with all the others, one net with a
+  detour set the length for all (interf_u, `/MD*`: 105 mm instead of 49), and 3 to 6 of 8 matched. Laid first: 6 of 8 and `/D?` 8 of 8. The
+  two left run between two rows of pads. Moving the neighbours away for the meanders gained nothing.
 - Runs side by side slow each other: the search is bound by memory. Compare several seeds, one run says little.
 
 ## Rules
@@ -65,5 +76,5 @@ vme-wren, 5024 connections on 12 layers: 921 open after 45 minutes with 24 threa
 
 ## Missing
 
-Groups of equal length, arcs, blind vias, room for a group's meanders,
+A way for a net of a group that keeps off pads, for its meanders. Laying arcs, blind vias,
 a rule with `fromTo`, lengths and uncoupled lengths. Teardrops are not looked at.

@@ -56,6 +56,13 @@
 - Bindings: every install has those that fit it in `dist/NAME/python/kipy`, made by the build (`build/ctl/bindings.py`) from
   `kicad-python/kipy` and the messages of the tree built. `kc`, `bed.py` and `agent-loop/kicad/` take those of the KiCad they
   talk to; the generated files in `kicad-python/` itself serve only its own tests.
+  - `route.py` (`kc route`) makes a plan on a copy, in a KiCad without a window: `boardio.py` writes the board as text for
+    `bin/kicad-router` and lays the result; `pairs.py` has KiCad lay differential pairs (`--pairs`), with a way back: the router
+    names the pair in the way, which is laid again elsewhere, until two rounds gain nothing. Nets of one length (`--match`) are
+    laid first, 1 mm apart, and drawn out by KiCad's `MatchLengths`.
+  - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision is another by then, it is tried on a fresh
+    copy first. Nets of the person's copper are compared too: a loose track takes the net of what crosses it, which no rule
+    check sees.
 - `agent-loop/`: test beds and tests, with a README. `test_skill.py` is the skill's end-to-end test, on KiCad's demos.
 - `docs/api-wishlist.md`: what the skill lacks in KiCad's API, by how much it would help.
 
