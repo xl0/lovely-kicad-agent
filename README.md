@@ -30,7 +30,8 @@ There are two parts:
 2. **A skill for the agent**, in [`skills/kicad`](skills/kicad/SKILL.md): instructions, and one command, `kc`. Any agent that can
    read a file and run a command can use it. It was made with Claude Code.
 3. **A second skill for the physics**, in [`skills/kicad-physics`](skills/kicad-physics/SKILL.md): the impedance of tracks and pairs,
-   crosstalk, and the voltage drop in supply nets, calculated from the copper that is really on the board. Optional.
+   crosstalk, and the voltage drop in supply nets, calculated from the copper that is really on the board. And a small calculator
+   for the sums that agents get wrong from memory. Optional.
 
 What you can count on:
 
@@ -61,7 +62,9 @@ In the project's directory, with the project open in KiCad:
 >
 > Do the USB lines have 90 ohms all along? *(with the second skill)*
 >
-> How much voltage does the 3.3 V rail lose on the way to the processor, at 2 A? *(alike)*
+> How much voltage does the 3.3 V rail lose on the way to the processor, at 2 A? Is it too narrow anywhere? *(alike)*
+>
+> How wide must a 50 ohm track be on this stackup? *(alike)*
 >
 > Export Gerbers, drill files, positions and the BOM.
 
@@ -144,6 +147,7 @@ This is an experiment that works, not a product. Keep your projects in git.
   its error, typically 2 to 4 %, and with what was assumed. On multilayer boards with a plane under the tracks you can go by them. At
   tight bends, meanders and the edges of planes they are only a rough idea. They are worth no more than the layer data in your board
   file: put in your manufacturer's.
+- **Track widths for a current** follow published approximations of the standard's charts, not the standard itself. Leave a margin.
 - **What the agent sees goes to its model.** With a hosted model, that includes your design.
 
 None of this is part of the KiCad project, nor endorsed by it. Please report faults of this version here, not to KiCad.
@@ -153,7 +157,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 | | |
 |---|---|
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
-| [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, `kp` |
+| [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, a calculator, `kp` |
 | [`build/`](build/README.md) | builds KiCad in a container |
 | [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
 | [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |
