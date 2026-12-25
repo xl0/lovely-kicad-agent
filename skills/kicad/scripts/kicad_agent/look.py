@@ -142,7 +142,10 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             what += " (a plot, as the markers of the rule check are in the person's editor)"
         if not os.path.exists(pdf):
             raise Problem(f'KiCad exported nothing: {result.proto.message}')
+        asked = area
         area, scale = cut(pdf, area, width, out)
+        if asked and tuple(asked) != area:
+            what += f" (cut at the page's edge; asked for {','.join(f'{v:g}' for v in asked)})"
     return out, area, scale, what
 
 

@@ -25,6 +25,7 @@ import uuid
 
 from google.protobuf.empty_pb2 import Empty
 from kipy import KiCad
+from kipy.board_types import BoardLayer
 from kipy.common_types import Commit
 from kipy.errors import ApiError, ConnectionError
 from kipy.proto.common import ApiStatusCode
@@ -356,8 +357,11 @@ class Session:
                         self.client.open_editor(EDITOR[kind])
                         break
                     except ApiError as e:
-                        if 'not ready' not in str(e) or time.time() > end:
+                        if 'not ready' not in str(e):
                             raise
+                        if time.time() > end:
+                            raise Problem(f'{e}. A KiCad that was just started shows a first-run (welcome) screen or a dialog, and waits for the person '
+                                          'to finish it: ask them, then try again') from None
                         time.sleep(0.3)
             self._documents[kind] = (Schematic(self, self.client.get_schematic()) if kind == SCH else
                                      Board(self, self.client.get_board()))
@@ -577,8 +581,11 @@ class Edit:
                 raise Problem(f'two objects of {describe(item)} in one block, the second doesn\'t know what the first one did: nothing done. '
                               'Use one of them')
 
-    def create(self, item, scope=None):
+    def create(self, item, scope=None, say=True):
+        """Adds an item. Says so in the report unless `say` is False: the calls that make items for a purpose say that themselves."""
         self._check()
+        if say:
+            self.changes.append(f'+ {describe(item)}')
         self.created.append((scope or self.document.api, item))
         return item
 
@@ -708,13 +715,20 @@ class Edit:
 
 
 def describe(item):
+    """An item in a few words, for reports: `R3`, `wire 1,2 - 3,4`, `zone GND F.Cu`, `shape Edge.Cuts 1,2 - 3,4`."""
     reference = getattr(item, 'reference_field', None)
     text = getattr(reference, 'text', None)
     if getattr(text, 'value', None):
         return text.value
-    kind = type(item).__name__.replace('Schematic', '').replace('Line', 'wire').lower()
-    ends = [p for p in (getattr(item, 'start', None), getattr(item, 'end', None)) if p] or [getattr(item, 'position', None)]
-    return ' '.join([kind, ' - '.join(f'{p.x / 1e6:g},{p.y / 1e6:g}' for p in ends if p)])
+    kind = type(item).__name__.replace('Schematic', '').replace('Line', 'wire').replace('Board', '').lower()
+    layers = [item.layer] if getattr(item, 'layer', 0) else list(getattr(item, 'layers', []))
+    words = [kind, *(repr(item.value) for _ in [0] if kind == 'text' and hasattr(item, 'attributes')), *(net.name for net in [getattr(item, 'net', None)] if net),
+             *(BoardLayer.Name(l)[3:].replace('_', '.') for l in layers if isinstance(l, int))]
+    if hasattr(item, 'top_left'):
+        ends = [item.top_left, item.bottom_right]
+    else:
+        ends = [p for p in (getattr(item, 'start', None), getattr(item, 'end', None)) if p] or [getattr(item, 'position', None)]
+    return ' '.join([*words, ' - '.join(f'{p.x / 1e6:g},{p.y / 1e6:g}' for p in ends if p)]).strip()
 
 
 def meanwhile(document):

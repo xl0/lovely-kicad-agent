@@ -361,7 +361,7 @@ class SchematicEdit(Edit):
         for f in (s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field):
             f.text.position = s.position  # all of them there: KiCad finds their places
         self._parts[part.ref, unit] = part
-        self.create(s, self.scope)
+        self.create(s, self.scope, say=False)
         self._placed.add(p.id.value)
         self._joined |= {q.at for q in part.pins}
         self.changes.append(f'+ {part.ref} {part.value} ({part.lib}) at {part.at[0]:g},{part.at[1]:g}')
@@ -408,7 +408,7 @@ class SchematicEdit(Edit):
                 w = SchematicLine()
                 w.proto.id.value = str(uuid.uuid4())
                 w.start, w.end, w.type = vec(a), vec(b), st.SLT_WIRE
-                self.create(w, self.scope)
+                self.create(w, self.scope, say=False)
                 self._drawn.append((a, b))
         line = [p for p, before in zip(line, [None] + line) if p != before]
         self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) if len(line) > 1 else
@@ -476,7 +476,7 @@ class SchematicEdit(Edit):
         item.position = vec(p)
         item.text.value = net
         item.spin_style = SPIN[out or (1, 0)]
-        self.create(item, self.scope)
+        self.create(item, self.scope, say=False)
         self._placed.add(item.id.value)
         self.changes.append(f'+ {kind} label {net} at {p[0]:g},{p[1]:g}')
         return item
@@ -487,7 +487,7 @@ class SchematicEdit(Edit):
         item.proto.id.value = str(uuid.uuid4())
         item.position = vec(p)
         self.changes.append(f'+ no-connect at {p[0]:g},{p[1]:g}')
-        return self.create(item, self.scope)
+        return self.create(item, self.scope, say=False)
 
     def set(self, ref, value=None, footprint=None, dnp=None, new_ref=None, in_bom=None, variant=None, **fields):
         """Changes a part, all units of it: value, footprint, "do not populate", whether it is in the bill of materials, reference, other

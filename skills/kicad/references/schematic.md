@@ -37,7 +37,8 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
   `e.set(next(p for p in sch.parts('3') if p.ref == 'U?'), new_ref='U7')`, with the page number or name of that use.
 - Design variants: without `variant=`, `set` changes the default one, also while the person sees another (`kc status` tells). One
   with a value of its own keeps it: `set`, `kc describe` and `kc parts` name those. If it is not clear which they mean, ask.
-- Not done here: new sheets, buses, sheet pins, new design variants, what a variant sets on a whole sheet. Ask the person.
+- Not done here: buses, new design variants, what a variant sets on a whole sheet, new projects. Ask the person. New sheets and
+  own symbols: below.
 
 ## Where to put things
 
@@ -72,6 +73,64 @@ then `kc sync`. One label only (this splits the net if others keep the name):
 
 A net named by a power symbol has that symbol's name: place another symbol instead. One called `Net-(U1-OUT)` has no name:
 put a label on it.
+
+## Own symbols
+
+KiCad's API saves a symbol into a library of the project's table, and the library file must exist. Changes go into the library
+at once and no undo takes them back. The symbol is then there for `e.place('mine:TWO', ...)`, `kc describe mine:TWO`, `kc lib 'mine:*'`.
+
+    import os
+    from kipy.common_types import LibraryTableEntry
+    from kipy.geometry import Vector2
+    from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
+    from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
+    from kipy.schematic_types import SchematicPin, SchematicSymbol
+    here = os.path.dirname(session.project)        # the project's directory
+    open(f'{here}/mine.kicad_sym', 'w').write('(kicad_symbol_lib (version 20241209) (generator "kc"))\n')   # a library with nothing in it
+    row = LibraryTableEntry()
+    row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.kicad_sym', T.LT_SYMBOL
+    session.client.add_library_table_entry(row, S.LTS_PROJECT)      # writes the project's sym-lib-table
+    new = SchematicSymbol()                                         # from nothing: a body (`SchematicGraphicShape`) is more of the same
+    new.proto.id.library_nickname, new.proto.id.entry_name = 'mine', 'TWO'
+    new.reference_field.text.value, new.value_field.text.value = 'U', 'TWO'
+    for number, y, kind in ('1', -2.54, E.EPT_INPUT), ('2', 2.54, E.EPT_TRISTATE):
+        pin = SchematicPin()                                        # position and length in nm, in the symbol's own frame, y up
+        pin.number, pin.name, pin.electrical_type, pin.length, pin.position = number, 'P' + number, kind, 2540000, Vector2.from_xy(-5080000, round(y * 1e6))
+        new.add_item(pin)
+    session.client.save_library_symbol(new)
+
+A stock symbol with a pin of another type (two microphones on one data line: `EPT_OUTPUT` makes an ERC error, `EPT_TRISTATE` does not):
+
+    s = session.client.get_library_symbol('Device:R')               # any symbol the libraries have
+    s.proto.id.library_nickname, s.proto.id.entry_name = 'mine', 'R_TRI'
+    s.pins[0].electrical_type = E.EPT_TRISTATE                      # E.keys() lists the types
+    session.client.save_library_symbol(s)
+
+## New sheets
+
+A sheet is a sheet symbol; the file is made when the schematic is saved. Its page number is the next free one.
+
+    from kipy.schematic_types import SheetPin, SheetSymbol
+    from kipy.proto.schematic.schematic_types_pb2 import SheetSide
+    from kicad_agent.schematic import vec
+    sheet = SheetSymbol()
+    sheet.position, sheet.size = vec((20.32, 20.32)), vec((25.4, 12.7))
+    sheet.name_field.text.value, sheet.filename_field.text.value = 'Power', 'power.kicad_sch'
+    with sch.edit('A sheet') as e: e.create(sheet)
+    page = next(n for n, name, *_ in sch.sheets() if name == 'Power')
+    with sch.edit('Its parts', sheet=int(page)) as e:               # parts, wires and labels as on any sheet
+        r = e.place('Device:R', at=(50.8, 50.8))
+        e.label('IN', r.pin(1), kind='hierarchical', stub=2.54)     # the sheet's own side of a connection
+
+The sheet's side of it is a pin on the symbol (add it in the root sheet's block, one per hierarchical label, same text):
+
+    sheet = next(s for s in sch.api.get_sheet_symbols() if s.name_field.text.value == 'Power')
+    pin = SheetPin()
+    pin.text.value, pin.side, pin.position = 'IN', SheetSide.SHS_LEFT, vec((20.32, 25.4))     # on the symbol's left edge
+    sheet.pins = [*sheet.pins, pin]
+    with sch.edit('Sheet pin') as e: e.update(sheet)
+
+A new project (`create_document` in KiCad's API) is not ready yet: ask the person to make it.
 
 ## Reading
 

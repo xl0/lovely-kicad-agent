@@ -14,8 +14,9 @@ import time
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.board_types import ArcTrack, BoardLayer, Field, Net, Pad, Track, Via, Zone, to_concrete_board_shape
-from kipy.geometry import Angle
+from kipy.board_types import (ArcTrack, BoardLayer, BoardRectangle, BoardSegment, BoardText, Field, Net, Pad, Track, Via, Zone,
+                              to_concrete_board_shape)
+from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
 from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
@@ -82,23 +83,40 @@ class Footprint:
         return sorted((PadOf(self, i) for i in self.item.definition.items if isinstance(i, Pad)),
                       key=lambda p: natural(p.number))
 
-    def box(self):
-        """(x1, y1, x2, y2) around its courtyard, or around its pads if it has none."""
+    def corners(self):
+        """The corners of the courtyard's shapes' boxes on the board, or of boxes around its pads if it has no courtyard; its place if no pads."""
         yard = (BoardLayer.BL_F_CrtYd, BoardLayer.BL_B_CrtYd)
-        boxes = []
+        points = []
         for i in self.item.definition.items:
             if getattr(i, 'layer', None) in yard and hasattr(i, 'attributes'):
                 shape = to_concrete_board_shape(i)
                 if shape and hasattr(shape, 'bounding_box'):
                     b = shape.bounding_box()
                     (x1, y1), (x2, y2) = mm(b.pos), mm(b.pos + b.size)
-                    for corner in ((x1, y1), (x2, y1), (x1, y2), (x2, y2)):
-                        boxes.append(in_board(self.item, vec(corner)) * 2)
-        if not boxes:
-            boxes = [(p.at[0] - r, p.at[1] - r, p.at[0] + r, p.at[1] + r) for p in self.pads for r in (reach(p.item),)]
-        if not boxes:
-            return (*self.at, *self.at)
-        return around(boxes)
+                    points += [in_board(self.item, vec(c)) for c in ((x1, y1), (x2, y1), (x1, y2), (x2, y2))]
+        if not points:
+            points = [c for p in self.pads for r in (reach(p.item),) for c in
+                      ((p.at[0] - r, p.at[1] - r), (p.at[0] + r, p.at[1] - r), (p.at[0] - r, p.at[1] + r), (p.at[0] + r, p.at[1] + r))]
+        return points or [self.at]
+
+    def box(self):
+        """(x1, y1, x2, y2), upright, around its courtyard, or around its pads if it has none."""
+        return around([(*c, *c) for c in self.corners()])
+
+    def hull(self):
+        """The corners of the convex shape around `corners`."""
+        points = sorted(set(self.corners()))
+        turn = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+        chains = []
+        for ps in (points, points[::-1]):
+            chain = []
+            for p in ps:
+                while len(chain) > 1 and turn(chain[-2], chain[-1], p) <= 0:
+                    chain.pop()
+                chain.append(p)
+            chains.append(chain[:-1])
+        return chains[0] + chains[1] if len(points) > 2 else points
+
 
     def __repr__(self):
         return f'{self.ref} {self.value}'
@@ -241,9 +259,10 @@ class Board(Document):
         self.left_markers(bool(markers))
         return markers, told
 
-    def sync(self, dry_run=False, by_reference=False):
+    def sync(self, dry_run=False, by_reference=False, verbose=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
-        footprints' references; what it could not do, one line each, or [] if it all went through)."""
+        footprints' references; what it could not do, one line each, or [] if it all went through). What KiCad reports of the parts
+        it adds (fields, pins, metadata) is counted in one line, unless `verbose`: what it does to parts that were there stays in full."""
         if not dry_run:
             self.writable()
         before = {p.ref for p in self.parts()}
@@ -253,6 +272,16 @@ class Board(Document):
         settings.delete_extra_footprints = settings.update_footprints = settings.update_fields = settings.transfer_groups = True
         result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
         lines = [l for l in dict.fromkeys(result.report.splitlines()) if l.strip() and not l.startswith(('Processing', 'Total'))]
+        if not verbose:
+            added = [m[1] for l in lines if (m := re.match(r'Add(?:ed)? (\S+) \(footprint', l))]
+            about = lambda l: (m := re.match(r'(?:Update|Connect|Remove|Disconnect)(?:d)? (\S+) |Change(?:d)? REF\*\* reference designator to (\S+?)\.?$', l)) and (m[1] or m[2])
+            routine = [l for l in lines if about(l) in added]
+            filed = [l for l in lines if re.match(r'Update(?:d)? \S+ (sheetname|sheetfile|unit metadata)', l) and l not in routine]
+            lines = [l for l in lines if l not in routine and l not in filed]
+            if routine:
+                lines.append(f'{len(routine)} lines about the fields and pins of the new parts left out, `--verbose` has them')
+            if filed:
+                lines.append(f'{len(filed)} lines of sheet names and unit metadata of parts that were there left out, `--verbose` has them')
         if result.error_count:
             lines.append(f'{result.error_count} errors')
         if result.copper_net_changed_count:
@@ -293,25 +322,35 @@ class BoardEdit(Edit):
     def _point(self, p):
         return self._pad(p).at if isinstance(p, str) else (p[0], p[1])
 
-    def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False):
+    def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False, pad=None):
         """Moves a part: `to` a point, `by` (dx, dy), or to the free place `near`est a point; turns it to `angle`.
+        `pad='3'`: it is that pad that goes to the point, or by (dx, dy); with an `angle` alone it stays where it is, the part turns about it.
         Tracks stay where they are: what then hangs loose is told or, with `stubs`, removed. Says what it now overlaps."""
         part = self._part(ref)
         self._leave(part, stubs)
         joined = self._ends_at(part)
+        pad = self._pad(f'{part.ref}.{pad}') if pad is not None else None
+        here = pad.at if pad else part.at
         if angle is not None:
             part.item.orientation = Angle.from_degrees(angle)
         if near is not None:
-            to = self._free(part, self._point(near))
+            to = self._free(part, self._point(near), pad)
         if by is not None:
-            to = part.at[0] + by[0], part.at[1] + by[1]
+            to = here[0] + by[0], here[1] + by[1]
+        if pad and to is None and angle is not None:
+            to = here
         if to is not None:
-            part.item.position = vec(self._point(to))
+            to = self._point(to)
+            if pad:  # where the origin must lie for the pad to lie at `to`, the part turned as it is to be
+                at = PadOf(part, pad.item).at
+                to = to[0] - at[0] + part.at[0], to[1] - at[1] + part.at[1]
+            part.item.position = vec(to)
         self.update(part.item)
-        self.changes.append(f'{part.ref} to {part.at[0]:g},{part.at[1]:g} {part.angle:g}°')
-        over = [o.ref for o in self._parts.values() if o is not part and o.side == part.side and meet(part.box(), o.box())]
+        self.changes.append(f'{part.ref} to {part.at[0]:g},{part.at[1]:g} {part.angle:g}°' +
+                            (f', pad {pad.number} at {PadOf(part, pad.item).at[0]:g},{PadOf(part, pad.item).at[1]:g}' if pad else ''))
+        over = [o.ref for o in self._parts.values() if o is not part and o.side == part.side and meet(part.box(), o.box()) and crossing(part.hull(), o.hull())]
         if over:
-            self.changes.append(f'  overlaps {", ".join(over)} (by the boxes around their courtyards)')
+            self.changes.append(f'  overlaps {", ".join(over)} (by the corners of their courtyards)')
         loose = joined - self._ends_at(part)
         if loose:
             self.changes.append(f'  {len(loose)} track ends that were on its pads are not any more')
@@ -352,12 +391,17 @@ class BoardEdit(Edit):
         pads = [(p.at, reach(p.item)) for p in part.pads]
         return {(t.id.value, e) for t in self._tracks for e in ('start', 'end') for at, r in pads if math.dist(mm(getattr(t, e)), at) < r}
 
-    def _free(self, part, point):
-        """The place nearest `point` where the part's courtyard meets no other and stays in the outline's box."""
+    def _free(self, part, point, pad=None):
+        """The place nearest `point` where the part's courtyard meets no other and stays in the outline's box; `pad`: where that pad is
+        to lie. Returns the part's origin."""
         x1, y1, x2, y2 = part.box()
         dx, dy = part.at[0] - (x1 + x2) / 2, part.at[1] - (y1 + y2) / 2
+        if pad:
+            at = PadOf(part, pad.item).at
+            point = point[0] - at[0] + part.at[0] + dx, point[1] - at[1] + part.at[1] + dy
         w, h = (x2 - x1) / 2, (y2 - y1) / 2
-        others = [o.box() for o in self._parts.values() if o is not part and o.side == part.side]
+        others = [(o.box(), o.hull()) for o in self._parts.values() if o is not part and o.side == part.side]
+        hull = part.hull()
         edge = self.document.outline()
         for ring in range(1, 200):
             r = ring * 0.25
@@ -368,9 +412,12 @@ class BoardEdit(Edit):
                 box = (x - w, y - h, x + w, y + h)
                 if edge and not (edge[0] < box[0] and edge[1] < box[1] and box[2] < edge[2] and box[3] < edge[3]):
                     continue
-                if not any(meet(box, o) for o in others):
+                moved = [(px + x - (x1 + x2) / 2, py + y - (y1 + y2) / 2) for px, py in hull]
+                if not any(meet(box, o) and crossing(moved, h) for o, h in others):
                     return round(x + dx, 4), round(y + dy, 4)
-        raise Problem(f'no free place for {part.ref} within 50 mm')
+        outside = edge and not (edge[0] < point[0] < edge[2] and edge[1] < point[1] < edge[3])
+        raise Problem(f'no free place for {part.ref} within 50 mm' + (
+            f': {point[0]:g},{point[1]:g} is outside the board outline ({edge[0]:g},{edge[1]:g} - {edge[2]:g},{edge[3]:g}); the search stays inside it' if outside else ''))
 
     def track(self, *points, layer='F.Cu', width=None, net=None):
         """Track from point to point, straight, on one layer. The net is that of the first pad named, or `net`; the width
@@ -382,7 +429,7 @@ class BoardEdit(Edit):
             t = Track()
             t.start, t.end, t.layer, t.net = vec(a), vec(b), on, net
             t.width = round(width * 1e6)
-            self.create(t)
+            self.create(t, say=False)
         self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))
 
     def via(self, at, net=None, diameter=None, drill=None):
@@ -393,7 +440,52 @@ class BoardEdit(Edit):
         v.diameter = round(diameter * 1e6) if diameter else c.via_diameter
         v.drill_diameter = round(drill * 1e6) if drill else c.via_drill
         self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}')
-        return self.create(v)
+        return self.create(v, say=False)
+
+    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None):
+        """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
+        Filled with the rest of the block's edits."""
+        net, layers = self._net([], net), [layers] if isinstance(layers, str) else layers
+        zone, line = Zone(), PolyLine()
+        corners = [self._point(p) for p in points]
+        for c in corners:
+            line.append(PolyLineNode.from_point(vec(c)))
+        zone.outline = PolygonWithHoles()
+        zone.outline.outline = line
+        zone.layers, zone.net = [self.document.layer(l) for l in layers], net
+        for attribute, value in (('clearance', clearance), ('min_thickness', min_width)):
+            if value is not None:
+                setattr(zone, attribute, round(value * 1e6))
+        if priority is not None:
+            zone.priority = priority
+        if name:
+            zone.name = name
+        self.changes.append(f'+ zone {net.name} {" ".join(layers)}: {len(corners)} corners ' + ' - '.join(f'{x:g},{y:g}' for x, y in corners))
+        return self.create(zone, say=False)
+
+    def outline(self, *points, layer='Edge.Cuts', width=0.1):
+        """Lines on a layer, default the board's edge: two points are the corners of a rectangle, more are a closed loop through them."""
+        corners, on = [self._point(p) for p in points], self.document.layer(layer)
+        if len(corners) < 2:
+            raise Problem('an outline needs two corners (a rectangle) or three points or more (a loop)')
+        shapes = [BoardRectangle()] if len(corners) == 2 else [BoardSegment() for _ in corners]
+        for shape, a, b in zip(shapes, corners, corners[1:] + corners[:1]):
+            shape.layer, shape.attributes.stroke.width = on, round(width * 1e6)
+            if len(corners) == 2:
+                shape.top_left, shape.bottom_right = vec(a), vec(b)
+            else:
+                shape.start, shape.end = vec(a), vec(b)
+            self.create(shape, say=False)
+        self.changes.append(f'+ {"rectangle" if len(corners) == 2 else "loop"} on {layer}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in corners))
+
+    def note(self, text, at, layer='F.SilkS', size=1.0, angle=0):
+        """A text of its own on the board (not a part's: that is `e.text`), `size` mm high; on a back layer it reads mirrored from the front."""
+        t = BoardText()
+        t.value, t.position, t.layer = text, vec(self._point(at)), self.document.layer(layer)
+        t.attributes.size, t.attributes.angle, t.attributes.mirrored = vec((size, size)), angle, layer.startswith('B.')
+        t.attributes.stroke_width = round(size * 0.15 * 1e6)
+        self.changes.append(f'+ text {text!r} on {layer} at {mm(t.position)[0]:g},{mm(t.position)[1]:g}')
+        return self.create(t, say=False)
 
     def _net(self, points, name):
         if name is None:
@@ -558,6 +650,20 @@ def within(p, zone):
     points = [mm(n.point) for n in zone.outline.outline.nodes if n.has_point]
     return sum((a[1] > p[1]) != (b[1] > p[1]) and p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
                for a, b in zip(points, points[1:] + points[:1])) % 2 == 1
+
+
+def crossing(a, b):
+    """Whether two convex shapes (lists of corners) overlap by more than a hair: no line along a side of one has the other wholly beyond it."""
+    for shape in (a, b):
+        for p, q in zip(shape, shape[1:] + shape[:1]):
+            nx, ny = q[1] - p[1], p[0] - q[0]
+            if not nx and not ny:
+                continue
+            ours = [nx * x + ny * y for x, y in a]
+            theirs = [nx * x + ny * y for x, y in b]
+            if max(ours) <= min(theirs) + 1e-6 * math.hypot(nx, ny) or max(theirs) <= min(ours) + 1e-6 * math.hypot(nx, ny):
+                return False
+    return True
 
 
 def upright(x1, y1, x2, y2):

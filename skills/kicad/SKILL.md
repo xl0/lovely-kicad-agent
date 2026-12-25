@@ -94,9 +94,9 @@ one block; for the next one read it again or give its reference.
     EOF
     kc undo                  # takes back what your last command did, in both editors; again: the one before. `kc redo`
 
-- [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove. Read it before
+- [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove, own symbols, new sheets. Read it before
   the first schematic edit
-- [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync. Likewise for the board
+- [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync, net classes, stackup, own footprints. Likewise for the board
 - [references/routing.md](references/routing.md): `kc route 'SPI_*'` plans tracks for open lines, with a rule check and a picture;
   `--apply N` puts the plan on the open board as one undo step
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad

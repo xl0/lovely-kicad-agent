@@ -56,7 +56,8 @@ command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help':
 command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}))
 command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do it themselves')
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
-        ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}))
+        ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}),
+        ('--verbose', {**FLAG, 'help': 'every line KiCad reports, also those about the new parts'}))
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
 command('route', 'plan tracks for open lines, all at once: numbers, a rule check and a picture. Only --apply changes the open board',
         ('nets', {'nargs': '*', 'help': "'SPI_*' CLK"}), ('--at', {'nargs': '+', 'default': [], 'help': 'the nets of these parts or pads: U3 U4.7'}),
@@ -117,6 +118,8 @@ def run(a):
                 print(f"{d.name}: converted to this KiCad's format")
             elif d.read_only():
                 print(f"{d.name}: read-only, in an older format than this KiCad's. Editing it needs converting, which only the person decides: ask them")
+            elif a.convert:
+                print(f"{d.name}: nothing to convert, it is in this KiCad's format")
     elif a.command == 'selection':
         print('\n'.join(facts.selection(s)))
     elif a.command == 'show':
@@ -191,7 +194,7 @@ def run(a):
     elif a.command == 'refill':
         print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
-        changes, new, failed = s.pcb.sync(a.dry, a.by_reference)
+        changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose)
         print('\n'.join(changes) or 'the board has it all already')
         if new:
             print(f'new on the board, to be placed: {" ".join(new)}')

@@ -53,6 +53,9 @@
   KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
+  Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
+  Overlaps and `near=` go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
+  `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
   (`schematic.sheet_key`): a sheet used twice has the same ids twice. A part's own values are those of the
   default design variant, whichever is shown; jobs always get a variant's name, as KiCad's do not agree on what none means

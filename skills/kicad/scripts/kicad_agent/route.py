@@ -34,7 +34,7 @@ from kipy.proto.board import board_routing_pb2, board_rules_pb2, board_types_pb2
 from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
 
-from .board import layer_name  # noqa: E402
+from .board import layer_name, on_layers, within as in_zone  # noqa: E402
 from .boardio import FILLED, MM, Rules, as_laid, bare_places, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
@@ -640,10 +640,13 @@ def lay_open(c, a, d):
         lines.append(f'moved to make room: {some(moved)}')
     if a.may_move and (fixed := sorted(matching(a.may_move, every) - names - give - {n for n in every if n not in {x.net.name for x in before.values()}})):
         lines.append(f'could not be moved (locked, grouped, or not on the router\'s grid of {step} mm): {some(fixed, 8)}')
+    zones = [z for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name]
     for n in sorted(names & poured):
         own = [x for x in new if x.net.name == n]
-        lines.append(f'{n} has a zone, which joins its pads: ' + (f'{sum(isinstance(x, Via) for x in own)} vias and {sum(not isinstance(x, Via) for x in own)} '
-                                                                 'tracks to it' if own else 'nothing to add'))
+        unreached = [str(p) for p in pads if p.net == n and not any(z.net.name == n and set(z.layers) & on_layers(p.item) and in_zone(p.at, z) for z in zones)]
+        lines.append((f'{n} has a zone, which joins its pads' if not unreached else f'{n} has a zone, which does not reach {some(unreached, 8)} (outside it, or on another layer)') +
+                      ': ' + (f'{sum(isinstance(x, Via) for x in own)} vias and {sum(not isinstance(x, Via) for x in own)} tracks' + (' to it' if not unreached else '')
+                              if own else 'nothing to add'))
     if own := [x for x in vias if x.net.name not in poured]:
         lines.append(f'{len(own)} vias in nets without a zone; ' + ('with the other lines as they lie, fewer would do in ' + some(
             [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie'))

@@ -262,6 +262,102 @@ except ZeroDivisionError: pass
 '''
 
 
+SHAPES = '''
+from kipy.board_types import BoardText
+with pcb.edit('Zone, outline, texts') as e:
+    e.zone('GND', 'B.Cu', [(300, 200), (310, 200), (310, 210), (300, 210)], clearance=0.3)
+    e.outline((300, 190), (310, 195), layer='Dwgs.User')
+    e.outline((300, 215), (310, 215), (305, 220), layer='Cmts.User')
+    e.note('hello', (305, 188), layer='B.SilkS', size=1.5)
+    raw = BoardText()
+    raw.value, raw.position, raw.layer = 'raw', pcb.part('R8').item.position, pcb.layer('F.Fab')
+    e.create(raw)
+print(*(z.net.name for z in pcb.api.get_zones() if z.layers == [pcb.layer('B.Cu')] and z.filled and z.clearance == 300000))
+'''
+PADS = '''
+with pcb.edit('R8 by its pad') as e: e.move('R8', to=(150, 100), pad='2', angle=90)
+print('pad', pcb.pad('R8.2').at, pcb.part('R8').angle)
+with pcb.edit('turned about it') as e: e.move('R8', pad='2', angle=0)
+print('pad', pcb.pad('R8.2').at)
+with pcb.edit('by') as e: e.move('R8', pad='2', by=(1, 2))
+print('pad', pcb.pad('R8.2').at)
+'''
+CORNER = '''
+with pcb.edit('Turn R8') as e: e.move('R8', to=(150, 100), angle=45)
+x1, y1, x2, y2 = pcb.part('R8').box()
+assert (x2, y1) == (158.987327, 91.012673), (x1, y1, x2, y2)
+with pcb.edit('Upright D2') as e: e.move('D2', angle=0)
+d2 = pcb.part('D2')
+with pcb.edit('D2 in the corner of the box around R8') as e:  # the middle of its box at 163.5,90.3
+    e.move('D2', to=(163.5 + d2.at[0] - (d2.box()[0] + d2.box()[2]) / 2, 90.3 + d2.at[1] - (d2.box()[1] + d2.box()[3]) / 2), angle=0)
+assert pcb.part('D2').box()[0] < x2 and pcb.part('D2').box()[3] > y1, pcb.part('D2').box()
+'''
+AWAY = '''
+with pcb.edit('A zone that reaches no pad') as e:
+    e.zone('/DATA-RB7', 'B.Cu', [(300, 200), (310, 200), (310, 210), (300, 210)])
+    e.unroute('/DATA-RB7')
+'''
+# Net classes (the project's), the stackup and the sheets and symbols of the recipes in the references
+RULES = '''
+from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
+project = pcb.api.get_project()
+power = next(c for c in project.get_net_classes() if c.name == 'POWER')
+was = power.track_width
+power.track_width = 600000
+project.set_net_classes([power])
+rule = NetClassPatternAssignment()
+rule.pattern, rule.netclass = '/DATA*', 'POWER'
+project.set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
+net = next(n for n in pcb.api.get_nets() if n.name == '/DATA-RB7')
+used = pcb.api.get_netclass_for_nets(net)['/DATA-RB7']
+print('class', used.name, used.track_width)
+power.track_width = was
+project.set_net_classes([power])
+rule.netclass = ''
+project.set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
+stackup = pcb.api.get_stackup()
+core = next(l for l in stackup.layers if l.type == 2)  # BSLT_DIELECTRIC
+thickness = core.thickness
+core.thickness = core.dielectric.layers[0].thickness = 1000000
+print('core', pcb.api.update_stackup(stackup).layers[4].thickness)
+core.thickness = core.dielectric.layers[0].thickness = thickness
+pcb.api.update_stackup(stackup)
+'''
+OWN = '''
+import os
+from kipy.common_types import LibraryTableEntry
+from kipy.geometry import Vector2
+from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
+from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
+from kipy.schematic_types import SchematicPin, SchematicSymbol
+here = os.path.dirname(session.project)
+with open(f'{here}/mine.kicad_sym', 'w') as f: f.write('(kicad_symbol_lib (version 20241209) (generator "kc"))\\n')
+row = LibraryTableEntry()
+row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.kicad_sym', T.LT_SYMBOL
+session.client.add_library_table_entry(row, S.LTS_PROJECT)
+new = SchematicSymbol()
+new.proto.id.library_nickname, new.proto.id.entry_name = 'mine', 'TWO'
+new.reference_field.text.value, new.value_field.text.value = 'U', 'TWO'
+for number, y, kind in ('1', -2.54, E.EPT_INPUT), ('2', 2.54, E.EPT_TRISTATE):
+    pin = SchematicPin()
+    pin.number, pin.name, pin.electrical_type, pin.length, pin.position = number, 'P' + number, kind, 2540000, Vector2.from_xy(-5080000, round(y * 1e6))
+    new.add_item(pin)
+session.client.save_library_symbol(new)
+changed = session.client.get_library_symbol('Device:R')
+changed.proto.id.library_nickname, changed.proto.id.entry_name = 'mine', 'R_TRI'
+changed.pins[0].electrical_type = E.EPT_TRISTATE
+session.client.save_library_symbol(changed)
+'''
+SHEET = '''
+from kipy.schematic_types import SheetSymbol
+from kicad_agent.schematic import vec
+sheet = SheetSymbol()
+sheet.position, sheet.size = vec((20.32, 20.32)), vec((25.4, 12.7))
+sheet.name_field.text.value, sheet.filename_field.text.value = 'New', 'new.kicad_sch'
+with sch.edit('A sheet') as e: e.create(sheet)
+page = [n for n, name, *_ in sch.sheets() if name == 'New'][0]
+with sch.edit('On it', sheet=int(page)) as e: e.place('mine:TWO', at=(50.8, 50.8))
+'''
 CROWD = "with pcb.edit('Crowd R8') as e: e.move('R8', by=(0.8, 0))"  # onto a track: a clearance error, so a marker
 BAD_FOOTPRINT = '''
 with sch.edit('A footprint nobody has', sheet=1) as e:
@@ -307,6 +403,8 @@ def steps(run, step):
     says('unknown name', kc('describe', 'U99', code=1), 'no part U99')
     says('unknown symbol', kc('describe', 'Device:Lde', code=1), "no symbol 'Device:Lde'")
     says('library by glob', kc('lib', 'Device:LED_R*'), 'Device:LED_RGB\n')
+    says('a picture cut at the page says so', kc('look', '--layers', 'F.Cu', '--area', '185,25,335,175', '-o', f'{run.out}/cut.png'),
+         "cut at the page's edge; asked for 185,25,335,175", 'x 185.00..297.00')
     r = kc('parts', 'U*', 'Q1')
     run.check('several patterns', len(r.splitlines()) == 7 and 'Q1  BC237' in r, r)
     r = kc('py', code=1, stdin="with pcb.edit('x') as e:\n    e.move('R99', by=(1, 1))")
@@ -341,7 +439,10 @@ def steps(run, step):
     kc('look', '--sch', 'C8', '-o', f'{run.out}/look-c8-schematic.png')
     says('a picture leaves no part out unsaid', kc('look', '--sch', 'C8', 'RV1', code=1), "RV1 is on sheet 'pic_programmer', not on 'pic_sockets'")
     says('sync tells first', kc('sync', '--dry'), 'Add C8')
-    step('sync', 'PCB', lambda: says('sync', kc('sync'), 'to be placed: C8'))
+    synced = []
+    step('sync', 'PCB', lambda: synced.append(kc('sync')))
+    says('sync', synced[0], 'to be placed: C8')
+    run.check('sync counts what is routine for new parts', 'about the fields and pins of the new parts left out' in synced[0] and 'Updated C8 ' not in synced[0], synced[0])
     step('place', 'PCB', lambda: says('place it', kc('py', stdin=PLACE), 'C8 to 173,112'))
     says('design rules see the open pads', kc('drc', code=None), 'unconnected_items', 'C8.2 [GND]')
     step('route', 'PCB', lambda: says('track and via', kc('py', stdin=ROUTE), '+ via GND'))
@@ -354,6 +455,24 @@ def steps(run, step):
     step('bridge', 'PCB', lambda: kc('py', stdin="with pcb.edit('Via') as e: e.via((152.4, 68.58), net='Net-(Q2-C)')"))
     says('a via there closes it', kc('describe', 'Net-(Q2-C)'), 'routed: all joined')
     kc('look', 'C8', 'U1', '-o', f'{run.out}/look-c8-board.png')
+    made = {}
+    both = f"{SHAPES}\nprint('--')\n{CORNER}\nprint('--')\n{PADS}"  # one script: one undo step
+    step('items', 'PCB', lambda: made.update(zip(('shapes', 'corner', 'pads'), kc('py', stdin=both).split('\n--\n'))))
+    r = made['shapes']
+    says('what an edit creates is told', r, '+ zone GND B.Cu: 4 corners 300,200', '+ rectangle on Dwgs.User: 300,190 - 310,195', '+ loop on Cmts.User',
+         "+ text 'hello' on B.SilkS", "+ text 'raw' F.Fab")
+    run.check('the zone is filled in the same step', r.rstrip().endswith('GND'), r)
+    r = made['corner']
+    run.check('a part in the empty corner of an upright box overlaps nothing', not any('overlaps' in l and 'R8' in l for l in r.splitlines()), r)
+    planned = []
+
+    def route_away():
+        kc('py', stdin=AWAY)
+        planned.append(kc('route', '/DATA-RB7', '--seconds', '10'))
+    step('away', 'PCB', route_away)
+    says('a zone that does not reach the pads is not said to join them', planned[0], '/DATA-RB7 has a zone, which does not reach P2.28', ': 0 vias and')
+    run.check('and not "to it"', 'tracks to it' not in planned[0], planned[0])
+    says('by a pad', made['pads'], 'R8 to 150,110.16 90°, pad 2 at 150,100', 'pad (150.0, 100.0) 90.0', 'pad (150.0, 100.0)\n', 'pad (151.0, 102.0)')
     step('wires', 'Schematic', lambda: says('KiCad draws wires, no-connects go', kc('py', stdin=WIRES), '- the no-connect at 114.3,105.41',
                                             '+ wire U5.17 to U5.18', '+ wire U5.16 to U5.15', 'U5.17: unconnected-(U5-RA0-Pad17) -> Net-(U5-RA0)',
                                             'U5.1: unconnected-(U5-RA2-Pad1) -> Net-(U5-RA2)', 'free (142.24, 91.44, 172.24, 111.44)'))
@@ -365,7 +484,9 @@ def steps(run, step):
     says('one of them warns', kc('export', 'pos', '-o', f'{run.out}/fab'), 'WARNING: schematic and board disagree', 'missing on the board: D9 R18')
     kc('export', 'pdf', 'gerbers', 'bom', '-o', f'{run.out}/fab')
     says('files', ' '.join(os.listdir(f'{run.out}/fab')), *(f'pic_programmer{e}' for e in ('.pdf', '-gerbers.zip', '-bom.csv', '-pos.csv')))
-
+    says('net classes and the stackup are read and set', kc('py', stdin=RULES), 'class POWER 600000', 'core 1000000')
+    kc('py', stdin=OWN)
+    says('an own symbol, from no file, with a pin of another type', kc('describe', 'mine:TWO') + kc('describe', 'mine:R_TRI'), 'pin 2=P2 (tristate)', 'pin 1 (tristate)')
 
 def variants(run):
     """Design variants: what is exported is never left open, and what is read and written is the default one's."""
@@ -759,6 +880,7 @@ def headless(out):
         run.kc('stop')
         run.check('its files are as they were', before == [text(f) for f in files])
         run.says('converted when asked to', run.kc('start', '--convert'), 'schematic: converted', 'board: converted')
+        run.says('and once converted, it says so', run.kc('start', '--convert'), "schematic: nothing to convert", "board: nothing to convert")
         run.says('a plot fills the zones first', run.kc('export', 'gerbers', '-o', f'{out}/filled'), 'zones were out of date: filled anew')
         copper = [text(f'{out}/{d}/gerbers/pic_programmer-bottom_layer.gbl') for d in ('stale', 'filled')]
         run.check('so it is another copper', len(copper[0].splitlines()) != len(copper[1].splitlines()))
@@ -768,6 +890,7 @@ def headless(out):
         variants(run)
         run.kc('py', stdin="with sch.edit('R1', sheet=1) as e: e.set('R1', value='10K')")  # only the variant differs now
         seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
+        run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheetsymbol 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
     finally:
         run.kc('stop', '--discard', code=None)
