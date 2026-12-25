@@ -24,7 +24,8 @@ if [ $here = 0 ]; then
   host=$(cat "$root/build/host") cpus=$(cat "$root/build/cpus" 2>/dev/null) R=work/projects/lovely-kicad-agent-build id=$(date +%s)-$$
   B="\$HOME/$R" ssh="ssh -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=8"; export RSYNC_RSH=$ssh
   lost() { echo "lost the server: $*" >&2; exit 1; }
-  # What the tests need, in the host's store under names by their contents: sent only when changed, and then only what changed
+  # What the tests need, in the host's store under names by their files' sizes and times: sent only when changed, and then only what changed;
+  # compared by contents (-c), as relocating a build keeps the size and time of its files
   store=$($ssh "$host" "mkdir -p $B/test/store $B/test/runs/$id && ls -t $B/test/store") || lost "no answer"
   S=$B/test/store mounts=() used=()
   put() {   # WHERE KIND DIR [PATH...]: DIR, or the PATHs in it, mounted at WHERE; a single file as that file
@@ -33,7 +34,7 @@ if [ $here = 0 ]; then
     if ! grep -qx "$name" <<<"$store"; then
       local last=$(grep -m 1 "^$kind-" <<<"$store")
       echo "sending $kind: $dir $*" >&2
-      rsync -azR --delete --exclude=__pycache__ ${last:+--link-dest=../$last} "${paths[@]/#/$dir/./}" "$host:$R/test/store/.$id-$name/" &&
+      rsync -azcR --delete --exclude=__pycache__ ${last:+--link-dest=../$last} "${paths[@]/#/$dir/./}" "$host:$R/test/store/.$id-$name/" &&
         $ssh "$host" "cd $B/test/store && { mv -T .$id-$name $name 2>/dev/null || rm -rf .$id-$name; }" || lost "sending $kind"
       store=$name$'\n'$store
     fi
