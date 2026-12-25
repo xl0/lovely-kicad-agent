@@ -1,12 +1,4 @@
-/kicad/
-/kicad-ide/
-/kicad-fastsave/
-/kicad-files/
-/kicad-route/
-/kicad-schedit/
-/kicad-live/
-/kicad-next/
-/kicad-python/
+/kicad*/
 /dist/
 /private/
 /build/host
@@ -15,7 +7,3 @@
 __pycache__/
 .venv/
 *.lck
-/kicad-pairs/
-/kicad-transact/
-/kicad-rules/
-/kicad-openeditor/
