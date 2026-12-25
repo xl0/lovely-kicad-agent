@@ -37,8 +37,9 @@
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
   `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`.
-  Edits are collected and sent when the block ends, so no commit stays open. What KiCad works out itself (`MoveItems`) comes
-  between them as a request of its own in the same commit (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
+  Edits are collected and sent as one request when the block ends (`ApplyEdits`), so no commit stays open. With them goes how the
+  items were when read; if one is another now, KiCad does nothing and says what differs. What KiCad works out itself (`MoveItems`)
+  is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
   as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.

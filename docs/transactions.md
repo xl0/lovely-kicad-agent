@@ -9,7 +9,8 @@ Instead:
 2. **No lock**: nothing is open between two requests. What the person did there is told to the client.
 3. **Long work happens on a copy** without a window; its result comes back by 1.
 
-"The person wins" then has nothing left to decide, and its code goes.
+"The person wins" then has nothing left to decide, and its code goes. (Put off, 25 December: nobody notices it, and it is only safe
+together with the change to what an open commit shows; see 3 under the order of building.)
 
 ## 1. One request
 

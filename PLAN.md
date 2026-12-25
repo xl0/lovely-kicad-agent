@@ -26,6 +26,16 @@ Decisions (user, 2026-12-23):
   No scripts that redraw a whole schematic over the user's edits.
 - The layout harness and benchmark is a separate project, later a test case for this one.
 
+## Finish line (user, 25 Dec: "at some point, it's good enough to use")
+
+What is installed can be used. One more version, then only what use of it shows:
+1. The agent hears what the person did meanwhile.
+2. `kc route --apply`: KiCad's router, pairs, equal lengths, the whole-board router on the open board.
+3. The whole job tried once on a copy of a real board.
+
+Put off until the next rebase: the old rule out, `next` onto the shortened fixes. All other open points below: only if they turn up in use.
+Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, heat, signal integrity.
+
 ## TODO
 
 - [x] Build: container, runs remotely or here, result runs on this machine
@@ -48,7 +58,7 @@ Decisions (user, 2026-12-23):
 - [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
 - [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed): an agent's edit is one moment for the
-      person. 1. (built, second review's findings being mended) A whole edit in one request, all or nothing, refused if the person
+      person. 1. (in `next`) A whole edit in one request, all or nothing, refused if the person
       changed one of its items meanwhile. 2. (built) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router for a whole board (`agent-loop/routing`, to be `router/`, built into the install), chosen
