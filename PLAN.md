@@ -28,10 +28,8 @@ Decisions (user, 2026-12-23):
 
 ## Finish line (user, 25 Dec: "at some point, it's good enough to use")
 
-What is installed can be used. One more version, then only what use of it shows:
-1. The agent hears what the person did meanwhile.
-2. `kc route --apply`: KiCad's router, pairs, equal lengths, the whole-board router on the open board.
-3. The whole job tried once on a copy of a real board.
+Reached: `next` has it all. The agent hears what the person did meanwhile, `kc route --apply` lays nets, pairs and equal lengths on
+the open board, and whole jobs were tried on copies of two real boards. From here on only what use of it shows.
 
 Put off until the next rebase: the old rule out, `next` onto the shortened fixes. All other open points below: only if they turn up in use.
 Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, heat, signal integrity.
@@ -50,21 +48,17 @@ Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, 
       schematic. Read-only and conversion as KiCad says
 - [x] Skill: `kc route`, a plan with picture and DRC first; `--apply` puts it on the board as one undo step
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
-- [ ] One branch with everything, `next`: has `ide`, `schedit`, `live`, `files`, `fastsave` with the reviews' fixes, and the
-      bug-fix project's. Tested as a whole before each publication (`agent-loop/all.sh`). To come: transactions (then `next`
-      is for real boards); `route` when its last review finds no connection taken apart; then `pairs`
+- [x] One branch with everything, `next`, tested as a whole before each publication (`agent-loop/all.sh`)
 - [ ] Move `next` onto the bug-fix project's shortened fixes (same fixes, less code), in one go once the open branches are in.
       Until then its new `fixes` is not merged into ours
-- [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
-      and shorter tracks are on `route`. Open: differential pairs and length tuning
+- [ ] The API's gaps (`docs/api-wishlist.md`)
 - [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed): an agent's edit is one moment for the
       person. 1. (in `next`) A whole edit in one request, all or nothing, refused if the person
-      changed one of its items meanwhile. 2. (built) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
+      changed one of its items meanwhile. 2. (in `next`) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router (`router/`), with pairs that make way and nets of one length. To do: meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
-- [ ] Findings of the independent reviews: all done but `route` (last two mended, being tried again) and `transact`
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)
@@ -74,7 +68,7 @@ Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, 
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
       isn't enough: each part of it is a new way to lose work
 - [x] `OpenEditor` opens unattended: no dialogs, refuses with the reason while there is something to recover
-- [ ] All of it together on a copy of a real board
+- [x] All of it together on copies of two real boards
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
 - [x] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
 - [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
