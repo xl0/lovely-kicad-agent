@@ -3,10 +3,12 @@ name: kicad-physics
 description: >-
   Check the copper of a KiCad board by its physics: do the tracks have the impedance they should (pairs and single-ended
   lines), do they run over a plane all along, is there a return via where they change layers, how much do neighbours
-  couple in; and how much voltage a supply net loses between its source and its loads, how dense the current runs. Use
-  when the person asks about impedance, differential pairs (USB, Ethernet, MIPI, HDMI, PCIe), fast clocks, return paths,
-  crosstalk, voltage drop, IR drop, current density or whether a supply trace or plane is wide enough. Reads only; needs
-  the kicad skill beside it.
+  couple in; and how much voltage a supply net loses between its source and its loads, how dense the current runs, where
+  it is too narrow. Also the sums before layout: track width or vias for a current, width and gap for an impedance on a
+  stackup, spacing for a voltage, from which length impedance matters. Use when the person asks about impedance,
+  differential pairs (USB, Ethernet, MIPI, HDMI, PCIe), fast clocks, return paths, crosstalk, voltage drop, IR drop,
+  current density, how wide a track must be, how many vias, what clearance a voltage needs, or whether a supply trace or
+  plane is wide enough. Reads only; needs the kicad skill beside it.
 ---
 
 # Board physics
@@ -94,3 +96,20 @@ nothing a fab drills (0.00001 mm: some microvia footprints) are taken as 0.1 mm,
 
 The answer names what it assumed: copper at 25 °C (`--temp`), 25 µm plating in the vias (`--plating`), the copper thickness of
 the stackup. The picture shows only the layers that carry current, drop above and density below. [references/drop.md](references/drop.md): the model, how exact, what it can't see.
+
+**"Can +5V carry 3 A?"** `kp drop +5V --source J101 --load U3=3 --dt 20` adds where tracks, necks in fills and vias are too
+narrow for that temperature rise, and the width they want. Ask for the rise (10 to 20 K is usual). "Short necks" are cooled
+by the copper at their ends: no fault of their own. `make it X mm` is the width to take; for a neck, `X mm will do`.
+
+## Sums: `kp calc`
+
+Don't do these from memory: the usual formulas are outdated or used outside their range. Only `impedance` without `--h` reads the board.
+
+    kp calc current 3 --dt 10                    # width for amperes and a rise in K; --width 0.5: what that carries
+    kp calc via 3 --drill 0.3 --dt 10            # how many vias; resistance, inductance (--return MM to the return via), capacitance
+    kp calc impedance 90 --pair --gap 0.15       # width on the open board's stackup, before anything is laid; --layer, --over
+    kp calc impedance 50 --h 0.2 --er 4.2 --rise 0.5     # on a stackup in words (--h2: a plane above too); from which length it matters
+    kp calc spacing 48                           # IPC-2221 by revision B and C; --rms, --altitude M
+
+Pass on the range, the `ASSUMED` line (ask about what is in it) and any limit named. The spacing is **no safety standard**: for
+mains say so and name IEC 62368-1 / 60664-1. [references/calc.md](references/calc.md): sources, where they disagree, limits.

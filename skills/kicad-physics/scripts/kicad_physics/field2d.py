@@ -96,9 +96,12 @@ def matrices(sec: Section, d, L0=None):
 
 
 def grid(sec: Section):
-    """Coarsest cell: a sixth of the narrowest conductor or of its distance to the box's bottom or top, at most 0.05 mm"""
-    return max(0.002, min([0.3] + [b[1] - b[0] for b in sec.conductors] + [b[2] for b in sec.conductors if b[2] > 1e-6]
-               + [sec.height - b[3] for b in sec.conductors if sec.height - b[3] > 1e-6]) / 6)
+    """Coarsest cell: a sixth of the narrowest conductor or of its distance to the box's bottom or top, at most 0.05 mm; and a
+    quarter of the narrowest gap beside a conductor (to its partner, a pour, a neighbour: the field crowds there)"""
+    gaps = [max(o[0] - c[1], c[0] - o[1]) for c in sec.conductors for o in sec.conductors + sec.grounds
+            if o is not c and o[2] < c[3] and o[3] > c[2]]
+    return max(0.002, min([0.3 / 6] + [(b[1] - b[0]) / 6 for b in sec.conductors] + [b[2] / 6 for b in sec.conductors if b[2] > 1e-6]
+               + [(sec.height - b[3]) / 6 for b in sec.conductors if sec.height - b[3] > 1e-6] + [g / 4 for g in gaps if g > 1e-6]))
 
 
 def levels(sec: Section, n=2, d=None):

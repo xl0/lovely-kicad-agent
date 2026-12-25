@@ -100,7 +100,7 @@ one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For K
 
 skills/kicad-physics against known answers, in parts run side by side (`SIDE_BY_SIDE` in the file; all.sh's suite `physics`
 runs each in a container): the field solver against exact formulas, the board check on synthetic boards, `kp drop` against
-closed forms, an independent review's cases with its own expected values (`review-*`), the command's answers to bad input
+closed forms, `kp calc` against others' examples and measurements, an independent review's cases with its own expected values (`review-*`), the command's answers to bad input
 (`use`). About 45 s on 8 to 24 CPUs, a minute on 4 (the thermal-relief cases are the longest). `--demo` also runs both commands
 through `kc` on a copy of cm5_minima in a KiCad without a window, a minute.
 

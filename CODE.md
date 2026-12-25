@@ -75,7 +75,8 @@
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
     then, it is tried on a fresh copy first. Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
-- `skills/kicad-physics/`: `kp impedance` and `kp drop`, reading the board through `kc py scripts/kicad_physics/dump.py` (one JSON:
+- `skills/kicad-physics/`: `kp impedance`, `kp drop`, `kp calc` (sums before layout, `calc.py`; its `narrow` is `kp drop --dt`),
+  reading the board through `kc py scripts/kicad_physics/dump.py` (one JSON:
   stackup, nets, tracks, vias, pads with shapes and pin types, zones, Edge.Cuts lines). numpy, scipy, pyamg only; `uv.lock` there.
   - `field2d.py`: 2D quasi-static finite volumes on graded grids; values on 2-3 grids, Richardson. `board.py` cuts across tracks
     (exact edge crossings) into sections, laminate only inside the outline; the window grows with plane distance and span
