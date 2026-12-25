@@ -34,7 +34,8 @@
 - `kicad-next/`: branch `next`: all finished branches merged, and `fixes-tested` of the bug-fix project (remote `bugfix`).
   What is built from it is the KiCad to use. Merged into it only, nothing is written there directly.
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
-- `build/`: container and scripts that build KiCad into `dist/` (ignored).
+- `build/`: container and scripts that build KiCad into `dist/` (ignored), and run the tests of `agent-loop/` on the build host
+  (`agent-loop/all.sh`, `build/ctl/test.sh`).
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
   `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`.

@@ -237,7 +237,9 @@ class Bed:
                 return
             time.sleep(0.1)
         self.shot(f'{BEDS}/{self.name}-failed.png')
-        sys.exit(f'{self.name}: gave up waiting for {what}; screenshot: {BEDS}/{self.name}-failed.png')
+        logs = ''.join(f'\n--- end of {os.path.basename(f)}\n' + open(f, errors='replace').read()[-2000:]
+                       for f in sorted(glob.glob(f'{glob.escape(self.dir)}/*.log')))
+        sys.exit(f'{self.name}: gave up waiting for {what}; screenshot: {BEDS}/{self.name}-failed.png{logs}')
 
     # Who acts
 

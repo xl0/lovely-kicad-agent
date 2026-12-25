@@ -75,6 +75,24 @@ that has none, no build is needed; the directory is replaced in one step:
 
     python3 -I build/ctl/bindings.py <source tree> kicad-python dist/<name>/python
 
+## The tests of agent-loop/ on the build host
+
+`agent-loop/all.sh` runs there when `build/host` exists (`--here`: on this machine). Each check, test, scenario or demo is a part
+in a container of its own (`ctl/Dockerfile.test`: KiCad's runtime and what the tests call; `ctl/test.sh` runs the parts).
+- What the containers see is sent to `test/store/KIND-HASH` there, named by a listing of names, sizes and times: the tests of the
+  commit (`git archive`), the build, the skill's `.venv` and the uv Python it links to, `demos`, `qa/data`, `api/proto` and the
+  s-expression writers of `kicad/` and of the source tree, `kicad-python/kipy`, the stock libraries, `claude`. Only what changed
+  crosses, the rest is hard-linked to the last of its kind. Mounted read-only at the paths they have here (the build at its own
+  prefix), the tests at `/r`. What a round used is touched; what no round used for a week goes.
+- A round takes one of the two build slots (`ctl/slot.sh`), so it waits while two builds run: 20 parts at a time, each on 2 CPUs
+  of its own of `build/cpus` (`--cpuset-cpus`, not `--cpus`: KiCad starts a thread for each CPU it sees, and a quota stalls them).
+  Builds have half the weight of other processes there, the tests the same. The parts start longest first, by `test/times`.
+- all.sh sends a line every 5 s. Without one for two minutes, or when all.sh goes away, the round ends and its containers go;
+  all.sh says "lost the server" and fails. The next round removes containers of rounds whose lock is free (after a reboot), and
+  their directories a day later. Nothing cut off counts as passed: a round passes only with a result line for every part.
+- Logs come back to LOGS: `SUITE/PART.log`; in `SUITE/PART/` its pictures (`skill`) and in `SUITE/PART/tmp/` what it left in `/tmp`
+  (screenshots of beds that gave up, scratch directories of failed scenarios). `parts`: the result lines.
+
 ## QA tests
 
 Off in normal builds. `--test t1,t2` turns them on, builds just those targets and runs them with

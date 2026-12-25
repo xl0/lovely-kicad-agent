@@ -4,10 +4,14 @@ Nothing here opens a window on the user's display, but `bed.py watch`: only when
 
 ## Everything at once
 
-    agent-loop/all.sh dist/next kicad-next [LOGS] [SUITE...]     # before a merged branch is published
+    agent-loop/all.sh [--here] dist/next kicad-next [LOGS] [SUITE...]     # before a merged branch is published
 
-The suites below on a copy of the build, two at a time, about 15 minutes; one line for each, logs in LOGS. It runs the tests as last
-committed, not the working copy: that has checks for faults which only an agent's own build has fixed. So commit a check with its fix.
+The suites below; one line for each, logs in LOGS. It runs the tests as last committed, not the working copy: that has checks for
+faults which only an agent's own build has fixed. So commit a check with its fix.
+With `build/host`, on the build host: every check, test, scenario and demo in a container of its own, 20 side by side, 4 to 10
+minutes, and it waits while two builds run there; a FAIL line as soon as a part fails, `LOGS/SUITE/PART.log`. "lost the server"
+if the connection goes: start it again (`build/README.md` has how). `--here`: on this machine, on a copy of the build, three
+suites at a time, 15 to 30 minutes.
 
 ## Watching an agent work
 

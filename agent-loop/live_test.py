@@ -1039,12 +1039,15 @@ def w_drags():
             return w
 
         def by_hand(item):
-            b.bed('click', 700, 500, '--window', 'Schematic Editor')    # Nothing there, and it is dragged from here
-            sch.clear_selection()
+            """The person's input and the API's requests come by different ways: each waits until KiCad has taken the other"""
             sch.add_to_selection(item)
+            b.bed('click', 700, 500, '--window', 'Schematic Editor')    # Nothing there, and it is dragged from here
+            wait(lambda: not sch.get_selection(), 'the click on nothing to clear the selection', 10)
+            sch.add_to_selection(item)
+            before = now(item).proto
             b.key('g', 'Schematic Editor')
             b.bed('click', 1100, 200, '--window', 'Schematic Editor')
-            time.sleep(1)
+            wait(lambda: not_busy(lambda: now(item).proto != before), 'the drag to end', 10)   # busy while it goes on
 
         now = lambda item: sch.get_items_by_id(item.id)[0]
         ends = lambda item: (now(item).start, now(item).end)

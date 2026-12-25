@@ -13,7 +13,7 @@ while :; do
 done
 exec 9>&-
 echo "got slot $s"
-"$@"
+SLOT=$s "$@"
 r=$?
 rm -f "$B/waiter-$N"
 exit $r
