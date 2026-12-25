@@ -57,6 +57,7 @@ failed, and opens no window on your display.
   a commit; zones, stackup, generators, symbols, libraries, damaged files, `sch upgrade`.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them.
+- What the tools do can be traced without a new build: `KICAD_ENABLE_WXTRACE=1 WXTRACE=KICAD_TOOL_STACK`, into the bed's `kicad.log`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
   the person moves something, the point editor's handles, tools on nested groups. `chance` makes random edits of groups and
   their members from a seed, `intact` says what is wrong with a board's groups.

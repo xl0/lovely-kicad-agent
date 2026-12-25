@@ -1,5 +1,6 @@
 """What the checks share: a KiCad without a window on a scratch copy, and how a check says what it found."""
 import glob
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,33 @@ sys.path += glob.glob(f'{REPO}/skills/kicad/.venv/lib/python{sys.version_info[0]
 
 import kipy  # noqa: E402
 from kipy.errors import ApiError  # noqa: E402
+
+
+def compare_source():
+    """Says so if the build isn't the one of the tree it is named after: a check of an old build tells nothing of the new code.
+
+    dist/NAME is built from kicad-NAME; other builds aren't compared. What was recorded in git since doesn't count."""
+    source = os.path.realpath(f'{bed.PREFIX}/SOURCE')
+    tree = f'{REPO}/kicad-{os.path.basename(os.path.dirname(source))}'
+    if not os.path.isfile(source) or not os.path.exists(f'{tree}/.git'):
+        return
+    head, *status, digest = open(source).read().splitlines()  # see build/build.sh
+    built = head.split()[0]
+    new = [line[3:] for line in status if line.startswith('??')]  # the digest is without these
+
+    def git(*arguments):
+        return subprocess.run(['git', '-C', tree, *arguments], capture_output=True, text=True, errors='surrogateescape', check=True).stdout
+
+    changes = subprocess.run(['git', '-C', tree, 'diff', built, '--', '.', *(f':(exclude){f}' for f in new)], capture_output=True, check=True).stdout
+    since = os.stat(source).st_mtime
+    later = [f for f in new if os.path.isfile(f'{tree}/{f}') and os.stat(f'{tree}/{f}').st_mtime > since]
+    later += [f for f in git('ls-files', '--others', '--exclude-standard').splitlines() if not f.startswith(tuple(new) or '\0')]
+    if hashlib.sha256(changes).hexdigest() != digest.split()[0] or later:
+        print(f'WARNING: {os.path.dirname(source)} is not what is in {tree} now: build it first' + (f' ({", ".join(later[:5])})' if later else ''),
+              file=sys.stderr, flush=True)
+
+
+compare_source()
 
 bed.COMMON += ('74xx',)  # gates with a De Morgan style
 TIMEOUT = 20000  # of a request, ms, and 1 s more per 200 KB of board: what a KiCad that died costs

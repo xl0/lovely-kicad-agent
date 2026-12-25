@@ -15,6 +15,7 @@ import time
 import uuid
 
 from driver import *
+from kipy.proto.common.commands import project_commands_pb2
 from kipy.proto.common.types import FrameType
 
 SEED = int(os.environ['FILES_SEED'])
@@ -1638,6 +1639,350 @@ def revert():
         r.check('closing without saving: it is still there', lost(SCH) != [] and 'GIVEN-UP' not in r.file(SCH), lost(SCH))
 
 
+# ---- an editor opened by a client, with nobody there to answer
+
+
+MANAGER = ' \N{EM DASH} KiCad'
+FRAME = {PCB: FrameType.FT_PCB_EDITOR, SCH: FrameType.FT_SCHEMATIC_EDITOR}
+KEY = {PCB: 'ctrl+p', SCH: 'ctrl+e'}
+
+
+def dialogs(r):
+    return [t for t in r.titles() if MANAGER not in t and not any(e in t for e in TITLE.values())]
+
+
+def open_editor(r, kind, seconds=3):
+    """None, or why not, and the dialogs that came up until some time after the answer. They are closed."""
+    api = KiCad(socket_path=f'ipc://{r.bed.dir}/tmp/kicad/api.sock', client_name='opener', timeout_ms=30000)
+    start, error, seen = time.time(), None, []
+    try:
+        api.open_editor(FRAME[kind])
+    except (ApiError, KipyConnectionError) as e:
+        error = str(e)
+    r.note(f'{EXTENSION[kind]}: answered after {time.time() - start:.1f} s:', error)
+    r.wait(lambda: seen.extend(t for t in dialogs(r) if t not in seen), seconds)
+    for _ in range(5):
+        if dialogs(r):
+            r.bed.key('Escape', dialogs(r)[-1])
+            time.sleep(1)
+    return error, seen
+
+
+def opened(r, what, kind):
+    error, seen = open_editor(r, kind)
+    r.check(f'{EXTENSION[kind]}, {what}: open', error is None and r.shown(TITLE[kind]), error)
+    r.check(f'{EXTENSION[kind]}, {what}: no dialog', seen == [], seen)
+    r.docs[kind] = r.api.get_board() if kind == PCB else r.api.get_schematic()
+
+
+def refused(r, what, kind, *reasons, window=False):
+    """window: there is one already, which stays."""
+    before = tree(r.dir, True)
+    error, seen = open_editor(r, kind)
+    r.check(f'{EXTENSION[kind]}, {what}: refused, with the reason', error is not None and all(x in error for x in reasons), error)
+    r.check(f'{EXTENSION[kind]}, {what}: no dialog, no window', seen == [] and r.shown(TITLE[kind]) == window, seen or r.titles())
+    r.check(f'{EXTENSION[kind]}, {what}: files as before', changed(before, tree(r.dir, True)) == [], changed(before, tree(r.dir, True)))
+
+
+def close_editor(r, kind):
+    r.docs.pop(kind, None)
+    r.api.close_editor(FRAME[kind], force=True)
+
+
+@scenario
+def openeditor():
+    """OpenEditor asks nothing: it opens the editor, or says why not. What there is to decide waits for the person."""
+    pro = project('openeditor')
+    own = pro.replace('.kicad_pro', '.kicad_prl')
+    write(own, json.dumps({'board': {'active_layer': 2, 'auto_track_width': True, 'visible_layers': 'ffffffff_ffffffff_ffffffff_fffffff7'},
+                           'meta': {'filename': os.path.basename(own), 'version': 7}}))
+    chosen = lambda: json.loads(read(own))['board']
+    with Run('openeditor', pro, NO_AUTOSAVE | {'auto_backup.format': 1}, editors=()) as r:
+        opened(r, 'for the first time', PCB)
+        close_editor(r, PCB)
+        mine = chosen()
+        r.check('the person has chosen what to show', mine['active_layer'] == 2 and mine['auto_track_width'] and '7' in mine['visible_layers'], mine)
+        for kind in (PCB, SCH):
+            tag, path, good = EXTENSION[kind], r.path(kind), read(r.path(kind))
+            opened(r, 'nothing wrong', kind)
+            r.check(f'{tag}: editable', r.state(kind) == ('clean', False), r.state(kind))
+            texts = r.texts(kind)
+            r.edit(kind, 'MINE')
+            opened(r, 'open already', kind)
+            r.check(f'{tag}: that kept the edit', 'MINE' in r.texts(kind) and r.state(kind)[0] == 'modified', r.state(kind))
+            close_editor(r, kind)
+
+            left = f'{r.dir}/_autosave-{os.path.basename(path)}'
+            shutil.copy(path, left)
+            add_text(left, 'LOST')
+            before = digest(left)
+            refused(r, 'something to recover', kind, os.path.basename(left))
+            r.check(f'{tag}: still there', os.path.exists(left) and digest(left) == before)
+            r.bed.key(KEY[kind], MANAGER)
+            r.check(f'{tag}: the person is asked', r.wait(lambda: 'Auto-Save Recovery' in r.titles(), 20) is not None, r.titles())
+            start = time.time()
+            error = r.send(project_commands_pb2.OpenEditor(frame=FRAME[kind]))
+            r.check(f'{tag}: meanwhile a client is told at once', 'busy' in (error or '') and time.time() - start < 2, (error, time.time() - start))
+            r.press('Restore Auto-saved', 'Auto-Save Recovery')
+            r.wait(lambda: r.shown(TITLE[kind]) and not dialogs(r), 20)
+            opened(r, 'recovered', kind)
+            r.check(f'{tag}: with what was lost', 'LOST' in r.texts(kind) and not os.path.exists(left))
+            close_editor(r, kind)
+
+            lock = f'{r.dir}/~{os.path.basename(path)}.lck'
+            write(lock, '{"hostname":"elsewhere","username":"somebody","token":"1234"}')
+            refused(r, 'locked by somebody', kind, 'somebody', 'elsewhere')
+            r.check(f'{tag}: theirs is still theirs', os.path.exists(lock) and 'somebody' in read(lock))
+            r.bed.key(KEY[kind], MANAGER)
+            r.check(f'{tag}: the person is asked', r.wait(lambda: 'File Open Warning' in r.titles(), 20) is not None, r.titles())
+            r.press('Cancel', 'File Open Warning')
+            r.wait(lambda: not dialogs(r), 10)
+            time.sleep(1)
+            r.check(f'{tag}: cancelled, KiCad goes on', 'no handler' in r.send(ec.GetOpenDocuments(type=kind)), r.titles())
+            os.remove(lock)
+
+            write(path, good[:len(good) // 2])
+            refused(r, 'cut off', kind, os.path.basename(path))
+            write(path, 'something else\n')
+            refused(r, 'of no known format', kind, 'format' if kind == PCB else 'Expecting')
+            os.rename(path, f'{path}.away')
+            refused(r, 'gone', kind, os.path.basename(path))
+            old = f'{r.base}.{"brd" if kind == PCB else "sch"}'
+            write(old, 'PCBNEW-BOARD Version 1 date Tue 01 Jan 2013\n$EndBOARD\n' if kind == PCB else 'EESchema Schematic File Version 4\n$EndSCHEMATC\n')
+            refused(r, 'of KiCad 5', kind, os.path.basename(old))
+            os.remove(old)
+            write(path, good)
+            opened(r, 'right again, at once', kind)
+            r.check(f'{tag}: with all in it', texts != set() and r.texts(kind) >= texts, texts - r.texts(kind))
+            close_editor(r, kind)
+            r.check(f'{tag}: that is still chosen', chosen() == mine, {k: v for k, v in chosen().items() if v != mine.get(k)})
+
+            done = threading.Event()
+
+            def impatient():
+                while not done.is_set() and not r.shown(TITLE[kind]):  # there the key means something else
+                    try:
+                        r.bed.key(KEY[kind], MANAGER)
+                    except SystemExit:
+                        pass
+                    time.sleep(0.05)
+            person = threading.Thread(target=impatient)
+            person.start()
+            try:
+                time.sleep(0.3)
+                r.send(project_commands_pb2.OpenEditor(frame=FRAME[kind]), project_commands_pb2.OpenEditorResponse)
+            finally:
+                done.set()
+                person.join()
+            time.sleep(2)
+            if 'Print' in r.titles():  # the last key came to the editor
+                r.bed.key('Escape', 'Print')
+                r.wait(lambda: 'Print' not in r.titles(), 10)
+            opened(r, 'while the person opens it too', kind)
+            shown = r.titles(), r.texts(kind), r.pids()
+            r.check(f'{tag}: one window, all there', len(shown[0]) == 2 and shown[1] >= texts and len(shown[2]) == 1, shown)
+            close_editor(r, kind)
+
+        path, good = r.path(PCB), read(r.path(PCB))
+        add_text(path, 'NOWHERE')
+        write(path, re.sub(r'(\(gr_text "NOWHERE".*?\(layer ")[^"]*', r'\1Nonsense', read(path), flags=re.S))
+        refused(r, 'an item on a layer it has not', PCB, 'Nonsense')
+        write(path, good)
+
+        for table, library in (('sym', 'pic_programmer.kicad_sym'), ('fp', 'libs')):
+            os.rename(f'{r.dir}/{library}', f'{r.dir}/{library}.away')
+            write(f'{r.dir}/{table}-lib-table', read(f'{r.dir}/{table}-lib-table').replace('LED_THT.pretty', 'GONE.pretty'))
+        for kind in (PCB, SCH):
+            opened(r, 'libraries missing', kind)
+
+
+@scenario
+def openeditor_untitled():
+    """An editor that KiCad opened itself: without the project's document, as that could not be loaded, or with it, but hidden."""
+    pro = project('openeditor_untitled')
+    with Run('openeditor_untitled', pro, NO_AUTOSAVE, editors=()) as r:
+        good, damaged = {k: r.file(k) for k in (PCB, SCH)}, {k: r.file(k)[:len(r.file(k)) // 2] for k in (PCB, SCH)}
+
+        def from_the_other(kind, wanted):
+            """The person updates one from the other, which loads `kind`, and closes what comes up. The titles of that."""
+            seen, end = [], time.time() + 60
+            if kind == SCH:
+                r.bed.key('F8', TITLE[PCB])
+            else:
+                r.menu(SCH, 'Tools', 'Update Schematic from PCB...')
+            while time.time() < end and not (any(wanted in t for t in seen) and not dialogs(r)):
+                seen.extend(t for t in dialogs(r) if t not in seen)
+                if dialogs(r) and not dialogs(r)[-1].startswith('Load'):
+                    try:
+                        r.bed.key('Escape', dialogs(r)[-1])
+                    except SystemExit:  # it has closed
+                        pass
+                time.sleep(0.5)
+            time.sleep(2)
+            return seen
+
+        opened(r, 'to update it', PCB)
+        write(r.path(SCH), damaged[SCH])
+        seen = from_the_other(SCH, 'Update PCB from Schematic')
+        r.check('kicad_sch, damaged: an empty editor is left', r.shown(TITLE[SCH]), (seen, r.titles()))
+        r.edit(PCB, 'MINE')
+        r.check('the board can be saved', r.save(PCB) is None and 'MINE' in r.file(PCB))
+        r.check('that does not name the empty one in the project', 'untitled' not in read(pro))
+        before = tree(r.dir)
+        refused(r, 'still damaged', SCH, os.path.basename(r.path(SCH)), window=True)
+        r.docs[SCH] = r.api.get_schematic()
+        r.edit(SCH, 'MINE')
+        r.check('an untitled schematic is not saved', 'untitled' in (r.save(SCH) or ''))
+        write(r.path(SCH), good[SCH])
+        refused(r, 'edits in the empty editor', SCH, 'not saved', window=True)
+        r.check('and they are there', 'MINE' in r.texts(SCH))
+        after = tree(r.dir)
+        r.check('no other file', after.keys() == before.keys() and r.file(SCH) == good[SCH] and after[f'{r.stem}.kicad_pro'] == before[f'{r.stem}.kicad_pro'], changed(before, after))
+        close_editor(r, SCH)
+
+        write(r.path(SCH), damaged[SCH])
+        from_the_other(SCH, 'Update PCB from Schematic')
+        write(r.path(SCH), good[SCH])
+        r.check('kicad_sch: an empty editor again', r.shown(TITLE[SCH]), r.titles())
+        opened(r, 'right again', SCH)
+        r.check('the project\'s sheets are in it', {s.filename for s in r.sheets()} >= {f'{r.stem}.kicad_sch', 'pic_sockets.kicad_sch'}, [s.filename for s in r.sheets()])
+        r.edit(SCH, 'MINE')
+        r.check('a save goes to its file', r.save(SCH) is None and 'MINE' in r.file(SCH) and tree(r.dir).keys() == before.keys(), changed(before, tree(r.dir)))
+        r.bed.key('ctrl+w', TITLE[SCH])
+        r.check('it takes the person\'s keys', r.wait(lambda: not r.shown(TITLE[SCH]), 10) is not None, r.titles())
+        close_editor(r, PCB)
+
+        opened(r, 'to be updated', SCH)
+        write(r.path(PCB), damaged[PCB])
+        seen = from_the_other(PCB, 'Update Schematic from PCB')
+        r.check('kicad_pcb, damaged: nothing to be seen', not r.shown(TITLE[PCB]), (seen, r.titles()))
+        write(r.path(PCB), good[PCB])
+        opened(r, 'right again', PCB)
+        r.check('the project\'s board is in it', len(r.docs[PCB].get_footprints()) > 0 and r.state(PCB) == ('clean', False), r.state(PCB))
+        close_editor(r, PCB)
+        seen = from_the_other(PCB, 'Update Schematic from PCB')
+        r.check('kicad_pcb, loaded for the update: nothing to be seen', not r.shown(TITLE[PCB]), (seen, r.titles()))
+        opened(r, 'loaded, but hidden', PCB)
+        r.check('all there', len(r.docs[PCB].get_footprints()) > 0 and r.state(PCB) == ('clean', False), r.state(PCB))
+
+
+@scenario
+def openeditor_closing():
+    """The person closes the editor while a client asks for it: never locked by themselves."""
+    with Run('openeditor_closing', project('openeditor_closing'), editors=()) as r:
+        for kind in (PCB, SCH):
+            tag, answers, done = EXTENSION[kind], [], threading.Event()
+
+            def client():
+                while not done.is_set():
+                    answer = r.send(project_commands_pb2.OpenEditor(frame=FRAME[kind]), project_commands_pb2.OpenEditorResponse)
+                    answers.append(answer if isinstance(answer, str) else 'open')
+
+            opened(r, 'to be closed', kind)
+            asking = threading.Thread(target=client)
+            asking.start()
+            try:
+                closed = 0
+                for _ in range(8):
+                    r.wait(lambda: r.shown(TITLE[kind]) and not dialogs(r), 20)
+                    before = next((w for w, t in r.bed._clients() if TITLE[kind] in t), None)
+                    try:
+                        r.bed.key('ctrl+w', TITLE[kind])
+                    except SystemExit:
+                        continue
+                    closed += r.wait(lambda: before and before.id not in [w.id for w, _ in r.bed._clients()], 10) is not None
+            finally:
+                done.set()
+                asking.join()
+            time.sleep(2)  # the last one closes
+            r.check(f'{tag}: closed again and again', closed >= 3, closed)
+            r.check(f'{tag}: opened again, or busy', all(a == 'open' or 'busy' in a for a in answers), {a: answers.count(a) for a in answers})
+            opened(r, 'afterwards', kind)
+            close_editor(r, kind)
+
+
+@scenario
+def openeditor_repaired():
+    """Two sheets with the same page number: that is put right on opening, and said."""
+    pro = project('openeditor_repaired')
+    path = pro.replace('.kicad_pro', '.kicad_sch')
+    write(path, read(path).replace('(page "2")', '(page "1")'))
+    with Run('openeditor_repaired', pro, NO_AUTOSAVE, editors=()) as r:
+        opened(r, 'page numbers repaired', SCH)
+        r.check('that is said', 'automatically fixed' in read(f'{r.bed.dir}/kicad.log', 'replace'))
+        time.sleep(3)
+        r.check('and stays', r.find('An error was found when loading the schematic that has been automatically fixed.  Please save the schematic to '
+                                    'repair the broken file or it may not be usable with other versions of KiCad.') is not None)
+
+
+@scenario
+def openeditor_progress():
+    """A board that takes a while: the person sees that it is being loaded, and a key doesn't end that."""
+    with Run('openeditor_progress', project('openeditor_progress', 'video/video', as_shipped=True), editors=()) as r:
+        answers = []
+        client = threading.Thread(target=lambda: answers.append(open_editor(r, PCB)))
+        client.start()
+        r.check('there is a progress window', r.wait(lambda: 'Load PCB' in r.titles(), 20, 0.02) is not None, r.titles())
+        time.sleep(0.4)
+        r.check('it stays while the board loads', 'Load PCB' in r.titles() and not answers, (r.titles(), answers))
+        try:
+            r.bed.key('Escape', 'Load PCB')
+        except SystemExit:
+            r.note('no window for the key')
+        client.join()
+        r.check('open, without a dialog afterwards', answers == [(None, [])] and r.shown(TITLE[PCB]) and 'Load PCB' not in r.titles(), (answers, r.titles()))
+        r.check('all there', len(r.api.get_board().get_footprints()) > 100)
+
+
+@scenario
+def openeditor_sheets():
+    """A project of several top-level sheets: one in a directory of its own, one with something to recover, one gone."""
+    pro = project('openeditor_sheets')
+    d, stem = os.path.dirname(pro), os.path.basename(pro).removesuffix('.kicad_pro')
+    os.mkdir(f'{d}/sub')
+    shutil.copy(f'{d}/pic_sockets.kicad_sch', f'{d}/other.kicad_sch')
+    os.rename(f'{d}/{stem}.kicad_sch', f'{d}/sub/main.kicad_sch')
+    os.rename(f'{d}/pic_sockets.kicad_sch', f'{d}/sub/pic_sockets.kicad_sch')
+    data = json.loads(read(pro))
+    data['schematic']['top_level_sheets'] = [{'uuid': str(uuid.uuid4()), 'name': os.path.basename(n), 'filename': f'{n}.kicad_sch'}
+                                             for n in ('sub/main', 'other', 'nowhere')]
+    write(pro, json.dumps(data, indent=2))
+    left = f'{d}/_autosave-other.kicad_sch'
+    shutil.copy(f'{d}/other.kicad_sch', left)
+    add_text(left, 'LOST')
+    with Run('openeditor_sheets', pro, NO_AUTOSAVE | {'auto_backup.format': 1}, editors=()) as r:
+        refused(r, 'something to recover', SCH, os.path.basename(left))
+        os.remove(left)
+        opened(r, 'a sheet missing', SCH)
+        r.check('that is said', r.says('nowhere.kicad_sch'), r.live())
+        r.check('the others are there', {s.filename for s in r.sheets()} >= {'sub/main.kicad_sch', 'other.kicad_sch'}, [s.filename for s in r.sheets()])
+
+
+@scenario
+def openeditor_old():
+    """An older format: read-only for a client, and the person is asked when they open the editor themselves."""
+    with Run('openeditor_old', project('openeditor_old', as_shipped=True), editors=()) as r:
+        start = tree(r.dir)
+        for kind in (PCB, SCH):
+            opened(r, 'older format', kind)
+            r.check(f'{EXTENSION[kind]}: read-only', r.state(kind)[1], r.state(kind))
+            close_editor(r, kind)
+            r.bed.key(KEY[kind], MANAGER)
+            r.check(f'{EXTENSION[kind]}: the person is asked', r.wait(lambda: 'Older File Format' in r.titles(), 30) is not None, r.titles())
+            r.bed.key('Escape', 'Older File Format')
+            r.wait(lambda: not dialogs(r), 10)
+            close_editor(r, kind)
+        r.check('files as before', changed(start, tree(r.dir)) == [], changed(start, tree(r.dir)))
+
+
+@scenario
+def openeditor_graphics():
+    """OpenGL doesn't work: said without a dialog."""
+    with Run('openeditor_graphics', project('openeditor_graphics'), editors=(), env={'MESA_GL_VERSION_OVERRIDE': '1.4'}) as r:
+        for kind in (PCB, SCH):
+            opened(r, 'no OpenGL', kind)
+
+
 # ---- others at work
 
 
@@ -1809,8 +2154,12 @@ def kill():
                 missing = {t for t in saved[kind] if t not in r.file(kind)}
                 r.check(f'{i} {EXTENSION[kind]}: nothing saved is gone', not missing, missing)
                 saved[kind] |= {t for t in added[kind] if t in r.file(kind)}
+            # What a recovery file has and the file hasn't: only then may KiCad ask
+            left = {f: sorted(set(re.findall(r'K\d+-\d+', read(f'{r.dir}/{f}'))) - set(re.findall(r'K\d+-\d+', read(f"{r.dir}/{f.removeprefix('_autosave-')}"))))
+                    for f in os.listdir(r.dir) if f.startswith('_autosave-')}
+            r.recovery_offered = False
             r.restart()
-            r.check(f'{i}: no question', len(r.titles()) == 3 and not r.recovery_offered, (r.titles(), r.recovery_offered))
+            r.check(f'{i}: no question', len(r.titles()) == 3 and not r.recovery_offered, (r.titles(), r.recovery_offered, left))
             for kind in (PCB, SCH):
                 r.check(f'{i} {EXTENSION[kind]}: the editor has what the file has', saved[kind] <= r.texts(kind))
         r.note(f'{during} kills at the moment of a write; edits saved: {[len(v) for v in saved.values()]}')

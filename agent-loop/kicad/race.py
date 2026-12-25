@@ -158,7 +158,8 @@ def points_follow(project, replaced=False):
         b, footprint, base = r.b, r.footprints[0], r.now()
         line = next(s for s in footprint.definition.shapes if hasattr(s, 'end') and s.start.y == s.end.y)
         cases = [('a field changed, dropped', lambda: r.value(footprint), lambda: b.drop_commit(r.commit)),
-                 ('a field changed, pushed', lambda: r.value(footprint), lambda: b.push_commit(r.commit, 'client'))]
+                 ('a field changed, pushed', lambda: r.value(footprint), lambda: b.push_commit(r.commit, 'client')),
+                 ('a field changed, undone', lambda: r.value(footprint), lambda: (b.push_commit(r.commit, 'client'), r.undo()))]
         if replaced:
             cases.append(('replaced, pushed', lambda: b.update_items(r.fresh(footprint)), lambda: b.push_commit(r.commit, 'client')))
         for name, change, end in cases:
@@ -171,11 +172,25 @@ def points_follow(project, replaced=False):
             selected = [i.id.value for i in r.eyes.get_selection()]
             ok(f'{name}: a selected child stays selected', selected == [line.id.value], selected)
             x, y = r.right_end()
-            ends = lambda s: (s.start, s.end)
-            before = ends(r.fresh(line))
+
+            def handle_seen():
+                w.shot(f'{w.dir}/shot.png')
+                image = Image.open(f'{w.dir}/shot.png').convert('RGB')
+                return any(min(image.getpixel((x + i, y + j))) < 200 for i in range(-10, 11) for j in range(-10, 11))
+
+            w.wait(handle_seen, f'{name}: its handle to be seen, with the mouse at rest', 10)
+            before, after = r.fresh(line), None
             w.drag(x, y, x, y + 300)  # farther than the grid can pull it back
-            w.wait(lambda: ends(r.fresh(line)) != before and not_busy(r.eyes), f'{name}: its corner to be dragged', 10)
-            ok('  its corner can be dragged', True)
+
+            def dragged():
+                nonlocal after
+                after = r.fresh(line)
+                return (after.start, after.end) != (before.start, before.end) and not_busy(r.eyes)
+
+            w.wait(dragged, f'{name}: its corner to be dragged', 10)
+            # Without handles that are its own, the drag moves the whole line
+            ok('  its corner can be dragged, alone', (after.start == before.start) != (after.end == before.end),
+               f'{before.start} {before.end} -> {after.start} {after.end}')
             r.undo(2 if 'pushed' in name else 1)
             same('  undone', base, r.now())
         w.kicad.run_action('common.Control.zoomFitScreen')

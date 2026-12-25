@@ -56,13 +56,13 @@ def write(path, text):
     os.rename(f'{path}.tmp~', path)
 
 
-def tree(d):
-    """{file: (hash, mtime_ns, inode)} of the project's files that count."""
+def tree(d, local=False):
+    """{file: (hash, mtime_ns, inode)} of the project's files that count. local: the settings that are the person's own, too."""
     found = {}
     for root, dirs, files in os.walk(d):
         dirs[:] = [x for x in dirs if x not in ('.git', '.history') and not x.endswith('-backups')]
         for f in files:
-            if re.search(r'\.kicad_(pcb|sch|pro|dru|sym|mod)$|-lib-table$', f):
+            if re.search(r'\.kicad_(pcb|sch|pro|dru|sym|mod)$|-lib-table$', f) or local and f.endswith('.kicad_prl'):
                 p = f'{root}/{f}'
                 st = os.stat(p)
                 found[os.path.relpath(p, d)] = (digest(p), st.st_mtime_ns, st.st_ino)

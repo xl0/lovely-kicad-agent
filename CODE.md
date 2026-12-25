@@ -21,6 +21,12 @@
     leaves the old project's files as they were.
   - Without a window there is no poll and no autosave: `SaveDocument` is refused if a file has changed or a commit is open.
   - `CloseEditor` with `force` drops the unsaved edits, also with autosave on (`DISCARD_UNSAVED_CHANGES`).
+- `kicad-openeditor/`: likewise, branch `openeditor` from `next`: `OpenEditor` loads the board or schematic itself, with
+  `KICTL_UNATTENDED` (`openUnattended`, `common/api/api_handler_common.cpp`), and has the project manager's action only raise the
+  window. What would have been a dialog is the refusal, or a warning in the editor's status or info bar if it opened. A person's
+  click still asks. An editor without the project's document (untitled, after a failed load) gets it, unless it holds edits;
+  while the person's own is closing the answer is "busy". A window whose load failed is deleted, not closed: closing saves settings.
+  Nor does an untitled schematic replace the project's list of top-level sheets (`SyncProject`, `eeschema/sch_live_files.cpp`).
 - `kicad-route/`, `kicad-schedit/`, `kicad-live/`: likewise, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
   editor's do; jobs, checks, showing and undo in an open KiCad.

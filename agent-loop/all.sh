@@ -26,6 +26,6 @@ rm -f "$logs/failed"; cd "$tests"; export KICAD_AGENT_PREFIX=$copy
   suite live $python agent-loop/live_test.py "$copy" --source "$source"
   # The short ones and those that lost something once; README.md has the whole
   suite files bash -c '"$0" agent-loop/files_test.py "$1" --source "$2" --jobs 4 --only "$3" && agent-loop/files/random_runs.py "$1" --runs 4 --kicads 4' \
-    $python "$copy" "$source" reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert; } &
+    $python "$copy" "$source" reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics; } &
 wait
 [ ! -e "$logs/failed" ]
