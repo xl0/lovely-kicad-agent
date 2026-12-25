@@ -1,6 +1,6 @@
 # Transactions instead of open commits
 
-Design. Step 1 is built in branch `transact`; `editor_commands.proto` there has the messages as they became. Based on `next` b97515f374 and on `files` (auto-reload, autosave), which goes into `next` first.
+Design. Steps 1 and 2 are built in branch `transact`; `editor_commands.proto` there has the messages as they became. Based on `next` b97515f374 and on `files` (auto-reload, autosave), which goes into `next` first.
 
 Today a client's commit stays open over many requests, and a person's edits, undo, saving and reloads get in between.
 Instead:
@@ -119,9 +119,28 @@ the skill splits larger edits where the parts make sense alone. Only zone fillin
 
 A lock with a banner and "Take over" was planned for the time a client's commit is open. It is dropped: the skill uses nothing
 but single requests, each of which is one moment, so there is nothing to lock. What a person does *between* two of them is
-told to the client instead (to be designed).
+told to the client instead.
 
 Clients that keep a commit open (stock `kipy` plugins) get KiCad's plain behaviour.
+
+### What happened meanwhile
+
+`GetChangesSince`: the client gives the mark `now` of its last call, and gets what everyone did since, itself included, in order:
+which undo step was made, undone, redone or added to (its id and name), by whom, and what became of which items, in words.
+
+- **It only informs.** What refuses an edit stays the comparison of contents, so a gap here costs a message, not someone's work.
+- **From the undo list**, through which everything goes that a person can take back: `DOCUMENT_CHANGES`, one for each editor window,
+  is told by the frame's own functions for the undo and redo lists. No hooks in tools. What is only marked as a change, such as the
+  board setup, is one entry without items.
+- It keeps texts and ids, no pointers: the last 200 changes, 100 items of each, parts and sheets first.
+- **`complete` is false** if the document was read from its files again, its undo list was cleared, or more has happened than is kept.
+  What a reload has changed isn't worked out: the client reads again what it relies on.
+- It answers during dialogs, moves and fills, too. Without a window it is refused: there is no undo list, and no person.
+
+The skill asks when a command first touches a document, and prints what others did, once: "the person undid your 'Move C9'",
+"the person did 'Rotate': changed Footprint R8". What came to nothing, made and undone again, is left out.
+Two limits: the mark is one for each project, and all agents have one client name. So of two agents in a project neither is told what
+the other did, and only the first to ask what the person did.
 
 ## 3. Work on a copy, boards only
 
@@ -176,7 +195,8 @@ In the tests: most of `qa/schedit/test_person.py`, and the open commit part of `
    - the same id twice; busy during a drag; one undo step.
    - The random test on nested groups, with transactions in place of open commits, checking the document after each step.
      Group membership is stored in member and group, and a missing undo entry crashes only much later.
-2. **What others changed meanwhile**, told to the client. To be designed.
+2. **What others changed meanwhile**, told to the client. Tests, in both editors: made, undone and redone by the person and by the
+   client; moves going on, dialogs, zone fills, settings; a commit that is dropped; a reload.
 3. **Remove** the old rule. A step of its own, so that it can be reviewed as pure deletion.
 4. **The copy**, in the skill. Tests: the person moves, deletes and renames a net meanwhile.
 

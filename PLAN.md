@@ -49,7 +49,7 @@ Decisions (user, 2026-12-23):
       and shorter tracks are on `route`. Open: differential pairs and length tuning
 - [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed): an agent's edit is one moment for the
       person. 1. (built, second review's findings being mended) A whole edit in one request, all or nothing, refused if the person
-      changed one of its items meanwhile. 2. The agent is told what the person changed between its edits. No lock (user, 25 Dec):
+      changed one of its items meanwhile. 2. (built) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router for a whole board (`agent-loop/routing`, to be `router/`, built into the install), chosen
       over KiCad's one by one and Freerouting. KiCad gives it the resolved rules (branch `rules`). To do: vias without a reason,

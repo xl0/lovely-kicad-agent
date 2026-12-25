@@ -34,7 +34,10 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    `kc start --convert`.
 6. **The person works at the same time.** Read again before each edit, make small edits with a message that says what they
    do (it is the name in their Undo menu), and change only what was asked for. "Unsaved" in `kc status` does not tell what they
-   have changed: it is about the last second.
+   have changed: it is about the last second. What they did since your last command is told once, before the output of the next
+   one: "meanwhile, in the board: the person did 'Move': changed Footprint C5". Take it into account. If they undid an edit of
+   yours, they don't want it: don't make it again, ask. "READ AGAIN": KiCad can't tell what has changed, so nothing you know of
+   that document is certain.
 
 ## Start
 

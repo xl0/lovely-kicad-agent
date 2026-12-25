@@ -5,7 +5,7 @@ import re
 import threading
 import time
 
-from transactions import AGAIN, CHANGED, DEMOS, FAILED, OK, as_read, bad, items_of, new_id, raw, recorded, status, told  # first: it finds kipy
+from transactions import AGAIN, CHANGED, DEMOS, FAILED, OK, as_read, bad, commands, items_of, new_id, raw, recorded, status, told  # first: it finds kipy
 
 from support import ApiError, note, ok, part, refused, same
 
@@ -202,6 +202,105 @@ def window_revision(project):
         since = b.revision()
         cancelled()
         note(f'a move that was cancelled {"counts" if b.revision() != since else "does not count"}')
+
+
+def window_meanwhile(project):
+    """GetChangesSince: what the person and others did, step by step, also while KiCad refuses edits"""
+    kinds = {getattr(commands, f'DCHK_{n}'): n for n in ('MADE', 'UNDONE', 'REDONE', 'EXTENDED', 'WITHOUT_UNDO')}
+    fates = {getattr(commands, f'IFA_{n}'): n for n in ('ADDED', 'CHANGED', 'REMOVED')}
+    with window(project, PCB, SCH) as w:
+        time.sleep(3)  # what comes after the opening
+        w.kicad.get_schematic().save()
+        for title, d in (BOARD, w.kicad.get_board()), (SHEET, w.kicad.get_schematic()):
+            board = title == BOARD
+            scope = d if board else d.for_sheet(next(iter(d.iter_sheets())))
+            get = scope.get_footprints if board else scope.get_symbols
+            items = sorted((i for i in get() if not i.reference_field.text.value.startswith('#')), key=lambda i: i.id.value)
+            mark = d.get_changes_since()
+            ok(f'{title}: the first time only the mark', mark.now and mark.complete and not mark.changes, mark)
+            mark = mark.now
+
+            def news(what, *wanted):
+                """`wanted`: (kind, by the API, the step by the API, {(id, fate)}) of each change; None: any items"""
+                nonlocal mark
+                time.sleep(0.5)
+                answer = d.get_changes_since(mark)
+                mark = answer.now
+                got = [(kinds[c.kind], c.by_api, c.step_by_api, {(i.id.value, fates[i.fate]) for i in c.items}) for c in answer.changes]
+                ok(what, answer.complete and len(got) == len(wanted) and all(g[:3] == x[:3] and (x[3] is None or x[3] <= g[3]) for g, x in zip(got, wanted)),
+                   f'{answer.complete} {got}')
+                for c in answer.changes:
+                    note(f'{kinds[c.kind]} {c.message!r} {c.client_name} +{c.added_count} ~{c.changed_count} -{c.removed_count}: '
+                         f'{"; ".join(i.description for i in c.items[:4])}')
+                return answer.changes
+
+            def select(item):
+                scope.clear_selection()
+                scope.add_to_selection(scope.get_items_by_id([item.id]))
+
+            def press(*keys):
+                for key in keys:
+                    w.key(key, title)
+                    time.sleep(0.4)
+                w.kicad.ping()
+
+            one, other = items[0].id.value, items[1].id.value
+            select(items[0])
+            news('  selecting is no change')
+            press('m', 'Right', 'Right')
+            answer = d.get_changes_since(mark)
+            ok('  answers while the person moves something, which is not done yet', answer.complete and not answer.changes, answer.changes)
+            press('Return')
+            made, = news('  they moved it', ('MADE', False, False, {(one, 'CHANGED')})) or [None]
+            w.undo(title)
+            undone_, = news('  undid that', ('UNDONE', False, False, {(one, 'CHANGED')})) or [None]
+            ok('    the same step', made and undone_ and made.step.value and made.step == undone_.step)
+            w.undo(title, redo=True)
+            w.undo(title)
+            news('  did and undid it again', ('REDONE', False, False, {(one, 'CHANGED')}), ('UNDONE', False, False, {(one, 'CHANGED')}))
+            select(items[0])
+            press('Delete')
+            w.undo(title)
+            news('  deleted it, and undid it', ('MADE', False, False, {(one, 'REMOVED')}), ('UNDONE', False, False, {(one, 'ADDED')}))
+
+            step = new_id()
+            scope.apply_edits([scope.update_command([shifted(items[1], 2540000)])], 'ours', id=step)
+            c, = news('  an edit of ours', ('MADE', True, True, {(other, 'CHANGED')})) or [None]
+            ok('    by its id and with our name', c and c.step == step and c.message == 'ours' and c.client_name, c)
+            w.undo(title)
+            c, = news('  the person undid it', ('UNDONE', False, True, {(other, 'CHANGED')})) or [None]
+            ok('    the same step', c and c.step == step and not c.client_name, c)
+            scope.apply_edits([bad(scope)], 'x')
+            news('  one that failed is none')
+            commit = d.begin_commit()
+            scope.update_items([shifted(items[1], 2540000)])
+            news('  nor is an open commit')
+            d.drop_commit(commit)
+            news('  nor one that is dropped')
+            if board:
+                scope.apply_edits([scope.update_command([shifted(items[1], 2540000)])], 'ours', refill_zones=True)
+                c = news('  zones filled after an edit belong to it', ('MADE', True, True, None), ('EXTENDED', True, True, None))
+                ok('    with our name', len(c) == 2 and c[0].step == c[1].step and c[0].client_name == c[1].client_name != '', c[1:])
+                w.undo(title)
+                news('  one step for the person', ('UNDONE', False, True, {(other, 'CHANGED')}))
+                d.refill_zones()
+                c, = news('  a fill of ours', ('MADE', True, True, None)) or [None]
+                ok('    with our name', c and c.client_name)
+                w.dialog('Board Setup', BOARD_SETUP, BOARD)
+                answer = d.get_changes_since(mark)
+                ok('  answers under a dialog', answer.complete and not answer.changes, answer.changes)
+                time.sleep(1)
+                w.click(918, 601, 'Board Setup')
+                w.wait(lambda: not any('Board Setup' in t for t in w.titles()), 'Board Setup to close', 15)
+                news('  which was closed by OK', ('WITHOUT_UNDO', False, False, None))
+            d.save()
+            news('  saving is no change')
+            d.revert()
+            d = w.kicad.get_board() if board else w.kicad.get_schematic()
+            answer = d.get_changes_since(mark)
+            ok('  read from its files again: not complete', not answer.complete and answer.now != mark, answer)
+            answer = d.get_changes_since('something')
+            ok('  a mark that it never gave: neither', not answer.complete, answer)
 
 
 def window_points(project):
@@ -468,5 +567,5 @@ def window_fill(project):
         ok('  a full fill changes nothing more', not other(now, fills(b)), other(now, fills(b)))
 
 
-CHECKS = {f.__name__: f for f in (window_undo, window_unchanged, window_busy, window_selection, window_points, window_revision, window_schematic_selection, window_chance,
-                                  window_autosave, window_made_again, window_fill)}
+CHECKS = {f.__name__: f for f in (window_undo, window_unchanged, window_busy, window_selection, window_points, window_revision, window_meanwhile, window_schematic_selection,
+                                  window_chance, window_autosave, window_made_again, window_fill)}

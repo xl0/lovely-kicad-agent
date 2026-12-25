@@ -827,6 +827,7 @@ def revision(project):
     with Headless(project, 'schematic') as h:
         s = h.kicad.get_schematic()
         refused('schematic: not there', lambda: s.apply_edits([], 'x', unchanged_since='x'))
+        refused('and without a window no list of what others changed', s.get_changes_since)
 
 
 def loads(project):

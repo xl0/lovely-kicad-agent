@@ -271,6 +271,8 @@ class Run:
         text = (r.stdout + r.stderr).strip()
         if code is not None and r.returncode != code:
             self.check(f'kc {" ".join(arguments)} exits with {code}', False, text)
+        if 'another program (' in text or 'that is no undo step' in text:
+            self.check(f'kc {" ".join(arguments)} tells of others only what they did', False, text)
         return text
 
     def check(self, what, ok, detail=''):
@@ -461,16 +463,18 @@ def gui(out, film):
         run.kc('py', stdin="show('R8')")
         bed.key('r', 'PCB')
         time.sleep(1)
-        run.says('the person turned it', run.kc('status'), '2 through the API', "1 by the person ('Rotate')")
+        run.says('the person turned it', r := run.kc('status'), '2 through the API', "1 by the person ('Rotate')")
+        run.says('which is told', r, "meanwhile, in the board:\n  the person did 'Rotate': changed Footprint R8")
+        run.check('once, and nothing of ours', 'meanwhile' not in (r := run.kc('status')) and r.count('the person did') == 0, r)
         run.says('which is not ours to undo', run.kc('undo', code=1), 'nothing undone', 'made by the user')
         bed.key('ctrl+z', 'PCB')
         time.sleep(1)
-        run.says('they took it back, now ours goes', run.kc('undo'), 'undone: Move R8 (board)')
+        run.says('they took it back, now ours goes', run.kc('undo'), "the person undid 'Rotate'", 'undone: Move R8 (board)')
         run.check('and all is as before', before == (r := run.kc('py', stdin=STATE)), f'{before}\nbut\n{r}')
         run.says('redo', run.kc('redo'), 'redone: Move R8 (board)')
         bed.key('ctrl+z', 'PCB')
         time.sleep(1)
-        run.says('undone by the person already, so the one before', run.kc('undo'), 'undone: Update Netlist (board)')
+        run.says('undone by the person already, so the one before', run.kc('undo'), "the person undid your 'Move R8': changed Footprint R8", 'undone: Update Netlist (board)')
         run.says('which was the first', run.kc('undo', code=1), 'nothing to undo')
         run.kc('redo')
         run.kc('refill')
@@ -505,6 +509,7 @@ def gui(out, film):
         bed.key('ctrl+z', 'Schematic')  # nothing holds them up: they take back the move of C9
         slow.join()
         run.says('an edit of what the person changed meanwhile says so', told[0], 'C9 was changed in the editor since it was read (position: ', 'read again')
+        run.says('the next command, too', run.kc('status'), "meanwhile, in the schematic:\n  the person undid your 'Move C9'")
         run.check('and nothing of it is there', before == (r := run.kc('py', stdin=STATE)), f'{before}\nbut\n{r}')
         run.says('rename', run.kc('rename', 'CLOCK-RB6', 'SCLK'), '9 labels and sheet pins', '34 tracks, vias and zones')
         r = run.kc('undo')
@@ -536,6 +541,9 @@ def gui(out, film):
         run.check('so it is another now', files != [text(f) for f in run.files])
         run.kc('drc')
         run.says('a check with nothing to fill changes nothing', run.kc('status'), 'board: saved')
+        run.kc('py', stdin='pcb.api.revert()')
+        run.says('read from its file anew: all is to be read again', run.kc('status'), 'meanwhile the board was opened again', 'READ AGAIN')
+        run.check('which is told once', 'meanwhile' not in (r := run.kc('status')), r)
         variants(run)
         run.says('selection names the variant', run.kc('selection'), "schematic, showing design variant 'Lite':", "board, showing design variant 'Lite':")
     finally:

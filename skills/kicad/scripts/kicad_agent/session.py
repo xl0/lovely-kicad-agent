@@ -3,7 +3,7 @@
 Every connection to KiCad is made here. The rules this file enforces:
 - an open project is edited through the KiCad that has it, never through its files (`connect`, `start`);
 - edits are collected first and sent as one request, one undo step, all or none (`Edit`);
-- what the person changed since we read it is not overwritten (`Edit`);
+- what the person changed since we read it is not overwritten (`Edit`), and each command first tells what they changed (`meanwhile`);
 - only `save` writes a project's files, the person's only when they said so (`may_save`);
 - every change of ours is an undo step that `undo` takes back, unless something else changed since (`Steps`).
 """
@@ -32,7 +32,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
-if not hasattr(editor_commands_pb2, 'ApplyEdits'):
+if not hasattr(editor_commands_pb2, 'GetChangesSince'):
     sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `next`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
@@ -268,6 +268,7 @@ class Session:
     def __init__(self, project, socket, client):
         self.project, self.socket, self.client = project, socket, client
         self.headless = os.path.basename(socket).startswith('agent-')
+        self.tells = not self.headless  # what happened meanwhile; without a window there is nobody else
         self._documents = {}
 
     def open(self):
@@ -307,6 +308,8 @@ class Session:
                 self.client.open_editor(EDITOR[kind])
             self._documents[kind] = (Schematic(self, self.client.get_schematic()) if kind == SCH else
                                      Board(self, self.client.get_board()))
+            if self.tells:
+                meanwhile(self._documents[kind])
         return self._documents[kind]
 
     def libraries(self, kind='symbol'):
@@ -635,6 +638,84 @@ def describe(item):
     return ' '.join([kind, ' - '.join(f'{p.x / 1e6:g},{p.y / 1e6:g}' for p in ends if p)])
 
 
+def meanwhile(document):
+    """Prints what others did to the document since the last command that looked at it. To standard error, so that it is seen even if
+    the command's own output goes through a filter."""
+    project = os.path.realpath(document.session.project)
+    path = f'{SOCKETS}/seen-{hashlib.sha1(project.encode()).hexdigest()[:10]}.json'  # {document's name: KiCad's mark}
+    seen = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            seen = json.load(f)
+    known = seen.get(document.name, '')
+    answer = document.api.get_changes_since(known)
+    if answer.now == known:
+        return
+    with open(f'{path}.{os.getpid()}', 'w') as f:
+        json.dump({**seen, document.name: answer.now}, f)
+    os.replace(f.name, path)
+    if not answer.complete:
+        print(f'meanwhile the {document.name} was opened again or read from its files anew, or more has happened than KiCad keeps: what you know '
+              'of it may be out of date. READ AGAIN what you rely on, also what you have placed and changed yourself', file=sys.stderr)
+        return
+    steps = document.session.steps
+    ours = {commit for _, group in steps.done + steps.undone for _, commit, _ in group}
+    lines = happened(answer.changes, ours)
+    if lines:
+        print(f'meanwhile, in the {document.name}:' + ''.join(f'\n  {line}' for line in lines[-20:]) +
+              (f'\n  and {len(lines) - 20} changes before these' if len(lines) > 20 else ''), file=sys.stderr)
+
+
+def happened(changes, ours):
+    """In words, what others did: [DocumentChange] as KiCad tells them. `ours`: the ids of our undo steps. What came to nothing, as made and
+    undone again, is left out."""
+    steps, told = {}, []
+    for n, c in enumerate(changes):
+        steps.setdefault(c.step.value or n, []).append(c)
+    for step, events in steps.items():
+        mine = [n for n, c in enumerate(events) if c.client_name == CLIENT]
+        news = events[mine[-1] + 1:] if mine else events
+        if not news:
+            continue
+        # Whether the step was in the document when we last knew, and whether it is now
+        was = events[mine[-1]].kind != editor_commands_pb2.DCHK_UNDONE if mine else news[0].kind in (
+            editor_commands_pb2.DCHK_UNDONE, editor_commands_pb2.DCHK_EXTENDED)
+        last = news[-1]
+        there = last.kind != editor_commands_pb2.DCHK_UNDONE
+        more = [c for c in news if c.kind in (editor_commands_pb2.DCHK_MADE, editor_commands_pb2.DCHK_EXTENDED)]
+        who = f'another program ({last.client_name or "it gave no name"})' if last.by_api else 'the person'
+        name = repr(last.message or 'an edit without a name')
+        whose = f'your {name}' if mine or step in ours else f'{name}, which a program had made,' if last.step_by_api else name
+        if last.kind == editor_commands_pb2.DCHK_WITHOUT_UNDO:
+            told.append(f'{who} changed something that is no undo step, such as the settings')
+        elif was and not there:
+            told.append(f'{who} undid {whose}: {items_in(news[-1:])}')
+        elif there and not was:
+            told.append(f'{who} did {name}: {items_in(more)}' if more else f'{who} did {whose} again, which was undone: {items_in(news[-1:])}')
+        elif was and more:
+            told.append(f'{who} added to {whose}: {items_in(more)}')
+    return told
+
+
+def items_in(changes):
+    """'changed Footprint C5, Track GND on F.Cu, length 3 mm; removed Footprint R3'"""
+    words = {editor_commands_pb2.IFA_ADDED: 'added', editor_commands_pb2.IFA_CHANGED: 'changed', editor_commands_pb2.IFA_REMOVED: 'removed'}
+    groups = {}
+    for i in {i.id.value or i.description: i for c in changes for i in c.items}.values():
+        groups.setdefault(i.fate, {}).setdefault(i.type, []).append(i.description)
+    told = []
+    for fate, types in groups.items():
+        some = []
+        for kind, names in types.items():
+            shown = 0
+            while shown < len(names) and (not shown or sum(map(len, names[:shown + 1])) < 200):
+                shown += 1
+            some.append(', '.join(names[:shown]) + (f' and {len(names) - shown} more of type {kind}' if shown < len(names) else ''))
+        told.append(f'{words[fate]} {", ".join(some)}')
+    rest = sum(c.added_count + c.changed_count + c.removed_count - len(c.items) for c in changes)
+    return '; '.join(told + [f'{rest} more items'] * bool(rest)) or 'no items told'
+
+
 def state(project=None):
     """The lines of `kc status`: whose changes are unsaved and what the person sees."""
     lines = []
@@ -642,14 +723,15 @@ def state(project=None):
     for path, client, projects in here:
         for p, kinds in projects.items():
             session = Session(p, path, client)
+            session.tells &= bool(project) and p == os.path.realpath(project)  # of another project it is for the agent that works there
             lines.append(f'{p}  ({"a KiCad without a window" if session.headless else "open in KiCad"})')
             for k in (SCH, PCB):
                 if k in kinds:
-                    d = session._document(k)
                     try:
+                        d = session._document(k)
                         unsaved = d.unsaved()
                     except ApiError as e:  # an older KiCad beside the others
-                        lines.append(f'  {d.name}: {e}')
+                        lines.append(f'  {"board" if k == PCB else "schematic"}: {e}')
                         continue
                     lines.append(f'  {d.name}{d.showing()}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if d.read_only() else ''))
                     if not session.headless:
