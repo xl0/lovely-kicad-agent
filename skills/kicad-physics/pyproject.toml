@@ -1,0 +1,13 @@
+# The Python environment of kicad-physics: numbers only. The board comes through the kicad skill's `kc`, in its own environment.
+[project]
+name = "kicad-physics"
+version = "0"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy==2.3.5",
+    "pyamg==5.4.1",
+    "scipy==1.16.3",
+]
+
+[tool.uv]
+package = false

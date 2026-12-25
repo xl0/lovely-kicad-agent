@@ -29,6 +29,8 @@ There are two parts:
    [a branch of our own](https://github.com/xl0/kicad-source-mirror/tree/next). A stock KiCad won't do.
 2. **A skill for the agent**, in [`skills/kicad`](skills/kicad/SKILL.md): instructions, and one command, `kc`. Any agent that can
    read a file and run a command can use it. It was made with Claude Code.
+3. **A second skill for the physics**, in [`skills/kicad-physics`](skills/kicad-physics/SKILL.md): the impedance of tracks and pairs,
+   crosstalk, and the voltage drop in supply nets, calculated from the copper that is really on the board. Optional.
 
 What you can count on:
 
@@ -56,6 +58,10 @@ In the project's directory, with the project open in KiCad:
 > Rename SDA to I2C_SDA, on the board as well.
 >
 > Run ERC and DRC and explain what is left.
+>
+> Do the USB lines have 90 ohms all along? *(with the second skill)*
+>
+> How much voltage does the 3.3 V rail lose on the way to the processor, at 2 A? *(alike)*
 >
 > Export Gerbers, drill files, positions and the BOM.
 
@@ -89,6 +95,10 @@ result is in `dist/next`; nothing is installed on your system. More in [`build/R
 ```bash
 uv sync --locked --project skills/kicad
 ln -s "$PWD/skills/kicad" ~/.claude/skills/kicad     # Claude Code; for another agent, wherever it looks for skills
+
+# optional: impedance, crosstalk, voltage drop
+uv sync --locked --project skills/kicad-physics
+ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
 ```
 
 **3. Switch it on in KiCad**
@@ -130,6 +140,10 @@ This is an experiment that works, not a product. Keep your projects in git.
 - **Routing**: the agent plans on a copy, shows a picture with the result of the rule check, and puts the plan on your board when you agree.
   Single nets and small groups come out well. Differential pairs and equal lengths work, but not always. Many nets laid anew at once can come
   out legal and ugly: look at the picture.
+- **Impedance and voltage drop**: checked against exact formulas and independent calculations, on whole boards too. Each number comes with
+  its error, typically 2 to 4 %, and with what was assumed. On multilayer boards with a plane under the tracks you can go by them. At
+  tight bends, meanders and the edges of planes they are only a rough idea. They are worth no more than the layer data in your board
+  file: put in your manufacturer's.
 - **What the agent sees goes to its model.** With a hosted model, that includes your design.
 
 None of this is part of the KiCad project, nor endorsed by it. Please report faults of this version here, not to KiCad.
@@ -139,6 +153,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 | | |
 |---|---|
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
+| [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, `kp` |
 | [`build/`](build/README.md) | builds KiCad in a container |
 | [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
 | [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |

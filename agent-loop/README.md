@@ -7,7 +7,8 @@ Nothing here opens a window on the user's display, but `bed.py watch`: only when
     agent-loop/all.sh [--here] dist/next kicad-next [LOGS] [SUITE...]     # before a merged branch is published
 
 The suites below; one line for each, logs in LOGS. It runs the tests as last committed, not the working copy: that has checks for
-faults which only an agent's own build has fixed. So commit a check with its fix.
+faults which only an agent's own build has fixed. So commit a check with its fix. To try uncommitted tests:
+`TREE=$(GIT_INDEX_FILE=/tmp/idx sh -c 'git read-tree HEAD && git add FILES... && git write-tree')` before it.
 With `build/host`, on the build host: every check, test, scenario and demo in a container of its own, 20 side by side, 4 to 10
 minutes, and it waits while two builds run there; a FAIL line as soon as a part fails, `LOGS/SUITE/PART.log`. "lost the server"
 if the connection goes: start it again (`build/README.md` has how). `--here`: on this machine, on a copy of the build, three
@@ -89,6 +90,14 @@ twice), about 3 minutes. In a bed the person takes part (selects, turns a part, 
 end with `kc undo`: the documents must then be what they were before it, and the files untouched. Without a window: library
 tables, saving, renaming nets, sync, older formats. Pictures of every step in DIR. Three KiCads at once, two with `--headless`,
 one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `next`.
+
+    skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py [--demo] [--part NAME[:K]] [--jobs N]
+
+skills/kicad-physics against known answers, in parts run side by side (`SIDE_BY_SIDE` in the file; all.sh's suite `physics`
+runs each in a container): the field solver against exact formulas, the board check on synthetic boards, `kp drop` against
+closed forms, an independent review's cases with its own expected values (`review-*`), the command's answers to bad input
+(`use`). About 45 s on 8 to 24 CPUs, a minute on 4 (the thermal-relief cases are the longest). `--demo` also runs both commands
+through `kc` on a copy of cm5_minima in a KiCad without a window, a minute.
 
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 

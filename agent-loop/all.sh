@@ -3,8 +3,9 @@
 # files that change under it, /ide, the skill.
 #   agent-loop/all.sh [--here] BUILD SOURCE [LOGS] [SUITE...]      dist/next and the tree it was built from
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
+# TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files.
+# live, files, physics.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # --here, or without build/host: here, on a copy of the build, so that the next one may replace it; three suites at a time,
@@ -16,8 +17,8 @@ mkdir -p "$logs"; logs=$(realpath "$logs"); python=$root/skills/kicad/.venv/bin/
 # The short ones and those that lost something once; README.md has the whole
 files=reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics
 tests=$(mktemp -d); trap 'rm -rf "$tests" "$tests.parts"' EXIT
-git -C "$root" archive HEAD | tar -x -C "$tests" || exit 1
-echo "logs: $logs, tests of $(git -C "$root" log -1 --format='%h %s')"
+git -C "$root" archive "${TREE:-HEAD}" | tar -x -C "$tests" || exit 1
+echo "logs: $logs, tests of ${TREE:-$(git -C "$root" log -1 --format='%h %s')}"
 rm -f "$logs/failed"
 
 if [ $here = 0 ]; then
@@ -40,10 +41,11 @@ if [ $here = 0 ]; then
     fi
     used+=("$name"); mounts+=("-v $S/$name$([ -f "$dir/${1:-}" ] && echo "/$1"):$where:ro")
   }
-  mkdir -p "$tests"/{skills/kicad/.venv,kicad,kicad-python}   # where the others are mounted
+  mkdir -p "$tests"/{skills/kicad/.venv,skills/kicad-physics/.venv,kicad,kicad-python}   # where the others are mounted
   prefix=$(sed 's:/*$::' "$build/.prefix") venv=$root/skills/kicad/.venv claude=$(realpath "$(command -v claude)")
   uv=$(dirname "$(dirname "$(readlink "$venv/bin/python")")") libraries=${KICAD_LIBRARY_DATA:-/usr/share/kicad-nightly}
   put /r tests "$tests"; put /r/skills/kicad/.venv venv "$venv"; put "$uv" python "$(realpath "$uv")"
+  put /r/skills/kicad-physics/.venv pvenv "$root/skills/kicad-physics/.venv"   # its Python is the same uv one
   tree=(demos qa/data api/proto pcbnew/pcb_io/kicad_sexpr eeschema/sch_io/kicad_sexpr)   # the last two for check every-item-everything
   put /r/kicad tree "$root/kicad" "${tree[@]}"; put /src tree "$source" "${tree[@]}"
   put /r/kicad-python kipy "$root/kicad-python" kipy; put "$prefix" build "$build"; put "$libraries" libraries "$libraries"
@@ -70,6 +72,11 @@ def choices(path):
                 if isinstance(n, ast.Call) and n.args and getattr(n.args[0], 'value', None) == '--only')
     return ast.literal_eval(next(k.value for k in call.keywords if k.arg == 'choices'))
 
+def literal(path, variable):
+    """the value of a module-level assignment"""
+    body = ast.parse(open(f'{tests}/{path}').read()).body
+    return ast.literal_eval(next(n.value for n in body if isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == variable for t in n.targets)))
+
 def together(found):
     groups = []
     for n in found:
@@ -93,6 +100,9 @@ parts = {
              for g in together(names('agent-loop/live_test.py', 'TESTS'))],
     'files': [(n, f'$python agent-loop/files_test.py "$build" --source "$source" --jobs 1 --keep --only {n}') for n in files]
              + [(f'random{s}', f'agent-loop/files/random_runs.py "$build" --seed {s} --runs 1') for s in range(1, 5)],
+    # kicad-physics: its known answers in parts, and both commands through kc on a demo
+    'physics': [(n.replace(':', '-'), f'KP_JOBS=2 /r/skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py --part {n}')
+                for n in literal('agent-loop/test_physics.py', 'SIDE_BY_SIDE') + ['demo']],
 }
 for suite, ps in parts.items():
     for name, command in ps if not only or suite in only else ():
@@ -128,7 +138,8 @@ EOF
 fi
 
 copy=$root/dist/$(basename "$build")-test-$$; trap 'rm -rf "$copy" "$tests"' EXIT
-ln -s "$root"/{dist,kicad,kicad-python} "$tests" && ln -s "$root/skills/kicad/.venv" "$tests/skills/kicad/" || exit 1
+ln -s "$root"/{dist,kicad,kicad-python} "$tests" && ln -s "$root/skills/kicad/.venv" "$tests/skills/kicad/" &&
+  ln -s "$root/skills/kicad-physics/.venv" "$tests/skills/kicad-physics/" || exit 1
 cp -a --reflink=auto "$build" "$copy" && python3 "$root/build/ctl/finish.py" relocate "$copy" "$copy" > /dev/null || exit 1
 suite() {   # NAME COMMAND...
   local name=$1 t=$SECONDS; shift
@@ -145,6 +156,7 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
 { suite ide $python agent-loop/ide_client_test.py "$copy" "$source/demos/pic_programmer/pic_programmer.kicad_pro" --source "$source"
   suite live $python agent-loop/live_test.py "$copy" --source "$source"
   suite files bash -c '"$0" agent-loop/files_test.py "$1" --source "$2" --jobs 4 --only "$3" && agent-loop/files/random_runs.py "$1" --runs 4 --kicads 4' \
-    $python "$copy" "$source" "$files"; } &
+    $python "$copy" "$source" "$files"
+  suite physics "$root/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4; } &
 wait
 [ ! -e "$logs/failed" ]

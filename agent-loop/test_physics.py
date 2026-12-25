@@ -1,0 +1,710 @@
+"""Known answers for skills/kicad-physics, in parts that run side by side:
+  solver       the field solver against exact formulas (Cohn's striplines, Hammerstad-Jensen microstrip)
+  board        the impedance check on synthetic boards whose answers are known
+  drop         kp drop: strip, corner, disc, via against closed forms
+  review-z     cases of an independent review of kp impedance, with its expected values (open-region FEM of its own)
+  review-drop  likewise for kp drop (finite differences of its own, closed forms)
+  use          what the command says to nonsense, to missing things, to doubtful input
+  demo         both commands through kc on a copy of KiCad's cm5_minima (only with --demo, or --part demo)
+
+    skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py [--demo] [--part NAME] [--jobs N]
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import numpy as np
+from scipy.special import ellipk
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SKILL = os.path.join(ROOT, 'skills', 'kicad-physics')
+sys.path.insert(0, os.path.join(SKILL, 'scripts'))
+from kicad_physics import board as kboard, drop, field2d as f2, impedance, report  # noqa: E402
+
+failed = []
+JOBS = int(os.environ.get('KP_JOBS', 2))
+ONLY = None      # one case of a part: --part NAME:K
+
+
+def check(name, ok, detail):
+    print(f"{'ok  ' if ok else 'FAIL'} {name}: {detail}", flush=True)
+    if not ok:
+        failed.append(name)
+
+
+def cohn(w, s, b, er):
+    """Zero-thickness strips centred between planes b apart (Cohn 1954/55, conformal mapping, exact): Z single, or Zeven, Zodd"""
+    K = lambda k: ellipk(k * k) / ellipk(1 - k * k)
+    if s is None:
+        return 30 * np.pi / np.sqrt(er) * K(1 / np.cosh(np.pi * w / (2 * b)))
+    a, c = np.tanh(np.pi * w / (2 * b)), np.pi * (w + s) / (2 * b)
+    return 30 * np.pi / np.sqrt(er) / K(a * np.tanh(c)), 30 * np.pi / np.sqrt(er) / K(a / np.tanh(c))
+
+
+def stripline(w, s, b=1.0, er=4.0):
+    xs = [(-w / 2, w / 2)] if s is None else [(-s / 2 - w, -s / 2), (s / 2, s / 2 + w)]
+    return f2.Section(10, b, [(-5, 5, 0, b, er)], [(x0, x1, b / 2, b / 2) for x0, x1 in xs])
+
+
+def solver():
+    for w in (0.2, 1.0):
+        v = f2.value([f2.z_single(c, c0) for c, c0 in f2.levels(stripline(w, None), 3, 0.01)])
+        exact = cohn(w, None, 1.0, 4.0)
+        check(f'stripline w {w}', abs(v.v - exact) / exact < 0.004 and abs(v.v - exact) <= v.err,
+              f'{v.v:.3f} Ω, exact {exact:.3f}: {100 * (v.v - exact) / exact:+.3f} %, its own estimate ±{v.err:.3f}')
+    for w, s in ((0.3, 0.2), (0.2, 1.0)):
+        ms = f2.levels(stripline(w, s), 3, 0.01)
+        ze, zo = cohn(w, s, 1.0, 4.0)
+        v = f2.value([f2.z_diff(c, c0) for c, c0 in ms])
+        check(f'coupled stripline {w}/{s}', abs(v.v - 2 * zo) / (2 * zo) < 0.004 and abs(v.v - 2 * zo) <= v.err,
+              f'Zdiff {v.v:.3f} Ω, exact {2 * zo:.3f}: {100 * (v.v - 2 * zo) / (2 * zo):+.3f} %, its own estimate ±{v.err:.3f}')
+        kb = f2.value([f2.crosstalk(c, c0, [1], 0)[0] for c, c0 in ms])
+        kf = max(abs(f2.crosstalk(c, c0, [1], 0)[1]) for c, c0 in ms)
+        exact = (ze - zo) / (2 * (ze + zo))
+        check(f'crosstalk {w}/{s}', abs(kb.v - exact) / exact < 0.01 and kf < 0.005,
+              f'near-end {kb.v:.5f}, exact {exact:.5f}: {100 * (kb.v - exact) / exact:+.2f} %; far-end {kf:.1e} ps/mm, exact 0 (a microstrip pair has some 0.3)')
+    # microstrip with thickness: Hammerstad & Jensen 1980, which claims 0.2 % for this range
+    w, h, t, er = 0.18, 0.0994, 0.035, 4.45
+    u, th = w / h, t / h
+    z01 = lambda u: 60 * np.log((6 + (2 * np.pi - 6) * np.exp(-(30.666 / u) ** 0.7528)) / u + np.sqrt(1 + (2 / u) ** 2))
+    a = 1 + np.log((u ** 4 + (u / 52) ** 2) / (u ** 4 + 0.432)) / 49 + np.log(1 + (u / 18.1) ** 3) / 18.7
+    du1 = th / np.pi * np.log(1 + 4 * np.e / (th / np.tanh(np.sqrt(6.517 * u)) ** 2))
+    ur = u + 0.5 * (1 + 1 / np.cosh(np.sqrt(er - 1))) * du1
+    a = 1 + np.log((ur ** 4 + (ur / 52) ** 2) / (ur ** 4 + 0.432)) / 49 + np.log(1 + (ur / 18.1) ** 3) / 18.7
+    ee = (er + 1) / 2 + (er - 1) / 2 * (1 + 10 / ur) ** (-a * 0.564 * ((er - 0.9) / (er + 3)) ** 0.053)
+    hj = z01(ur) / np.sqrt(ee)
+    sec = f2.Section(3.0, h + t + 2.0, [(-1.5, 1.5, 0, h, er)], [(-w / 2, w / 2, h, h + t)])
+    v = f2.value([f2.z_single(c, c0) for c, c0 in f2.levels(sec, 3)])
+    check('microstrip 0.18 on 0.0994 mm, 35 µm', abs(v.v - hj) / hj < 0.006,
+          f'{v.v:.2f} Ω ±{v.err:.2f}, Hammerstad-Jensen {hj:.2f}: {100 * (v.v - hj) / hj:+.2f} %')
+
+
+# ---- synthetic boards, in dump.py's format: a pair on F.Cu of a 4-layer board ----
+W, S, H, T, ER, MT, MER = 0.13, 0.25, 0.0994, 0.035, 4.45, 0.01, 3.3
+
+
+def board(pour=False, slot=False, change=None, width_rule=None):
+    rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    st = [{'kind': 'mask', 'layer': 'F.Mask', 't': MT, 'er': MER}, {'kind': 'copper', 'layer': 'F.Cu', 't': T},
+          {'kind': 'dielectric', 't': H, 'sub': [{'t': H, 'er': ER, 'tand': 0.02, 'material': '2116', 'freq': 1e9}]},
+          {'kind': 'copper', 'layer': 'In1.Cu', 't': 0.0152},
+          {'kind': 'dielectric', 't': 1.2, 'sub': [{'t': 1.2, 'er': 4.6, 'tand': 0.02, 'material': 'core', 'freq': 1e9}]},
+          {'kind': 'copper', 'layer': 'In2.Cu', 't': 0.0152},
+          {'kind': 'dielectric', 't': H, 'sub': [{'t': H, 'er': ER, 'tand': 0.02, 'material': '2116', 'freq': 1e9}]},
+          {'kind': 'copper', 'layer': 'B.Cu', 't': T}, {'kind': 'mask', 'layer': 'B.Mask', 't': MT, 'er': MER}]
+    yP, yN = -(S + W) / 2, (S + W) / 2
+    tracks = [{'net': 'D_P', 'layer': 'F.Cu', 'w': W, 'a': [0, yP], 'b': [10, yP]},
+              {'net': 'D_N', 'layer': 'F.Cu', 'w': W, 'a': [0, yN], 'b': [10, yN]}]
+    vias = []
+    if change is not None:   # the pair goes on on B.Cu from x 10; a GND via `change` mm from the P via, or none if 0
+        tracks += [{'net': 'D_P', 'layer': 'B.Cu', 'w': W, 'a': [10, yP], 'b': [20, yP]},
+                   {'net': 'D_N', 'layer': 'B.Cu', 'w': W, 'a': [10, yN], 'b': [20, yN]}]
+        vias += [{'net': n, 'at': [10, y], 'd': 0.3, 'layers': ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']} for n, y in (('D_P', yP), ('D_N', yN))]
+        if change > 0:
+            vias.append({'net': 'GND', 'at': [10, yP - change], 'd': 0.3, 'layers': ['F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu']})
+    zones = [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -5, 4.5, 5), 'holes': []},
+             {'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(5.5, -5, 25, 5), 'holes': []}] if slot else \
+            [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -5, 25, 5), 'holes': []}]
+    zones.append({'net': 'GND', 'layer': 'In2.Cu', 'outline': rect(-5, -5, 25, 5), 'holes': []})
+    if pour:
+        zones += [{'net': 'GND', 'layer': 'F.Cu', 'outline': rect(-5, yN + W / 2 + 0.2, 25, 5), 'holes': []},
+                  {'net': 'GND', 'layer': 'F.Cu', 'outline': rect(-5, -5, 25, yP - W / 2 - 0.2), 'holes': []}]
+    sizes = {n: {l: [0.1, width_rule or W, 1.0, 0.1, S, 1.0] for l in ('F.Cu', 'In1.Cu', 'In2.Cu', 'B.Cu')} for n in ('D_P', 'D_N')}
+    return {'board': 'synthetic', 'project': '', 'stackup': st, 'profiles': [], 'sizes': sizes, 'pads': [], 'vias': vias,
+            'nets': {'D_P': {'class': '100ohm', 'profile': None}, 'D_N': {'class': '100ohm', 'profile': None},
+                     'GND': {'class': 'Default', 'profile': None}}, 'tracks': tracks, 'zones': zones}
+
+
+def direct(pour):
+    """The same cross-section built by hand"""
+    secs = [(-1.5, 1.5, 0, H, ER), (-1.5, 1.5, H, H + MT, MER)] + \
+           [(x0 - MT, x1 + MT, H, H + T + MT, MER) for x0, x1 in ((-S / 2 - W, -S / 2), (S / 2, S / 2 + W))]
+    sec = f2.Section(3.0, H + T + 2.0, secs, [(-S / 2 - W, -S / 2, H, H + T), (S / 2, S / 2 + W, H, H + T)])
+    if pour:
+        x = S / 2 + W + 0.2
+        sec.grounds = [(x, 1.5, H, H + T), (-1.5, -x, H, H + T)]
+        sec.dielectrics += [(x - MT, 1.5, H, H + T + MT, MER), (-1.5, -x + MT, H, H + T + MT, MER)]
+    return f2.value([f2.z_diff(c, c0) for c, c0 in f2.levels(sec, 3)])
+
+
+def boards():
+    for pour in (False, True):
+        r = impedance.check(board(pour=pour), jobs=JOBS)
+        zs = [s['z'].v for s in r['samples'] if s.get('z')]
+        ref = direct(pour)
+        dev = 100 * (np.median(zs) - ref.v) / ref.v
+        check(f"pair over a plane{' with a pour beside' if pour else ''}", abs(dev) < 0.5 and max(zs) - min(zs) < 0.01 * ref.v,
+              f'{min(zs):.2f}..{max(zs):.2f} Ω along it, the section by hand {ref.v:.2f} ±{ref.err:.2f}: {dev:+.2f} %')
+    d = board()                          # pads of another net whose edges lie on a cut and at its far end: they change nothing
+    yP, e = -(S + W) / 2, kboard.Board(board()).half
+    d['pads'] = [{'ref': 'U1', 'num': '1', 'net': 'X', 'at': [5.4, yP + e + 0.15], 'shapes': {'F.Cu': [[5.25, yP + e], [5.55, yP + e],
+                  [5.55, yP + e + 0.3], [5.25, yP + e + 0.3]]}},
+                 {'ref': 'U1', 'num': '2', 'net': 'X', 'at': [4.75, yP + e + 0.15], 'shapes': {'F.Cu': [[4.6, yP + e], [4.9, yP + e],
+                  [4.9, yP + e + 0.3], [4.6, yP + e + 0.3]]}}]
+    for t in d['tracks']:                # drawn from right to left: the cuts start on the far side of the pad's edge
+        t['a'], t['b'] = t['b'], t['a']
+    zs = [s['z'].v for s in impedance.check(d, jobs=JOBS)['samples'] if s.get('z')]
+    check('pads on the edge of a cut', max(zs) - min(zs) < 0.01, f'{min(zs):.2f}..{max(zs):.2f} Ω')
+    r = impedance.check(board(slot=True), jobs=JOBS)
+    found = report.findings(r, board(slot=True), 10)
+    hit = [f for f in found if 'Gaps in the plane' in f[1]]
+    check('a slot under the pair, with its length', len(hit) == 1 and '1.0 mm at (5.00, ' in hit[0][1], hit[0][1] if hit else 'not found')
+    # a via of another net beside the pair, its clearance hole under the P line: no line of its own; a 1.5 mm slot: one
+    d = board()
+    d['zones'][0]['holes'] = [[[6 + 0.45 * np.cos(a), -0.45 + 0.45 * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 32, endpoint=False)]]
+    d['vias'].append({'net': 'OTHER', 'at': [6, -0.45], 'd': 0.45, 'drill': 0.2, 'layers': ['F.Cu', 'B.Cu']})
+    d['nets']['OTHER'] = {'class': 'Default', 'profile': None}
+    found = report.findings(impedance.check(d, rise=0.1, jobs=JOBS), d, 10)
+    check('a clearance hole beside the track: summed up, no line of its own', not any('Gaps in the plane' in f[1] for f in found)
+          and any('clearance holes' in f[1] and 'no fault' in f[1] for f in found), '; '.join(f[1][:90] for f in found))
+    d['zones'][0]['holes'] = [[[2, -5], [3.5, -5], [3.5, 5], [2, 5]]]
+    found = report.findings(impedance.check(d, rise=0.1, jobs=JOBS), d, 10)
+    hit = [f[1] for f in found if 'Gaps in the plane' in f[1]]
+    check('a 1.5 mm slot: a line of its own', len(hit) == 1 and '1.5 mm at (2.75, ' in hit[0], hit[0][:200] if hit else 'none')
+    for dist, named in ((0, True), (0.5, False), (2.0, True)):
+        d = board(change=dist)
+        r = impedance.check(d, jobs=JOBS)
+        hit = [f[1] for f in report.findings(r, d, 10) if 'via within' in f[1]]
+        check(f'layer change, GND via {dist or "none"}', bool(hit) == named, hit[0] if hit else 'not named')
+    d = board(width_rule=0.2)            # rules ask 0.2 mm, tracks are 0.13: within target, so only the rule is named
+    hit = [f[1] for f in report.findings(impedance.check(d, jobs=JOBS), d, 10) if 'the rules ask' in f[1]]
+    check('width against the rules', bool(hit), hit[0] if hit else 'not named')
+    d = board()                          # a single-ended clock with a data line 0.13 mm beside it: crosstalk as by hand
+    d['tracks'] = [{'net': 'CLK', 'layer': 'F.Cu', 'w': W, 'a': [0, 0], 'b': [10, 0]},
+                   {'net': 'DATA', 'layer': 'F.Cu', 'w': W, 'a': [0, W + 0.13], 'b': [10, W + 0.13]}]
+    d['nets'] = {'CLK': {'class': '50ohm', 'profile': None}, 'DATA': {'class': 'Default', 'profile': None}}
+    r = impedance.check(d, jobs=JOBS)
+    xt = report.crosstalk(r).get(('CLK', 'DATA'))
+    boxes = [(-W / 2, W / 2), (W / 2 + 0.13, 1.5 * W + 0.13)]
+    hand = f2.Section(3.0, H + T + 2.0, [(-1.5, 1.5, 0, H, ER), (-1.5, 1.5, H, H + MT, MER)] +
+                      [(x0 - MT, x1 + MT, H, H + T + MT, MER) for x0, x1 in boxes], [(x0, x1, H, H + T) for x0, x1 in boxes])
+    kb = f2.value([f2.crosstalk(c, c0, [0], 1)[0] for c, c0 in f2.levels(hand, 3)])
+    check('crosstalk on the board', xt is not None and abs(xt['kb'] - kb.v) < 0.02 * kb.v and abs(xt['length'] - 10) < 0.6,
+          f"near-end {100 * xt['kb']:.2f} % along {xt['length']:.1f} mm, by hand {100 * kb.v:.2f} %" if xt else 'not found')
+    d['tracks'][1]['net'] = '+3V3'      # the same beside a supply: no aggressor
+    d['nets']['+3V3'] = d['nets'].pop('DATA')
+    xt = report.crosstalk(impedance.check(d, jobs=JOBS))
+    check('a supply is no aggressor', not xt, f'crosstalk named: {list(xt)}' if xt else 'none named')
+    for rise, matters in ((0.03, True), (1.0, False)):    # 100 Ω where 80 is wanted, 10 mm: in proportion to the rise time
+        d = board()
+        r = impedance.check(d, wanted=['100ohm=80d'], rise=rise, jobs=JOBS)
+        off = report.off_target(r, d, 10)
+        check(f'off target at a {rise:g} ns rise', len(off) == 1 and (off[0][0] > 1) == matters, off[0][1] if off else 'nothing named')
+    for want in (85, 115, 20, 200):        # a mend moves the right way and lands on the target, checked by hand; or says why not
+        d = board(pour=want == 20)         # 20 Ω: a pour 0.2 mm beside leaves no room to widen
+        r = impedance.check(d, wanted=[f'100ohm={want}d'], jobs=JOBS)
+        m = r['mend'].get(('D_P', 'F.Cu'))
+        if m is None:
+            check(f'mend for {want} Ω', False, 'none given')
+        elif 'reason' in m:
+            check(f'mend for {want} Ω', want in (20, 200), f"no width: {m['reason']}")
+        else:
+            hand = f2.Section(20.0, H + T + 5.0, [(-10, 10, 0, H, ER), (-10, 10, H, H + MT, MER)] +
+                              [(x0 - MT, x1 + MT, H, H + T + MT, MER) for x0, x1 in ((-S / 2 - W, -S / 2), (S / 2, S / 2 + W))],
+                              [(-S / 2 - m['w'], -S / 2, H, H + T), (S / 2, S / 2 + m['w'], H, H + T)])
+            z = f2.value([f2.z_diff(c, c0) for c, c0 in f2.levels(hand, 3)])
+            right = (m['w'] > W) == (want < m['z0'])
+            check(f'mend for {want} Ω', want in (85, 115) and right and abs(z.v - want) < 0.02 * want,
+                  f"{m['w']:.3f} mm ({'wider' if m['w'] > W else 'narrower'} than {W}) gives {z.v:.1f} Ω ±{z.err:.1f} by hand")
+
+
+# ---- kp drop: known answers (dump format, net N, 35 µm copper, 1 A) ----
+
+def dboard():
+    return {'board': 'synthetic', 'stackup': [{'kind': 'copper', 'layer': 'F.Cu', 't': T}, {'kind': 'dielectric', 't': 1.51, 'sub': []},
+                                              {'kind': 'copper', 'layer': 'B.Cu', 't': T}], 'tracks': [], 'vias': [], 'zones': [], 'pads': []}
+
+
+def dpad(ref, x, y, s, layer='F.Cu', drill=0):
+    ring = lambda r: [[x + r * np.cos(a), y + r * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 32, endpoint=False)]
+    return {'ref': ref, 'num': '1', 'net': 'N', 'at': [x, y], 'power': False, 'drill': drill,
+            'shapes': {l: ring(s / 2) for l in ('F.Cu', 'B.Cu')} if drill else
+                      {layer: [[x - s / 2, y - s / 2], [x + s / 2, y - s / 2], [x + s / 2, y + s / 2], [x - s / 2, y + s / 2]]}}
+
+
+def drops():
+    circle = lambda R: [[R * np.cos(a), R * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 720, endpoint=False)]
+    rim = lambda p, layer='F.Cu': [dpad(f'{p}{k}', 14.4 * np.cos(2 * np.pi * k / 24), 14.4 * np.sin(2 * np.pi * k / 24), 1.0, layer)
+                                   for k in range(24)]
+    d = dboard()     # strip 50 x 2 mm, current between 2 mm pads at its ends: pad to pad 23 squares, probes 30 mm apart 15
+    d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': [[0, -1], [50, -1], [50, 1], [0, 1]], 'holes': []}]
+    d['pads'] = [dpad('TP1', 1, 0, 2), dpad('TP2', 49, 0, 2), dpad('P1', 10, 0, 0.3), dpad('P2', 40, 0, 0.3)]
+    for cell in (0.1, 0.05):
+        r = drop.solve(d, 'N', ['TP1'], [('TP2', ['TP2'], 1.0)], sense=['P1', 'P2'], cell=cell)
+        rs = r['rho'] / T
+        got, exact = r['drop']['TP2'], rs * 23
+        check(f'strip, pad to pad, cell {cell}', abs(got - exact) / exact < 0.005 and abs(got - exact) <= r['err']['TP2'],
+              f"{got * 1e3:.4f} mV, exact {exact * 1e3:.4f}: {100 * (got - exact) / exact:+.3f} %, its own estimate "
+              f"±{100 * r['err']['TP2'] / exact:.3f} % (a pad as a point reads 6-9 % high, and more on finer meshes)")
+    got = r['sense']['P2.1'] - r['sense']['P1.1']
+    check('strip, probes 30 mm apart', abs(got / (rs * 15) - 1) < 1e-4, f'{100 * (got / (rs * 15) - 1):+.4f} %')
+
+
+def drops_shapes():
+    circle = lambda R: [[R * np.cos(a), R * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 720, endpoint=False)]
+    rim = lambda p, layer='F.Cu': [dpad(f'{p}{k}', 14.4 * np.cos(2 * np.pi * k / 24), 14.4 * np.sin(2 * np.pi * k / 24), 1.0, layer)
+                                   for k in range(24)]
+    d = dboard()
+    d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': [[0, -1], [30, -1], [30, 30], [28, 30], [28, 1], [0, 1]], 'holes': []}]
+    d['pads'] = [dpad('TP1', 1, 0, 2), dpad('TP2', 29, 29, 2), dpad('P1', 18, 0, 0.3), dpad('P2', 29, 11, 0.3)]
+    r = drop.solve(d, 'N', ['TP1'], [('TP2', ['TP2'], 1.0)], sense=['P1', 'P2'], cell=0.05)
+    got, exact = r['sense']['P2.1'] - r['sense']['P1.1'], r['rho'] / T * (5 + 5 + 0.5587)
+    check('L-bend, corner 0.5587 squares (conformal map)', abs(got / exact - 1) < 0.002, f'{100 * (got / exact - 1):+.3f} %')
+    d = dboard()     # a disc fed by a plated hole in its centre, drawn off at 24 pads on its rim: Rs / 2 pi ln(r2 / r1)
+    d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': circle(15), 'holes': []}]
+    d['pads'] = [dpad('TP1', 0, 0, 1.4, drill=0.8)] + rim('R') + [dpad('P1', 3, 0, 0.3), dpad('P2', 9, 0, 0.3)]
+    r = drop.solve(d, 'N', ['TP1'], [('rim', [f'R{k}' for k in range(24)], 1.0)], sense=['P1', 'P2'], cell=0.05)
+    got, exact = r['sense']['P2.1'] - r['sense']['P1.1'], r['rho'] / T / (2 * np.pi) * np.log(3)
+    err = r['sense_err']['P1.1'] + r['sense_err']['P2.1']
+    check('disc, radial', abs(got - exact) <= err and abs(got / exact - 1) < 0.01,
+          f'{100 * (got / exact - 1):+.3f} %, its own estimate ±{100 * err / exact:.2f} %')
+
+
+def drops_via():
+    circle = lambda R: [[R * np.cos(a), R * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 720, endpoint=False)]
+    rim = lambda p, layer='F.Cu': [dpad(f'{p}{k}', 14.4 * np.cos(2 * np.pi * k / 24), 14.4 * np.sin(2 * np.pi * k / 24), 1.0, layer)
+                                   for k in range(24)]
+    d = dboard()     # two discs joined by one via (drill 0.3, plating 25 µm): barrel and spreading on both
+    d['zones'] = [{'net': 'N', 'layer': l, 'outline': circle(15), 'holes': []} for l in ('F.Cu', 'B.Cu')]
+    d['vias'] = [{'net': 'N', 'at': [0, 0], 'd': 0.6, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu']}]
+    d['pads'] = rim('F') + rim('B', 'B.Cu') + [dpad('PF', 5, 0, 0.3), dpad('PB', 5, 0, 0.3, 'B.Cu')]
+    r = drop.solve(d, 'N', [f'F{k}' for k in range(24)], [('B', [f'B{k}' for k in range(24)], 1.0)], sense=['PF', 'PB'], cell=0.05)
+    rho = r['rho']
+    exact = (1.51 + T) * rho / (np.pi * (0.175 ** 2 - 0.15 ** 2)) + rho / T / np.pi * np.log(5 / 0.15)
+    got = r['sense']['PB.1'] - r['sense']['PF.1']
+    check('via between two discs', abs(got / exact - 1) < 0.005, f'{100 * (got / exact - 1):+.3f} %')
+    d['vias'] = []
+    try:
+        drop.solve(d, 'N', ['F0'], [('B', ['B0'], 1.0)], cell=0.2)
+        check('no path from source to load', False, 'solved anyway')
+    except drop.Problem as e:
+        check('no path from source to load', 'no copper' in str(e), str(e))
+
+
+def demo():
+    """kp on a copy of KiCad's cm5_minima through kc, in a KiCad without a window: 18 pairs, the medians on their classes"""
+    kc = os.path.join(ROOT, 'skills', 'kicad', 'scripts', 'kc')
+    kp = os.path.join(SKILL, 'scripts', 'kp')
+    tmp = tempfile.mkdtemp(prefix='kp-')
+    env = dict(os.environ, TMPDIR=tmp)
+    try:
+        shutil.copytree(os.path.join(os.environ.get('KICAD_DEMOS', os.path.join(ROOT, 'kicad', 'demos')), 'cm5_minima'), os.path.join(tmp, 'cm5'))
+        project = os.path.join(tmp, 'cm5', 'CM5_MINIMA_3.kicad_pro')
+        subprocess.run([kc, '-p', project, 'start'], env=env, check=True, capture_output=True)
+        t = time.time()
+        out = subprocess.run([kp, '-p', project, 'impedance', '-o', os.path.join(tmp, 'cm5.png')], env=env, capture_output=True, text=True)
+        print(out.stdout)
+        check('cm5_minima end to end', out.returncode == 0 and '18 pairs' in out.stdout and 'Median: 90.' in out.stdout
+              and '100.' in out.stdout.split('Median:')[1][:60] and os.path.exists(os.path.join(tmp, 'cm5.png')),
+              f'{time.time() - t:.0f} s' + ('' if out.returncode == 0 else out.stderr[-500:]))
+        # M2_3V3 from the buck's inductor to the M.2 connector, 2.5 A: the trial's own solver had 27.5 mV at 5.95e4 S/mm, which is
+        # 28.7 mV with this copper (25 °C); padne, with pads as points, 29.5-30.3
+        t = time.time()
+        out = subprocess.run([kp, '-p', project, 'drop', 'M2_3V3', '--source', 'L701.2', '--load', 'J701=2.5', '--sense', 'R705.1',
+                              '-o', os.path.join(tmp, 'drop.png')], env=env, capture_output=True, text=True)
+        print(out.stdout)
+        mv = float(out.stdout.split('J701 (2.5 A): ')[1].split(' mV')[0]) if 'J701 (2.5 A): ' in out.stdout else None
+        check('cm5_minima drop end to end', mv is not None and 28.0 < mv < 29.5 and os.path.exists(os.path.join(tmp, 'drop.png')),
+              f'{mv} mV, {time.time() - t:.0f} s' + ('' if out.returncode == 0 else out.stderr[-500:]))
+    finally:
+        subprocess.run([kc, '-p', os.path.join(tmp, 'cm5'), 'stop', '--discard'], env=env, capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- an independent review's cases; expected values are the review's own (open-region FEM, finite differences on 2.5-10 µm
+# grids, closed forms), never this solver's ----
+
+def dump(layers, tracks, zones=(), pads=(), vias=(), cls='100ohm', nets=None):
+    """A board in dump.py's form. layers: ('mask', t, er) | ('cu', name, t) | ('d', t, er), top to bottom"""
+    st = []
+    for l in layers:
+        st.append({'kind': 'mask', 'layer': 'M', 't': l[1], 'er': l[2]} if l[0] == 'mask' else
+                  {'kind': 'copper', 'layer': l[1], 't': l[2]} if l[0] == 'cu' else
+                  {'kind': 'dielectric', 't': l[1], 'sub': [{'t': l[1], 'er': l[2], 'tand': 0.02, 'material': 'x', 'freq': 1e9}]})
+    names = {t['net'] for t in tracks} | {z['net'] for z in zones} | {p['net'] for p in pads}
+    cu = [x['layer'] for x in st if x['kind'] == 'copper']
+    return {'board': 'synthetic', 'project': '', 'stackup': st, 'profiles': [], 'pads': list(pads), 'vias': list(vias),
+            'sizes': {n: {l: [0.1, 0.2, 1, 0.1, 0.2, 1] for l in cu} for n in names}, 'tracks': list(tracks), 'zones': list(zones),
+            'nets': nets or {n: {'class': cls, 'profile': None} for n in names}}
+
+
+rect = lambda x0, y0, x1, y1: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+def within(name, value, err, expected, extra=''):
+    check(name, abs(value - expected) <= err, f'{value:.3f} ±{err:.3f}, expected {expected:.3f}: {100 * (value - expected) / expected:+.2f} %{extra}')
+
+
+def review_z():
+    # a microstrip on a two-layer 1.6 mm board: the walls and lid of the cut must not count (it read 54.5 for 71)
+    for w, z in ((1.5, 71.29), (2.9, 50.50)):
+        d = dump([('cu', 'F.Cu', 0.035), ('d', 1.6, 4.5), ('cu', 'B.Cu', 0.035)], [{'net': 'S', 'layer': 'F.Cu', 'w': w, 'a': [0, 0], 'b': [12, 0]}],
+                 [{'net': 'GND', 'layer': 'B.Cu', 'outline': rect(-5, -10, 20, 10), 'holes': []}])
+        r = impedance.check(d, wanted=['100ohm=50s'], jobs=JOBS)
+        zs = [x['z'] for x in r['samples'] if x.get('z')]
+        within(f'1.6 mm board, track {w} mm', np.median([x.v for x in zs]), np.median([x.err for x in zs]), z)
+    m = r['mend'].get(('S', 'F.Cu')) if False else None
+    d['tracks'][0]['w'] = 1.5
+    r = impedance.check(d, wanted=['100ohm=50s'], rise=0.5, jobs=JOBS)
+    m = r['mend'][('S', 'F.Cu')]
+    # the open-region FEM gives 56.23 at 2.4 and 50.50 at 2.9 mm: 50 Ω at 2.944 mm (between them, nearly linear)
+    check('its mend, 50 Ω', 'w' in m and abs(m['w'] - 2.944) < 0.05, f"{m.get('w', 0):.3f} mm, expected 2.944 ±0.05")
+    # a narrow slot in the plane under the track (it was taken for whole)
+    T, H, ER = 0.035, 0.1, 4.2
+    for slot, z in ((0.08, 66.39), (0.14, 69.80)):
+        d = dump([('cu', 'F.Cu', T), ('d', H, ER), ('cu', 'In1.Cu', 0.0152), ('d', 1.0, ER), ('cu', 'In2.Cu', 0.0152), ('d', H, ER), ('cu', 'B.Cu', T)],
+                 [{'net': 'S', 'layer': 'F.Cu', 'w': 0.1, 'a': [0, 0], 'b': [12, 0]}],
+                 [{'net': 'GND', 'layer': 'In2.Cu', 'outline': rect(-5, -10, 20, 10), 'holes': []},
+                  {'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -10, 20, -slot / 2), 'holes': []},
+                  {'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, slot / 2, 20, 10), 'holes': []}])
+        zs = [x['z'] for x in impedance.check(d, wanted=['100ohm=50s'], jobs=JOBS)['samples'] if x.get('z')]
+        within(f'slot {slot} mm in the plane under the track', np.median([x.v for x in zs]), np.median([x.err for x in zs]), z)
+    # a pair of unequal widths (it was left out without a word); the differential impedance by a differential current
+    S_ = 0.15
+    for w1, w2, z in ((0.1, 0.2, 96.91), (0.08, 0.25, 97.71)):
+        d = dump([('cu', 'F.Cu', T), ('d', H, ER), ('cu', 'In1.Cu', 0.0152), ('d', 1.0, ER), ('cu', 'B.Cu', T)],
+                 [{'net': 'D_P', 'layer': 'F.Cu', 'w': w1, 'a': [0, -(S_ / 2 + w1 / 2)], 'b': [12, -(S_ / 2 + w1 / 2)]},
+                  {'net': 'D_N', 'layer': 'F.Cu', 'w': w2, 'a': [0, S_ / 2 + w2 / 2], 'b': [12, S_ / 2 + w2 / 2]}],
+                 [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -10, 20, 10), 'holes': []}])
+        zs = [x['z'] for x in impedance.check(d, wanted=['100ohm=100d'], jobs=JOBS)['samples'] if x.get('z') and x['kind'] == 'pair']
+        if zs:
+            within(f'pair of widths {w1} and {w2}', np.median([x.v for x in zs]), np.median([x.err for x in zs]), z)
+        else:
+            check(f'pair of widths {w1} and {w2}', False, 'not checked')
+    # far-end crosstalk: the linear estimate holds while the modes drift apart less than the rise; beyond, it says so
+    # (the review's simulation: 0.231 of the step at 100 mm and 150 ps, 0.50 at 300 mm and 50 ps; Kf -0.3374 ps/mm)
+    x = {'fext': 0.3374 * 100, 'length': 100, 'spacing': 0.1, 'kb': 0.097, 'next': 0.097, 'at': {'at': [0, 0]}, 'layer': 'F.Cu', 'pair': None,
+         'rise': (150, 'given', True)}
+    t = report.xt_text('A', 'B', x, None)
+    check('far-end 100 mm, 150 ps', '22.5 %' in t, t[t.index('far-end'):][:40])
+    x.update(fext=0.3374 * 300, length=300, rise=(50, 'given', True))
+    t = report.xt_text('A', 'B', x, None)
+    check('far-end 300 mm, 50 ps: beyond the estimate', 'beyond' in t and '%' not in t.split('far-end')[1][:30], t[t.index('far-end'):][:70])
+
+
+def review_drop_slots():
+    from_rects = lambda rects, layer='F.Cu': [{'net': 'N', 'layer': layer, 'outline': rect(*r), 'holes': []} for r in rects]
+    rho = drop.RHO_20 * (1 + drop.ALPHA * 5)
+    import math
+    # a slot through a plate, one 0.6 mm bridge over it: finite differences on a 10 µm grid (slots under a cell leaked)
+    for sl, ex in ((0.5, 2.662), (0.2, 2.368), (0.1, 2.265), (0.06, 2.222)):
+        d = dboard()
+        d['zones'] = from_rects([(0, 0, 3 - sl / 2, 6), (3 + sl / 2, 0, 6, 6), (3 - sl / 2, 5.4, 3 + sl / 2, 6)])
+        d['pads'] = [dpad('S', 1.5, 1.5, 1.0), dpad('L', 4.5, 1.5, 1.0)]
+        r = drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+        within(f'slot {sl} mm with a bridge', r['drop']['L'] * 1e3, r['err']['L'] * 1e3, ex, f", cells {r['cell']:.4f} mm")
+
+
+def review_drop_necks():
+    from_rects = lambda rects, layer='F.Cu': [{'net': 'N', 'layer': layer, 'outline': rect(*r), 'holes': []} for r in rects]
+    rho = drop.RHO_20 * (1 + drop.ALPHA * 5)
+    import math
+    # a neck between two plates: finite differences on a 2.5 µm grid
+    for k, (wn, ex) in enumerate(((0.4, 4.6490), (0.12, 13.7999), (0.04, 39.2095))):
+        if ONLY is not None and k != ONLY:
+            continue
+        d = dboard()
+        d['zones'] = from_rects([(0, 0, 3, 3), (3, 1.5 - wn / 2, 6, 1.5 + wn / 2), (6, 0, 9, 3)])
+        d['pads'] = [dpad('S', 1.5, 1.5, 1.0), dpad('L', 7.5, 1.5, 1.0)]
+        r = drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+        within(f'neck {wn} mm', r['drop']['L'] * 1e3, r['err']['L'] * 1e3, ex, f", cells {r['cell']:.4f} mm")
+
+
+def review_drop_tracks():
+    from_rects = lambda rects, layer='F.Cu': [{'net': 'N', 'layer': layer, 'outline': rect(*r), 'holes': []} for r in rects]
+    rho = drop.RHO_20 * (1 + drop.ALPHA * 5)
+    import math
+    # one track of 150 mm and a pad far off: exactly Rs length / width (the cells used to coarsen in silence)
+    for w, bx, by in ((0.2, 100, 80), (0.15, 250, 150)):
+        d = dboard()
+        d['tracks'] = [{'net': 'N', 'layer': 'F.Cu', 'w': w, 'a': [2, 5.013], 'b': [152, 5.013]}]
+        sq = lambda ref, x, y=5.013: {'ref': ref, 'num': '1', 'net': 'N', 'at': [x, y], 'power': False, 'drill': 0,
+                                      'shapes': {'F.Cu': rect(x - w / 2, y - w / 2, x + w / 2, y + w / 2)}}
+        d['pads'] = [sq('S', 10), sq('L', 140), sq('Z', bx, by)]
+        r = drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+        within(f'track {w} mm, board {bx} x {by} mm', r['drop']['L'] * 1e3, max(r['err']['L'], 1e-6) * 1e3, rho / T * (130 - w) / w * 1e3)
+    # several loads on a strip, and one load of two pads far apart (finite differences, 20 µm)
+    d = dboard()
+    d['zones'] = from_rects([(0, 0, 40, 2)])
+    d['pads'] = [dpad('S', 1, 1, 1.8)] + [dpad(f'L{k}', x, 1, 1.8) for k, x in enumerate((10, 20, 35))]
+    r = drop.solve(d, 'N', ['S'], [(f'L{k}', [f'L{k}'], a) for k, a in enumerate((1.0, 2.0, 0.5))])
+    for k, ex in enumerate((6.338, 11.491, 13.148)):
+        within(f'strip, load {k} of three', r['drop'][f'L{k}'] * 1e3, r['err'][f'L{k}'] * 1e3, ex)
+    d['pads'] = [dpad('S', 1, 1, 1.8), dpad('L0', 10, 1, 1.8), dpad('L1', 38, 1, 1.8)]
+    r = drop.solve(d, 'N', ['S'], [('L', ['L0', 'L1'], 1.0)])
+    within('a load of two pads, as one potential', r['drop']['L'] * 1e3, r['err']['L'] * 1e3, 1.811)
+    pad, v = r['split']['L']
+    check('the same split evenly: the far pad', pad == 'L1.1' and abs(v * 1e3 - 5.096) <= 0.05 * 5.096, f'{pad} {v * 1e3:.3f} mV, expected L1.1 5.096')
+
+
+def review_drop_relief():
+    from_rects = lambda rects, layer='F.Cu': [{'net': 'N', 'layer': layer, 'outline': rect(*r), 'holes': []} for r in rects]
+    rho = drop.RHO_20 * (1 + drop.ALPHA * 5)
+    import math
+    # a plated hole with a four-spoke thermal relief in two planes (finite differences, 10 µm, the drill as electrode)
+    ri, ro = 0.9, 1.5
+    for k, (spoke, ex) in enumerate(((0.25, 0.5942), (0.15, 0.7187))):
+        if ONLY is not None and k != ONLY:
+            continue
+        holes = []
+        for k in range(4):
+            c = k * math.pi / 2 + math.pi / 4
+            hi, ho = math.pi / 4 - math.asin(spoke / 2 / ri), math.pi / 4 - math.asin(spoke / 2 / ro)
+            holes.append([[5 + ro * math.cos(c + t), 10 + ro * math.sin(c + t)] for t in np.linspace(-ho, ho, 24)] +
+                         [[5 + ri * math.cos(c + t), 10 + ri * math.sin(c + t)] for t in np.linspace(hi, -hi, 24)])
+        d = dboard()
+        d['zones'] = [{'net': 'N', 'layer': l, 'outline': rect(0, 0, 30, 20), 'holes': holes} for l in ('F.Cu', 'B.Cu')]
+        circ = lambda x, y, r_: [[x + r_ * math.cos(a), y + r_ * math.sin(a)] for a in np.linspace(0, 2 * math.pi, 96, endpoint=False)]
+        d['pads'] = [{'ref': ref, 'num': '1', 'net': 'N', 'at': [x, 10], 'power': False, 'drill': 0.5, 'shapes': {l: circ(x, 10, 0.9) for l in ('F.Cu', 'B.Cu')}}
+                     for ref, x in (('S', 5), ('L', 20))]
+        r = drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+        # the review's electrode is the drill plus one grid step: up to 1 % below a drill wall
+        within(f'thermal relief, spokes {spoke} mm', r['drop']['L'] * 1e3, r['err']['L'] * 1e3 + 0.01 * ex, ex)
+    # a 45° track: Rs length / width exactly
+    d = dboard()
+    a_, b_ = np.array([0.0, 0.0]), np.array([60.0, 60.0]) / math.sqrt(2)
+    d['tracks'] = [{'net': 'N', 'layer': 'F.Cu', 'w': 0.3, 'a': list(a_), 'b': list(b_)}]
+    u = (b_ - a_) / 60
+    sq = lambda ref, c: {'ref': ref, 'num': '1', 'net': 'N', 'at': list(c), 'power': False, 'drill': 0,
+                         'shapes': {'F.Cu': [list(c + 0.15 * (k * u + m_ * np.array([-u[1], u[0]]))) for k, m_ in ((-1, -1), (1, -1), (1, 1), (-1, 1))]}}
+    d['pads'] = [sq('S', a_ + 5 * u), sq('L', a_ + 55 * u)]
+    r = drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+    within('track at 45°', r['drop']['L'] * 1e3, r['err']['L'] * 1e3, rho / T * (50 - 0.3) / 0.3 * 1e3)
+    # two squares that touch only at a corner are not joined; zones that abut are
+    d = dboard()
+    d['zones'] = from_rects([(0, 0, 4, 4), (4.013, 4.013, 8, 8)])
+    d['pads'] = [dpad('S', 2, 2, 1.0), dpad('L', 6, 6, 1.0)]
+    try:
+        drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+        check('squares 13 µm apart at a corner', False, 'solved as joined')
+    except drop.Problem as e:
+        check('squares 13 µm apart at a corner', 'no copper' in str(e) or 'gap' in str(e), str(e))
+
+
+def use():
+    kp = [sys.executable, '-P', '-m', 'kicad_physics']
+    env = dict(os.environ, PYTHONPATH=os.path.join(SKILL, 'scripts'), OMP_NUM_THREADS='1')
+    tmp = tempfile.mkdtemp(prefix='kp-use-')
+    path = os.path.join(tmp, 'b.json')
+    json.dump(board(), open(path, 'w'))
+
+    def run(*args):
+        r = subprocess.run(kp + list(args) + ['--board', path], capture_output=True, text=True, env=env, cwd=tmp)
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    for args, words in ((('impedance', '--target', 'abc'), 'CLASS_OR_NET=OHMS'), (('impedance', '--target', 'X=-50'), 'CLASS_OR_NET=OHMS'),
+                        (('impedance', '--target', 'X=1000000'), 'between 10 and 500'), (('impedance', '--tol', '-5'), 'percentage'),
+                        (('impedance', '--rise', '0'), 'above 0'), (('impedance', 'NOPE'), 'no net matches NOPE'),
+                        (('impedance', '--target', 'USB=90d'), 'matches no net class and no net'),
+                        (('drop', 'N', '--source', 'TP1', '--load', 'TP2=0'), 'above 0'), (('drop', 'N', '--source', 'TP1', '--load', 'TP2=abc'), 'above 0'),
+                        (('drop', 'N', '--source', 'TP1', '--load=TP2=-0.5'), 'above 0')):
+        code, out = run(*args)
+        check(f"kp {' '.join(args)}", code == 1 and words in out and 'Traceback' not in out and len(out.splitlines()) == 1, out[:120])
+    helped = subprocess.run(kp + ['drop', '-h'], capture_output=True, text=True, env=env, cwd=tmp).stdout
+    check('kp drop -h tells --cell, --drill, --long', all(x in helped for x in ('--cell', '--drill', '--long')), '')
+    code, out = run('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--drill', '0.001')
+    check('kp drop --drill 0.001', code == 1 and 'between 0.05 and 1' in out and len(out.splitlines()) == 1, out[:100])
+    # kc takes the only project open when none is named or near: kp then names it first
+    from kicad_physics.__main__ import taken
+    import argparse
+    bare = tempfile.mkdtemp(prefix='kp-bare-')
+    ns = lambda **k: argparse.Namespace(**{'project': None, 'board': None} | k)
+    saved = os.environ.pop('KICAD_PROJECT', None)
+    t1, t2 = taken(ns(), bare), taken(ns(project='x.kicad_pro'), bare)
+    open(os.path.join(bare, 'p.kicad_pro'), 'w').close()
+    os.makedirs(os.path.join(bare, 'sub'))
+    t3 = taken(ns(), os.path.join(bare, 'sub'))
+    if saved is not None:
+        os.environ['KICAD_PROJECT'] = saved
+    shutil.rmtree(bare, ignore_errors=True)
+    check('no project named or near: it says which it read', t1 and not t2 and not t3, f'{t1} {t2} {t3}')
+    # pairs that exist but were not looked at are named
+    d = board()
+    d['tracks'] += [{'net': 'USB_P', 'layer': 'F.Cu', 'w': W, 'a': [0, 3], 'b': [10, 3]}, {'net': 'USB_N', 'layer': 'F.Cu', 'w': W, 'a': [0, 3.4], 'b': [10, 3.4]}]
+    d['nets'].update({'USB_P': {'class': 'USB_DIFF', 'profile': None}, 'USB_N': {'class': 'USB_DIFF', 'profile': None}})
+    json.dump(d, open(path, 'w'))
+    code, out = run('impedance', 'D_*')
+    check('pairs left out are named', 'Pairs not checked: USB_P / USB_N (class USB_DIFF)' in out, [l for l in out.splitlines() if 'Pairs' in l][:1])
+    # a single-ended target for a pair: done as asked, with the differential value too
+    code, out = run('impedance', '--target', '100ohm=50s')
+    check('single-ended target on a pair', 'are a pair by their names' in out and 'differential impedance is' in out,
+          [l for l in out.splitlines() if 'pair by' in l][:1])
+    # a source whose pin takes current in: asked about, with the likelier ones
+    d = dboard()
+    d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': rect(0, 0, 20, 2), 'holes': []}]
+    d['pads'] = [dict(dpad('U2', 1, 1, 1.0), pin=(8, 'VDDIO')), dict(dpad('U5', 10, 1, 1.0), pin=(9, 'VOUT')), dict(dpad('U6', 19, 1, 1.0), pin=(8, 'VDD'))]
+    d['nets'] = {'N': {'class': 'Default', 'profile': None}}
+    json.dump(d, open(path, 'w'))
+    code, out = run('drop', 'N', '--source', 'U2', '--load', 'U6=0.1')
+    check('a source that is an input', code == 0 and 'QUESTION' in out and 'U5.1 (VOUT)' in out, out.splitlines()[0][:160])
+    # the same twice: the same numbers
+    a1, a2 = run('drop', 'N', '--source', 'U5', '--load', 'U6=0.1')[1], run('drop', 'N', '--source', 'U5', '--load', 'U6=0.1')[1]
+    strip_time = lambda t: [l for l in t.splitlines() if 'mV' in l]
+    check('the same twice', strip_time(a1) == strip_time(a2), strip_time(a1)[:1])
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- the review's second round; expected values from its own FEM (open region, the board in free space), its line
+# simulation, closed forms ----
+
+def zmed(r, kind=None):
+    zs = [x['z'] for x in r['samples'] if x.get('z') and (kind is None or x['kind'] == kind)]
+    return float(np.median([x.v for x in zs])), float(np.median([x.err for x in zs]))
+
+
+def review2_z():
+    # a plane strip narrower than the field (no plane spans the cut): the board in free space, FEM 56.77 / 52.38 / 51.25
+    for Wp, truth in ((0.5, 56.77), (1.0, 52.38), (40, 51.25)):
+        d = dump([('cu', 'F.Cu', T), ('d', 0.2, 4.2), ('cu', 'B.Cu', T)], [{'net': 'S', 'layer': 'F.Cu', 'w': 0.35, 'a': [0, 0], 'b': [12, 0]}],
+                 [{'net': 'GND', 'layer': 'B.Cu', 'outline': rect(-5, -Wp / 2, 20, Wp / 2), 'holes': []}])
+        within(f'plane strip {Wp} mm under the track', *zmed(impedance.check(d, wanted=['100ohm=50s'], jobs=JOBS)), truth)
+    # wide tracks: the first cut was narrower than the track and the window with it (FEM 25.47 / 12.01)
+    for w, truth in ((8.0, 25.47), (20.0, 12.01)):
+        d = dump([('cu', 'F.Cu', T), ('d', 1.6, 4.5), ('cu', 'B.Cu', T)], [{'net': 'S', 'layer': 'F.Cu', 'w': w, 'a': [0, 0], 'b': [12, 0]}],
+                 [{'net': 'GND', 'layer': 'B.Cu', 'outline': rect(-5, -300, 20, 300), 'holes': []}])
+        within(f'microstrip {w} mm wide', *zmed(impedance.check(d, wanted=['100ohm=50s'], jobs=JOBS)), truth)
+    # the board's edge 0.2 / 0.5 mm beside the track: laminate and plane end there (FEM 54.87 / 53.51; it read 50.48)
+    for e, truth in ((0.2, 54.87), (0.5, 53.51)):
+        w, ye = 2.9, 2.9 / 2 + e
+        d = dump([('cu', 'F.Cu', T), ('d', 1.6, 4.5), ('cu', 'B.Cu', T)], [{'net': 'S', 'layer': 'F.Cu', 'w': w, 'a': [0, 0], 'b': [12, 0]}],
+                 [{'net': 'GND', 'layer': 'B.Cu', 'outline': rect(-5, -300, 20, ye), 'holes': []}])
+        d['edges'] = [[(-5, -300), (20, -300), (20, ye), (-5, ye), (-5, -300)]]
+        within(f'board edge {e} mm beside the track', *zmed(impedance.check(d, wanted=['100ohm=50s'], jobs=JOBS)), truth)
+    # a pair 1 and 2 mm apart: the differential impedance all the same (FEM 106.83 / 107.41)
+    for gap, truth in ((1.0, 106.83), (2.0, 107.41)):
+        w = 0.15
+        d = dump([('cu', 'F.Cu', T), ('d', 0.1, 4.2), ('cu', 'In1.Cu', 0.0152), ('d', 1.0, 4.2), ('cu', 'B.Cu', T)],
+                 [{'net': 'D_P', 'layer': 'F.Cu', 'w': w, 'a': [0, -(gap / 2 + w / 2)], 'b': [12, -(gap / 2 + w / 2)]},
+                  {'net': 'D_N', 'layer': 'F.Cu', 'w': w, 'a': [0, gap / 2 + w / 2], 'b': [12, gap / 2 + w / 2]}],
+                 [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -300, 20, 300), 'holes': []}])
+        r = impedance.check(d, wanted=['100ohm=100d'], jobs=JOBS)
+        t = next((f[1] for f in report.findings(r, d, 10) if 'runs apart' in f[1]), '')
+        m = re.search(r'there it is (\d+) Ω differential \(±([\d.]+)', t)
+        check(f'pair {gap} mm apart: its Zdiff', bool(m) and abs(float(m.group(1)) - truth) <= float(m.group(2)) + 0.5, t[-90:])
+    # "it matters" by the reflection: the last stretch of a 60 mm line wider (34.6 Ω where 47.4 is wanted); the review's line
+    # simulation: 1.23 and 1.18 of the limit (matters), 0.43 and 0.79 (no fault)
+    for tr, last, matters in ((100, 3.0, True), (1000, 30.0, True), (100, 1.0, False), (500, 10.0, False)):
+        d = dump([('cu', 'F.Cu', T), ('d', 0.1, 4.2), ('cu', 'In1.Cu', 0.0152), ('d', 1.0, 4.2), ('cu', 'B.Cu', T)],
+                 [{'net': 'S', 'layer': 'F.Cu', 'w': 0.19, 'a': [0, 0], 'b': [60, 0]}, {'net': 'S', 'layer': 'F.Cu', 'w': 0.32, 'a': [60, 0], 'b': [60 + last, 0]}],
+                 [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -30, 65 + last, 30), 'holes': []}])
+        r = impedance.check(d, wanted=['100ohm=50s'], rise=tr / 1000, jobs=JOBS)
+        za = float(np.median([x['z'].v for x in r['samples'] if x.get('z') and x['at'][0] < 58]))
+        r = impedance.check(d, wanted=[f'100ohm={za:.2f}s'], rise=tr / 1000, jobs=JOBS)
+        off = report.off_target(r, d, 10)
+        wgt = off[0][0] if off else 0
+        check(f'last {last} mm off at {tr} ps: {"matters" if matters else "no fault"}', (wgt > 1) == matters,
+              f'weight {wgt:.2f}; ' + (off[0][1].split(':')[1][:60] if off else ''))
+    # a mend where the plane is the cause: under 6 of 16 mm no plane near; and the same answer whatever else is asked
+    d = dump([('cu', 'F.Cu', T), ('d', 0.2, 4.3), ('cu', 'In1.Cu', T), ('d', 1.0, 4.3), ('cu', 'In2.Cu', T), ('d', 0.2, 4.3), ('cu', 'B.Cu', T)],
+             [{'net': '/CLKIN{slash}EXTAL', 'layer': 'F.Cu', 'w': 0.254, 'a': [0, 0], 'b': [10, 0]},
+              {'net': '/CLKIN{slash}EXTAL', 'layer': 'F.Cu', 'w': 0.381, 'a': [10, 0], 'b': [16, 0]},
+              {'net': 'OTHER', 'layer': 'F.Cu', 'w': 0.2, 'a': [0, 5], 'b': [16, 5]}],
+             [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -20, 9.5, 20), 'holes': []},
+              {'net': 'GND', 'layer': 'B.Cu', 'outline': rect(-5, -20, 25, 20), 'holes': []}], cls='Default')
+    texts = []
+    for want in (['CLKIN/EXTAL=50s'], ['/CLKIN/EXTAL=50s', 'OTHER=70s']):
+        r = impedance.check(d, wanted=want, rise=0.1, jobs=JOBS)
+        texts.append(next(t for _, t, _ in report.off_target(r, d, 10, full=True) if t.startswith('CLKIN')))
+    t = texts[0]
+    check('a mend by width where the plane is missing: none', 'mend the plane first, not the width' in t and 'kc route' not in t,
+          t.splitlines()[2][:200])
+    check('the mend is the net\'s own', texts[0].splitlines()[2:] == texts[1].splitlines()[2:], 'same words both times')
+    check('all its widths told (--all)', '0.254 mm (10.0 mm), 0.381 mm (6.0 mm)' in t, t[t.find('tracks'):][:60])
+    check('three short lines, the details under --all', all(len(x) < 250 for x in report.off_target(r, d, 10)[0][1].splitlines())
+          and len(report.off_target(r, d, 10)[0][1].splitlines()) == 3, '')
+    # a mend that holds: told with how to lay it
+    d = dump([('cu', 'F.Cu', T), ('d', 0.2, 4.3), ('cu', 'In1.Cu', T), ('d', 1.0, 4.3), ('cu', 'B.Cu', T)],
+             [{'net': 'CLK', 'layer': 'F.Cu', 'w': 0.2, 'a': [0, 0], 'b': [16, 0]}],
+             [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -20, 25, 20), 'holes': []}], cls='Default')
+    r = impedance.check(d, wanted=['CLK=50s'], rise=0.1, jobs=JOBS)
+    t = report.off_target(r, d, 10)[0][1]
+    check('a mend that holds says how to lay it', "kc route 'CLK' --again --width 'CLK=0." in t, t.splitlines()[-1][:200])
+    # the same net also on B.Cu, on target there (0.357 mm over its own plane): kc route --width would widen that too
+    d = dump([('cu', 'F.Cu', T), ('d', 0.2, 4.3), ('cu', 'In1.Cu', T), ('d', 1.0, 4.3), ('cu', 'In2.Cu', T), ('d', 0.2, 4.3), ('cu', 'B.Cu', T)],
+             [{'net': 'CLK', 'layer': 'F.Cu', 'w': 0.2, 'a': [0, 0], 'b': [16, 0]}, {'net': 'CLK', 'layer': 'B.Cu', 'w': 0.357, 'a': [0, 3], 'b': [10, 3]}],
+             [{'net': 'GND', 'layer': l, 'outline': rect(-5, -20, 25, 20), 'holes': []} for l in ('In1.Cu', 'In2.Cu')], cls='Default')
+    r = impedance.check(d, wanted=['CLK=50s'], rise=0.1, jobs=JOBS)
+    t = report.off_target(r, d, 10)[0][1]
+    check('a width right on one layer only: no command', 'to lay it' not in t and 'no command does it' in t and 'on F.Cu 0.3' in t,
+          t.splitlines()[-1][:200])
+
+
+def review2_drop():
+    rho = drop.RHO_20 * (1 + drop.ALPHA * 5)
+    # a slit 30 µm wide and 20 mm long along the 50 x 2 mm strip, finer than the cells and running with the current: answered,
+    # solved joined and cut there, the truth between; 20 mm of the strip 1.97 mm wide instead of 2 (its ends add next to nothing)
+    d = dboard()
+    slit = [[15, 0.43], [35, 0.43], [35, 0.46], [15, 0.46]]
+    d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': [[0, -1], [50, -1], [50, 1], [0, 1]], 'holes': [slit]}]
+    d['pads'] = [dpad('TP1', 1, 0, 2), dpad('TP2', 49, 0, 2)]
+    r = drop.solve(d, 'N', ['TP1'], [('TP2', ['TP2'], 1.0)])
+    exact = rho / T * (23 + 20 / 1.97 - 20 / 2)
+    within('a 30 µm slit along the current, finer than the cells', r['drop']['TP2'] * 1e3, r['err']['TP2'] * 1e3, exact * 1e3,
+           f", cells {r['cell']:.4f} mm, {len(r['gaps'])} hold it")
+    check('  ... bounded, not refused', bool(r.get('gapped')), str(r.get('gapped')))
+    # a via KiCad gives a drill of 0.00001 mm: solved as 0.1, and said so
+    circle = lambda R: [[R * np.cos(a), R * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 720, endpoint=False)]
+    rim = lambda p, layer='F.Cu': [dpad(f'{p}{k}', 14.4 * np.cos(2 * np.pi * k / 24), 14.4 * np.sin(2 * np.pi * k / 24), 1.0, layer)
+                                   for k in range(24)]
+    d = dboard()
+    d['zones'] = [{'net': 'N', 'layer': l, 'outline': circle(15), 'holes': []} for l in ('F.Cu', 'B.Cu')]
+    d['vias'] = [{'net': 'N', 'at': [0, 0], 'd': 0.45, 'drill': 1e-5, 'layers': ['F.Cu', 'B.Cu']}]
+    d['pads'] = rim('F') + rim('B', 'B.Cu') + [dpad('PF', 5, 0, 0.3), dpad('PB', 5, 0, 0.3, 'B.Cu')]
+    r = drop.solve(d, 'N', [f'F{k}' for k in range(24)], [('B', [f'B{k}' for k in range(24)], 1.0)], sense=['PF', 'PB'], cell=0.05)
+    exact = (1.51 + T) * rho / (np.pi * (0.075 ** 2 - 0.05 ** 2)) + rho / T / np.pi * np.log(5 / 0.05)
+    got = r['sense']['PB.1'] - r['sense']['PF.1']
+    words = drop.text(r, dict(d, board='b'), 'N', ['F0'], [('B', ['B0'], 1.0)], ['PF', 'PB'], set())[0]
+    check('a via drilled 0.00001 mm: 0.1 assumed, said', abs(got / exact - 1) < 0.01 and 'drilled 0.1 mm' in words,
+          f'{100 * (got / exact - 1):+.2f} % against 0.1 mm; ' + words[words.find('vias whose'):][:80])
+    # a time limit: three cell sizes, then it stops with what it has and says so
+    old, drop.LONG = drop.LONG, 0.5
+    d = dboard()
+    d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': rect(0, 0, 3, 3) + [], 'holes': []},
+                  {'net': 'N', 'layer': 'F.Cu', 'outline': rect(3, 1.5 - 0.02, 6, 1.5 + 0.02), 'holes': []},
+                  {'net': 'N', 'layer': 'F.Cu', 'outline': rect(6, 0, 9, 3), 'holes': []}]
+    d['pads'] = [dpad('S', 1.5, 1.5, 1.0), dpad('L', 7.5, 1.5, 1.0)]
+    t0 = time.time()
+    r = drop.solve(d, 'N', ['S'], [('L', ['L'], 1.0)])
+    drop.LONG = old
+    check('a time limit: stops, says so', bool(r['note']) and 'take about' in r['note'] and time.time() - t0 < 60,
+          f"{time.time() - t0:.0f} s: {r['note']}")
+
+
+PARTS = {'solver': solver, 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
+         'review-z': review_z, 'review-drop-slots': review_drop_slots, 'review-drop-necks': review_drop_necks,
+         'review-drop-tracks': review_drop_tracks, 'review-drop-relief': review_drop_relief, 'use': use, 'demo': demo,
+         'review2-z': review2_z, 'review2-drop': review2_drop}
+
+# The parts as they run side by side, the longest first (agent-loop/all.sh reads this list)
+SIDE_BY_SIDE = ['review-drop-relief:0', 'review-drop-relief:1', 'review-drop-necks:2', 'review-drop-necks:1', 'review-drop-necks:0',
+                'review2-z', 'review2-drop', 'review-drop-slots', 'drop-via', 'drop-shapes', 'review-drop-tracks', 'drop-strip',
+                'review-z', 'use', 'board', 'solver']
+
+if __name__ == '__main__':
+    t0 = time.time()
+    if '--part' in sys.argv:
+        for name in sys.argv[sys.argv.index('--part') + 1].split(','):
+            name, _, k = name.partition(':')
+            ONLY = int(k) if k else None
+            PARTS[name]()
+        print(f"{'FAILED: ' + ', '.join(failed) if failed else 'all passed'} ({time.time() - t0:.0f} s)")
+        sys.exit(1 if failed else 0)
+    # every part in a process of its own, side by side; the longest first
+    names = SIDE_BY_SIDE + (['demo'] if '--demo' in sys.argv else [])
+    jobs = int(sys.argv[sys.argv.index('--jobs') + 1]) if '--jobs' in sys.argv else len(os.sched_getaffinity(0))
+    env = dict(os.environ, KP_JOBS=str(max(1, jobs // len(names))))
+    procs = {n: subprocess.Popen([sys.executable, __file__, '--part', n], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+             for n in names}
+    bad = []
+    for n, pr in procs.items():
+        out = pr.communicate()[0]
+        print(f'## {n}\n' + ''.join(l + '\n' for l in out.splitlines() if not l.endswith('processes')), end='', flush=True)
+        if pr.returncode:
+            bad.append(n)
+    print(f"{'FAILED: ' + ', '.join(bad) if bad else 'all passed'} ({time.time() - t0:.0f} s)")
+    sys.exit(1 if bad else 0)
