@@ -26,6 +26,8 @@
 //   neck CLASS CLASS               the second, narrower, is for the first few mm from pads that the first can't reach
 //   apart CLASS CLASS MM           more than clr between tracks, not to pads
 //   laid NET N X Y LAYER ...       corners, in cells, of a path of an earlier result: stays if it still fits
+//   soft NET GROUP                 what is laid of it (obs with Q t or v) may be crossed where there is no other way: then all of the GROUP
+//                                  is taken as gone, and the result says so
 //   guide NET LAYER WIDTH N X Y ...         stay within WIDTH of this line, on LAYER (-1: any); more lines of a net add up
 //
 // Result, a line each; NET as in the snapshot, names with _ for a space, mm:
@@ -33,6 +35,7 @@
 //   laid ...                          for the next snapshot
 //   open NET LINES no-way|no-room X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
 //   clash X Y NAME NAME ...           there the first had no room, as the others wanted it too
+//   crossed GROUP X Y NAME ...        the group has to go, for these nets; X Y: a place of the first one
 //   vias NET HAS LEAST MM             with the others as they lie the net could do with LEAST vias, and MM more of track
 #include <algorithm>
 #include <array>
@@ -55,7 +58,7 @@
 #include <omp.h>
 
 using namespace std;
-const int VERSION = 1;
+const int VERSION = 2;
 typedef vector<pair<double, double>> Poly;
 typedef uint32_t Cell;   // x + y * nx, and for a state + layer * nxy
 
@@ -251,21 +254,22 @@ const Stamp& disc( double r, int half )
 }
 vector<uint32_t> seen; uint32_t seenId = 0;
 
+// How far it is from what is laid of a class in a place, a via or a track on layer L, to where a track (on l) or via (l == NL) of class c in another place may be
+double reach( const Class& mine, bool via, int L, int place, int c, int l, int there )
+{
+    const Class &a = classes[mine.in[place]], &b = classes[classes[c].in[there]];
+    const double t = l < NL ? b.wide[l] / 2 : b.via / 2;
+    static const double m0 = P["margin"];
+    auto gap = [&]( int kind, int k ) { return apart[kind][mine.in[onLayer( place, k )]][classes[c].in[onLayer( there, k )]] + m0; };
+    if( !via ) return a.wide[L] / 2 + t + gap( l == NL ? TV : TT, L );
+    if( l < NL ) return a.via / 2 + t + gap( VT, l );
+    double most = 0; for( int k = 0; k < NL; k++ ) most = max( most, gap( VV, k ) );
+    return max( a.via / 2 + t + most, a.drill / 2 + b.drill / 2 + H2H );
+}
+
 void mark( Net& n )   // raise the counters around what the net has
 {
     n.marks.clear();
-    const Class& mine = classes[n.cls]; const double m0 = P["margin"];
-    // How far it is from what is laid in a place, a via or a track on layer L, to where a track (on l) or via (l == NL) of class c in another place may be
-    auto reach = [&]( bool via, int L, int place, int c, int l, int there )
-    {
-        const Class &a = classes[mine.in[place]], &b = classes[classes[c].in[there]];
-        const double t = l < NL ? b.wide[l] / 2 : b.via / 2;
-        auto gap = [&]( int kind, int k ) { return apart[kind][mine.in[onLayer( place, k )]][classes[c].in[onLayer( there, k )]] + m0; };
-        if( !via ) return a.wide[L] / 2 + t + gap( l == NL ? TV : TT, L );
-        if( l < NL ) return a.via / 2 + t + gap( VT, l );
-        double most = 0; for( int k = 0; k < NL; k++ ) most = max( most, gap( VV, k ) );
-        return max( a.via / 2 + t + most, a.drill / 2 + b.drill / 2 + H2H );
-    };
     vector<double> known;
     for( int c = 0; c < C; c++ )
     {
@@ -279,7 +283,7 @@ void mark( Net& n )   // raise the counters around what the net has
             {
                 const int x = q % NX, y = q / NX, ox = last % NX, oy = last / NX;
                 double widest = 0; const int first = ( ( via ? NL : L ) * PLACES + place ) * PLACES;
-                for( int there = 0; there < theirs; there++ ) { double& r = known[first + there]; if( r < 0 ) r = reach( via, L, place, c, l, there ); widest = max( widest, r ); }
+                for( int there = 0; there < theirs; there++ ) { double& r = known[first + there]; if( r < 0 ) r = reach( classes[n.cls], via, L, place, c, l, there ); widest = max( widest, r ); }
                 const int m = trackMap( c, l ); const uint64_t in = BORDER ? placesNear( m, q, widest ) : 1; const uint8_t* at = in & ( in - 1 ) ? placeMaps[placesOf[m]].at.data() : nullptr;
                 for( int there = 0; there < theirs; there++ ) if( in >> there & 1 )
                 {
@@ -627,7 +631,8 @@ int main( int argc, char** argv )
     vector<tuple<int, int, double>> wide; vector<array<int, 3>> places; vector<pair<int, vector<array<int, 3>>>> laid;
     enum { ONLY = -1, TRACK = -2, VIA = -3 }; struct Obs { int net; unsigned mask; char kind; int q; double r; Poly p; int place = 0; }; vector<Obs> obs;
     const double NONE = -1e9; vector<vector<pair<double, double>>> keep;
-    struct Hole { double x, y, r, k; }; vector<Hole> holes; double X1 = 0, Y1 = 0;
+    struct Hole { double x, y, r, k; int net = 0; }; map<int, int> soft;   // net: group
+    vector<Hole> holes; double X1 = 0, Y1 = 0;
     ifstream in( argv[1] ); string line;
     if( !getline( in, line ) ) { cerr << "can't read " << argv[1] << "\n"; return 2; }
     if( line != "snapshot " + to_string( VERSION ) ) { cerr << "this router reads snapshots of version " << VERSION << ", and this one begins with \"" << line.substr( 0, 40 ) << "\"\n"; return 2; }
@@ -653,6 +658,7 @@ int main( int argc, char** argv )
         else if( w == "term" ) { int id; Term t; s >> id >> t.cluster >> t.layers >> t.x >> t.y; t.poly = poly(); nets[netIndex.at( id )].terms.push_back( t ); }
         else if( w == "spokes" ) { int id, k; double x, y, g, a; s >> id >> x >> y >> g >> k >> a; for( auto& t : nets[netIndex.at( id )].terms ) if( t.x == x && t.y == y ) { t.gap = g; t.spokes = k; t.angle = a; } }
         else if( w == "pour" ) { int id; Pour p; s >> id >> p.layer >> p.cls >> p.priority; p.outline = poly(); nets[netIndex.at( id )].pours.push_back( p ); }
+        else if( w == "soft" ) { int id, g; s >> id >> g; soft[id] = g; }
         else if( w == "guide" ) { int id; Net::Guide g; s >> id >> g.layer >> g.w; g.line = poly(); nets[netIndex.at( id )].guides.push_back( g ); }
         else { cerr << "unknown line in the snapshot: " << line.substr( 0, 80 ) << "\n"; return 2; }
     }
@@ -772,17 +778,44 @@ int main( int argc, char** argv )
     {
         cellsNear( p, r, [&]( Cell q ) { if( !BORDER || there == viaPlace( c, q ) ) claim( viaMap( c ), q, net ); } );
     };
+    auto isSoft = [&]( const Obs& o ) { return ( o.q == TRACK || o.q == VIA ) && soft.count( o.net ); };
+    for( auto& o : obs ) if( isSoft( o ) && o.q == VIA ) for( auto& h : holes ) if( h.x == o.p[0].first && h.y == o.p[0].second ) h.net = o.net;
+    // For whom: the group of soft nets, 0: all the others
+    auto walls = [&]( const set<int>& groups )
+    {
+    auto wanted = [&]( bool is, int net ) { return groups.count( is ? soft.at( net ) : 0 ) > 0; };
     #pragma omp parallel for schedule( dynamic )
     for( int c = 0; c < C; c++ ) for( int there = 0; there < PLACES; there++ )
     {
         const Class& a = classes[classes[c].in[there]];
-        for( auto& o : obs )
+        for( auto& o : obs ) if( wanted( isSoft( o ), o.net ) )
         {
             if( o.kind != 'v' && there <= BORDER ) for( int l = 0; l < NL; l++ ) if( o.mask >> l & 1 )
                 if( const double k = from( o, c, l, there ) + o.r; k >= 0 ) wall( o.p, k + a.wide[l] / 2, c, l, there, o.net );
             if( o.kind != 't' && a.via > 0 ) if( const double v = from( o, c, NL, there ) + o.r; v >= 0 ) viaWall( o.p, v + a.via / 2 + P["margin"] / 2, c, there, o.net );
         }
-        for( auto& h : holes ) viaWall( { { h.x, h.y } }, h.r + a.drill / 2 + h.k, c, there, 0 );
+        for( auto& h : holes ) if( wanted( h.net, h.net ) ) viaWall( { { h.x, h.y } }, h.r + a.drill / 2 + h.k, c, there, 0 );
+    }
+    };
+    walls( { 0 } );
+    // The soft ones count like nets that are laid, till the rounds are over
+    for( auto [id, group] : soft )
+    {
+        Net& n = nets[netIndex.at( id )];
+        for( int c = 0; c < C; c++ ) for( int l = 0; l <= NL; l++ )
+        {
+            const int map = trackMap( c, l ); vector<Cell> cells; seenId++;
+            for( int there = 0; there < PLACES; there++ )
+            {
+                const Class& a = classes[classes[c].in[there]]; if( l == NL ? a.via <= 0 : there > BORDER ) continue;
+                auto put = [&]( const Poly& p, double r ) { cellsNear( p, r, [&]( Cell q ) { if( seen[q] != seenId && ( !BORDER || there == trackPlace( c, l, q ) ) ) { seen[q] = seenId; cells.push_back( q ); } } ); };
+                for( auto& o : obs ) if( o.net == id && isSoft( o ) && ( l == NL || o.mask >> l & 1 ) )
+                    if( const double k = from( o, c, l, there ) + o.r; k >= 0 ) put( o.p, k + ( l == NL ? a.via : a.wide[l] ) / 2 + P["margin"] / 2 );
+                if( l == NL ) for( auto& h : holes ) if( h.net == id ) put( { { h.x, h.y } }, h.r + a.drill / 2 + h.k );
+            }
+            for( Cell q : cells ) occ[map][q]++;
+            sort( cells.begin(), cells.end() ); n.marks.push_back( { map, move( cells ) } );
+        }
     }
     // Where nets are reached
     int dead = 0, total = 0; ostringstream necks; necks.precision( 10 );
@@ -920,13 +953,14 @@ int main( int argc, char** argv )
         for( size_t j = k; j < end; j++ ) mark( nets[fresh[j]] );
         if( talk && now() - said > 10 ) { said = now(); cerr << "first round: " << end << " of " << fresh.size() << " nets, " << said << " s\n"; }
     }
-    int bad = 0;
+    int bad = 0, least = INT32_MAX, since = 0;
     for( it = 1; !gentle && it <= P["iters"] && now() < P["seconds"]; it++ )
     {
         vector<int> hot; bad = 0;
         for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless ) k++; if( k ) { hot.push_back( i ); bad += k; } }
         if( talk ) cerr << expanded / 1000000 << " M; round " << it << ": " << hot.size() << " nets in conflict at " << bad << " places, " << now() << " s, " << searching << " of it searching\n";
-        if( hot.empty() ) break;
+        if( bad < least ) { least = bad; since = it; }
+        if( hot.empty() || ( !soft.empty() && it > since + 15 ) ) break;   // where a soft one is the only way, it never settles
         shuffle( hot.begin(), hot.end(), rnd );
         // Several at once don't see each other; what clashes is sorted out in the next round
         const size_t many = max( 1, min( (int) P["threads"], (int) ( hot.size() / P["apart"] ) ) );
@@ -947,8 +981,41 @@ int main( int argc, char** argv )
         for( int i : poured ) { unmark( nets[i] ); route( nets[i], pres, false ); mark( nets[i] ); }
         pres = min( pres * P["grow"], P["most"] );
     }
+    vector<int> out; ostringstream crossed;
+    if( !soft.empty() )
+    {
+        // Who is still crossed gives way, the others are as fixed as all else
+        map<int, pair<Cell, vector<string>>> gone; set<int> firm;
+        for( int i : order )
+        {
+            map<int, Cell> hit;
+            for( auto& p : nets[i].paths ) for( size_t k = 0; k < p.states.size(); k++ )
+            {
+                const int L = p.states[k] / NXY, c = nets[i].cls; const Cell q = p.states[k] % NXY; const bool via = k && p.states[k - 1] / NXY != (Cell) L;
+                for( int m : { layerRoutable[L] ? trackMap( c, L ) : -1, via ? viaMap( c ) : -1 } ) if( m >= 0 && occ[m][q] > 1 )
+                    for( auto [id, group] : soft ) if( !hit.count( group ) ) for( auto& [M, cells] : nets[netIndex[id]].marks )
+                        if( M == m && binary_search( cells.begin(), cells.end(), q ) ) hit[group] = q;
+            }
+            for( auto [group, q] : hit ) { auto& g = gone.insert( { group, { q, {} } } ).first->second; g.second.push_back( nets[i].name ); }
+        }
+        for( auto [id, group] : soft ) { unmark( nets[netIndex[id]] ); if( !gone.count( group ) ) firm.insert( group ); }
+        for( auto& [group, what] : gone ) { crossed << "crossed " << group << " " << cx( what.first % NX ) << " " << cy( what.first / NX ); for( auto& s : what.second ) crossed << " " << s; crossed << "\n"; }
+        if( talk ) cerr << gone.size() << " of the soft ones have to go, " << now() << " s\n";
+        walls( firm );
+        for( int i : order )
+        {
+            Net& n = nets[i]; const int c = n.cls; bool ok = true; auto open = [&]( int m, Cell q ) { return !owner[m][q] || owner[m][q] == n.id; };
+            for( auto& p : n.paths ) for( size_t k = 0; k < p.states.size() && ok; k++ )
+            {
+                const int L = p.states[k] / NXY; const Cell q = p.states[k] % NXY, was = k ? p.states[k - 1] % NXY : q;
+                if( layerRoutable[L] ) ok = open( trackMap( c, L ), q );
+                if( k && q == was ) ok &= open( viaMap( c ), q );
+                else if( k ) for( int d = 0; d < 8; d++ ) if( was + DX[d] + DY[d] * NX == q && cut[trackMap( c, L )][was] >> d & 1 ) ok = false;
+            }
+            if( !ok ) { unmark( n ); n.paths.clear(); out.push_back( i ); }
+        }
+    }
     // What is still in conflict goes, the worst first, and is laid where there is room
-    vector<int> out;
     for( int i : order )   // told, as that is where the plan or the placement wants a change
     {
         map<pair<int, int>, set<string>> at;
@@ -1085,6 +1152,45 @@ int main( int argc, char** argv )
         if( cuts ) pourAgain();
         for( int k = 0; k < P["polish"]; k++ ) polish();   // those others made way for
     }
+    // Between two cells a diagonal comes some um closer to a via, an end or a corner of others than the cells are. The counters don't
+    // see that; it is rare. So where it is too close, that step is closed for the class, and the net laid once more
+    for( int round = 0; round < 20; round++ )
+    {
+        vector<int> track( (size_t) NXY * NL, -1 ), via( NXY, -1 ); map<int, set<size_t>> close; double most = 0;
+        for( int i : order ) for( auto& p : nets[i].paths ) for( size_t k = 0; k < p.states.size(); k++ )
+        {
+            const Cell s = p.states[k]; if( layerRoutable[s / NXY] ) track[s] = i;
+            if( k && p.states[k - 1] / NXY != s / NXY ) via[s % NXY] = i;
+        }
+        for( int c = 0; c < C; c++ ) for( int l = 0; l < NL; l++ ) for( int i : order ) for( bool v : { false, true } ) most = max( most, reach( classes[nets[i].cls], v, l, BORDER, c, l, BORDER ) );
+        const int far = (int) ceil( most / STEP );
+        for( int i : order ) for( size_t which = 0; which < nets[i].paths.size(); which++ ) for( size_t k = 1; k < nets[i].paths[which].states.size(); k++ )
+        {
+            Net& n = nets[i]; const Cell a = n.paths[which].states[k - 1], b = n.paths[which].states[k]; const int l = a / NXY; if( b / NXY != (Cell) l || !layerRoutable[l] ) continue;
+            const int x = a % NXY % NX, y = a % NXY / NX, X = b % NXY % NX, Y = b % NXY / NX; if( x == X || y == Y ) continue;
+            const auto& counted = occ[trackMap( n.cls, l )]; if( counted[X + y * NX] < 2 && counted[x + Y * NX] < 2 ) continue;   // nobody but itself is near
+            const int there = trackPlace( n.cls, l, a % NXY ); bool bad = false;
+            for( int v = max( 0, y - far ); v <= min( NY - 1, y + far ) && !bad; v++ ) for( int u = max( 0, x - far ); u <= min( NX - 1, x + far ) && !bad; u++ )
+            {
+                const Cell q = u + v * NX; const int ofTrack = track[q + l * NXY], ofVia = via[q]; if( ( ofTrack < 0 || ofTrack == i ) && ( ofVia < 0 || ofVia == i ) ) continue;
+                const double d = sqrt( segDist2( cx( u ), cy( v ), cx( x ), cy( y ), cx( X ), cy( Y ) ) ) + P["margin"];
+                if( ofTrack >= 0 && ofTrack != i ) bad |= d < reach( classes[nets[ofTrack].cls], false, l, trackPlace( nets[ofTrack].cls, l, q ), n.cls, l, there );
+                if( ofVia >= 0 && ofVia != i ) bad |= d < reach( classes[nets[ofVia].cls], true, l, viaPlace( nets[ofVia].cls, q ), n.cls, l, there );
+            }
+            if( !bad ) continue;
+            for( int d = 0; d < 8; d++ ) if( DX[d] == X - x && DY[d] == Y - y ) { cut[trackMap( n.cls, l )][a % NXY] |= 1 << d; cut[trackMap( n.cls, l )][b % NXY] |= 1 << ( d + 4 ) % 8; }
+            close[i].insert( which );
+        }
+        if( talk && !close.empty() ) cerr << close.size() << " nets with a diagonal too close to others\n";
+        if( close.empty() ) break;
+        for( auto& [i, paths] : close )
+        {
+            Net& n = nets[i]; unmark( n );
+            for( auto w = paths.rbegin(); w != paths.rend(); w++ ) n.paths.erase( n.paths.begin() + *w );   // the rest of a net with a zone stays
+            route( n, 0, true ); mark( n );
+        }
+        pourAgain();
+    }
     len = lengthOf( vias );
     if( talk ) cerr << "polished: " << openNow() << " open, " << starved() << " starved, " << len << " mm, " << vias << " vias, " << now() << " s, " << expanded / 1000000 << " M cells\n";
 
@@ -1122,7 +1228,7 @@ int main( int argc, char** argv )
         return true;
     };
     ofstream o( argv[2] ); o.precision( 10 );
-    o << clashes.str() << necks.str() << reasons.str();
+    o << crossed.str() << clashes.str() << necks.str() << reasons.str();
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
     for( int i : order )
     {

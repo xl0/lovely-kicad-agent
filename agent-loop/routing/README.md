@@ -1,0 +1,69 @@
+# Routing by an agent: a lab
+
+What works best was found by trying: an own router outside KiCad (`router/router.cpp`) that lays all lines at once and lets them
+compete for room, told by the agent which layers cost what, and set to work again on what the checks show. `kc route` of the skill is
+built on it; here it is measured, on whole boards and with rules made for that. Nothing here opens a window.
+
+    export ROUTING_LAB=$LAB KICAD_AGENT_PREFIX=.../dist/NAME     # its bin/kicad-router; BATCH=... takes another one
+    P=skills/kicad/.venv/bin/python
+    g++ -O2 -fopenmp -std=c++20 -o $LAB/router router/router.cpp # no libraries, 13 s; -O3 and -march=native gain nothing
+
+    $P test_route.py [--source KICAD_TREE]                 # `kc route`, what it promises: a minute
+    $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: a minute. After every
+                                                           # change to the router or boardio.py: they are content with their own mistakes
+    $P test_pairs.py [--source KICAD_TREE] [PROJECT ...]   # differential pairs and the rest from nothing, what the way back gains
+    $P lab.py strip BOARD.kicad_pro OUT                    # OUT/original, and OUT/bare without tracks
+    $P lab.py batch OUT/bare OUT/B --costs In1:4,In2:3 seconds=60 tidy=15 threads=6
+    $P lab.py judge OUT/B --original OUT/original --picture
+    $P lab.py distance OUT/B OUT/C CLASS1 CLASS2 0.3 20 tidy=20  # what of CLASS2 runs under 0.3 mm beside CLASS1 for over 20 mm: again
+    $P synth.py OUT_DIR [--shuffle]                        # a board that no demo is like: many easy nets into a dense BGA
+    $P areas.py OUT/bare                                   # rule areas on interf_u, to route and judge with
+    $P test_job.py OUT/B OUT/J 'NET*,NET'                  # a person edits during a job; exit code 0 if all is well
+
+- `router/router.cpp`: text in, text out; the format is in its first lines, its first line a version. Options are `key=value`, the
+  defaults stand in `P`. A round lays every net in conflict again, dearer each time where others are; then what still clashes is laid
+  last (`legal`), each net once more (`polish`), and one net through others that give way, if all together gain by it
+  (`tidy=SECONDS`). `seconds` ends the rounds. It uses half of the CPUs it is allowed, unless `threads` says otherwise.
+- `skills/kicad/scripts/kicad_agent/boardio.py`: a board as that text (`snapshot`), the result on the board as one commit (`lay`).
+- `job.py`: some nets of an open board. Kinds of net: to lay, `movable` (stay unless the room is needed), all others fixed. Before
+  anything goes on the board it is read again; what no longer fits is laid again. Locked and grouped tracks are never taken up.
+- `skills/kicad/scripts/kicad_agent/pairs.py`: differential pairs (KiCad lays them) and the rest, with a way back. Pairs' copper is `soft`
+  for the router: crossed only where nothing else helps, and the result names it (`crossed`). StickHub from nothing, 8 pairs and 128
+  lines: 4 to 9 open with the pairs first and fixed, 0 to 2 after the rounds, none at all with every second seed. cm5_minima: 32 pairs.
+  What made it work: pairs in order of name; the nets that needed the room stay, then the pair, then the rest; the zones away while a
+  pair is laid again (RouteDiffPair refuses to cut one, but here the router joins the pieces).
+- Runs side by side slow each other: the search is bound by memory. Compare several seeds, one run says little.
+
+## Rules
+
+KiCad resolves them itself (`GetRoutingRules`): sizes and distances by groups of nets that no rule tells apart, spokes, and rule areas,
+each with what holds inside, for what touches it, or on some layers only. On a border the strictest of all holds. What KiCad could not
+resolve so (`unresolved`) is taken to hold everywhere if it is a distance, else refused by name, never passed over. The DRC of the
+filled board has the last word.
+
+## Tried and dropped
+
+- Freerouting (`lab.py freerouting --jar`): slower, more open lines, and the export lacks the board's minimums. 2.1.0, GPL-3.0, from
+  github.com/freerouting/freerouting/releases/download/v2.1.0/freerouting-2.1.0.jar, SHA-256
+  `2c07d58f75dac03782664081e7a58b41c25400d871a9fcf166a2ea6fe60d5def` (computed here, none is published). Later ones need Java 25.
+  Analytics and telemetry are switched off by argument, but its settings file doesn't show it, and the look for updates has no
+  switch: so it runs without a network (`unshare -rn`). It heeds `--router.job_timeout`, not `-mp`.
+- A plan on coarse tiles first, then the tracks in it: no better where room is short, worse elsewhere.
+- Corridors for each line from an agent (`guide`): 14 open instead of 5. Costs for layers and a distance for a pair are what helps.
+- A distance between two classes from the start: costs the last lines. Lay freely, look what is too close, lay these again.
+- Negotiating again over a finished board to fit two nets in: 2800 pieces moved. Hence `movable` with `gentle`.
+
+- A dear via from the start: the rounds don't settle (interf_u with `via=8`: 1 open, 64 s instead of 13). So a via and a bend cost
+  four times as much (`neat`, `calm`) only once all is legal. coldfire: 298 vias and 1412 bends became 256 and 1302, for 4 % more
+  length and 15 s; multichannel 28 vias became 18; interf_u stays at 65, nearly all of them needed.
+- Seeds: of six on StickHub four lay all, with 45 to 55 vias. `kc route` takes four side by side on small boards.
+- Grid 0.05 mm instead of 0.1 on StickHub: 43 vias instead of 53.
+
+## Too much for it
+
+vme-wren, 5024 connections on 12 layers: 921 open after 45 minutes with 24 threads, 21 of them for the first round.
+
+## Missing
+
+Groups of equal length, arcs, blind vias, room for a group's meanders,
+a rule with `fromTo`, lengths and uncoupled lengths. Teardrops are not looked at.

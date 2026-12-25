@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""`kc route` on copies of KiCad's demos, in KiCads without a window: what it promises. About a minute. Ends with 1 if something failed.
+
+    KICAD_AGENT_PREFIX=dist/NAME test_route.py [--source KICAD_SOURCE_TREE]"""
+import argparse
+import collections
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('--source', default=f'{ROOT}/kicad')
+DEMOS = p.parse_args().source + '/demos'
+TMP = tempfile.mkdtemp(prefix='kr-')  # short: sockets are in there
+ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
+os.makedirs(ENV['KICAD_CONFIG_HOME'])
+PLANS = f'{TMP}/kicad-route-{os.getuid()}'
+failed = []
+
+STATE = '''
+import hashlib, re
+print(hashlib.sha1(re.sub(r'\\n\\t\\(property .*', '', pcb.api.get_as_string()).encode()).hexdigest())'''
+UNROUTE = '''
+import fnmatch
+nets = sys.argv[1:]
+items = [x for x in (*pcb.api.get_tracks(), *pcb.api.get_vias()) if any(fnmatch.fnmatchcase(x.net.name, n) for n in nets)]
+pcb.api.remove_items(items)
+pcb.refill()
+print(len(items))'''
+LOCK = '''
+t = max((t for t in pcb.api.get_tracks() if t.net.name == sys.argv[1]), key=lambda t: t.length())
+t.locked = True
+pcb.api.update_items([t])
+print(t.id.value)'''
+
+
+def check(what, ok, more=''):
+    print(f'{"ok  " if ok else "FAIL"}  {what}' + (f'\n{more}' if not ok else ''), flush=True)
+    if not ok:
+        failed.append(what)
+
+
+class Project:
+    def __init__(self, demo, board=None):
+        self.dir = f'{TMP}/{os.path.basename(demo)}'
+        shutil.copytree(f'{DEMOS}/{demo}', self.dir, ignore=shutil.ignore_patterns('*.kicad_sch', '*.step', '*.wrl', '*-backups'))
+        self.pro = glob.glob(f'{self.dir}/{board or "*"}.kicad_pro')[0]
+        self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
+
+    def kc(self, *arguments, text=None):
+        done = subprocess.run([f'{ROOT}/skills/kicad/scripts/kc', '-p', self.pro, *arguments], input=text, capture_output=True, text=True, env=ENV, cwd=TMP)
+        return done.returncode, done.stdout + done.stderr
+
+    def py(self, code, *arguments):
+        code, out = self.kc('py', '-', *arguments, text='import sys' + code)
+        assert not code, out
+        return out.strip()
+
+    def route(self, *arguments):
+        """(exit code, what it told, plan.json, its directory)"""
+        code, out = self.kc('route', *arguments, '--seconds', '6')
+        d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
+        if d:
+            new = errors(glob.glob(f'{d}/*.kicad_pcb')[0])[0] - self.errors
+            new.pop('starved_thermal', None)
+            check(f'KiCad\'s command line finds no new error in: route {" ".join(arguments)}', not new, f'{new}\n{out}')
+        return code, out, json.load(open(f'{d}/plan.json')) if d else None, d
+
+    def files(self):
+        return {f: open(f, 'rb').read() for f in glob.glob(f'{self.dir}/*') if os.path.isfile(f) and not f.endswith('.lck')}
+
+
+def errors(pcb):
+    """By KiCad's command line, not by the API"""
+    subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-cli', 'pcb', 'drc', '--format', 'json', '--severity-error', '--refill-zones', '-o', f'{TMP}/drc.json', pcb],
+                   env=ENV, check=True, capture_output=True)
+    with open(f'{TMP}/drc.json') as f:
+        report = json.load(f)
+    return collections.Counter(v['type'] for v in report['violations']), len(report['unconnected_items'])
+
+
+def servers():
+    return subprocess.run(['pgrep', '-f', f'api-server --socket {PLANS}'], capture_output=True, text=True).stdout.split()
+
+
+def main():
+    pic = Project('pic_programmer')
+    pic.kc('start')
+    files = pic.files()
+    code, out, *_ = pic.route('--all')
+    check('nothing open: says so, no plan', not code and 'nothing to lay' in out and pic.kc('route', '--plans')[1].strip() == 'no plans', out)
+    code, out, plan, _ = pic.route('VCC', '--again')
+    check('an older format: the preview works and says what the plan needs', not code and plan and 'read-only' in out and 'converting' in out, out)
+    check('its files are as they were', pic.files() == files)
+
+    pic.kc('start', '--convert')
+    pic.kc('save')
+    original, files = errors(pic.pro.replace('.kicad_pro', '.kicad_pcb')), pic.files()
+    locked = pic.py(LOCK, 'VCC')
+    pic.py(UNROUTE, '/CLOCK-RB6', '/DATA-RB7')
+    state = pic.py(STATE)
+    code, out, plan, d = pic.route('CLOCK-RB6', 'DATA-RB7')
+    check('sees edits that are not saved, and lays what is open', not code and plan['new'] and not plan['open'] and not plan['removed'], out)
+    check('the open board and the files are as they were', pic.py(STATE) == state and pic.files() == files)
+    found = errors(glob.glob(f'{d}/*.kicad_pcb')[0]) if d else None
+    check('KiCad\'s command line finds no error more in the plan, and nothing open', found and not found[0] - original[0] and found[1] == original[1], f'{original}\n{found}')
+    check('a picture', os.path.getsize(f'{d}/plan.png') > 10000)
+    check('only this user can read plans', os.stat(PLANS).st_mode & 0o777 == 0o700 and os.stat(d).st_mode & 0o777 == 0o700)
+    check('no KiCad of a plan is left', not servers())
+    code, out, plan, _ = pic.route('VCC', '--again', '--width', 'VCC=0.9')
+    check('--again takes up tracks but not the locked one', not code and plan['removed'] and locked not in plan['removed'], out)
+    code, out, plan, _ = pic.route('CLOCK-RB6', 'DATA-RB7', '--may-move', '*')
+    check('--may-move: the locked net is not moved', not code and plan and locked not in plan['removed'] and re.search(r'could not be moved.*VCC', out), out)
+    code, out, plan, _ = pic.route('CLOCK-RB6', '--width', 'CLOCK-RB6=0.01')
+    check('a width that the rules forbid: nothing laid', code and 'do not allow' in out and not plan, out)
+    code, out, plan, _ = pic.route('NO_SUCH_NET')
+    check('a net that is not there', code and 'no net' in out, out)
+
+    before = set(glob.glob(f'{PLANS}/*/*/'))
+    for how in (signal.SIGTERM, signal.SIGINT):
+        run = subprocess.Popen([f'{ROOT}/skills/kicad/scripts/kc', '-p', pic.pro, 'route', '--all', '--again'], env=ENV, cwd=TMP, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while not servers() and run.poll() is None:
+            time.sleep(0.05)
+        time.sleep(1)
+        run.send_signal(how)
+        run.wait()
+        check(f'ended by {how.name}: no plan and no KiCad left', set(glob.glob(f'{PLANS}/*/*/')) == before and not servers(), str(set(glob.glob(f'{PLANS}/*/*/')) - before))
+    os.utime(d, (0, 0))
+    out = pic.kc('route', '--plans')[1]
+    check('a plan past its time is gone, the others stay', not os.path.exists(d) and 'plan' in out, out)
+    pic.kc('route', '--drop', 'all')
+    check('--drop all', pic.kc('route', '--plans')[1].strip() == 'no plans')
+    os.chmod(PLANS, 0o755)
+    code, out = pic.kc('route', '--plans')
+    check('refuses a directory that others can read', code and 'only you can read' in out, out)
+    os.chmod(PLANS, 0o700)
+    pic.kc('stop', '--discard')
+
+    hub = Project('stickhub')
+    hub.kc('start', '--convert')
+    pair = hub.py("""
+names = {n.name for n in pcb.api.get_nets()}
+print(*next((n, n[:-1] + '-') for n in sorted(names) if n.endswith('+') and n[:-1] + '-' in names and pcb.routing(n)['length'] > 3))""").split()
+    hub.py(UNROUTE, *pair)
+    code, out, plan, _ = hub.route('--all')
+    check('an open pair is named and left alone', not code and all(n in out for n in pair) and 'differential' in out and not plan, out)
+    code, out, plan, _ = hub.route('--all', '--single', *pair)
+    check('--single lays it', not code and plan and plan['new'], out)
+    if subprocess.run(['grep', '-rqs', 'RouteDiffPair', f'{os.environ["KICAD_AGENT_PREFIX"]}/python/kipy/proto/board'], check=False).returncode == 0:
+        code, out, plan, _ = hub.route('--all', '--pairs')
+        check('--pairs lays it side by side', not code and plan and not plan['open'] and '1 of 1 differential pairs laid' in out, out)
+    hub.kc('stop', '--discard')
+
+    air = Project('openair-max', 'One-Air-Max')
+    air.kc('start', '--convert')
+    net = air.py("""
+import collections
+zones = {z.net.name for z in pcb.api.get_zones() if z.net}
+print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name not in zones and not t.net.name.endswith(('+', '-', 'P', 'N')))[1])""")
+    air.py(UNROUTE, net)
+    code, out, plan, _ = air.route(net)
+    check('planes: no tracks there, and says so', not code and plan and re.search(r'no tracks on In1\.Cu, In2\.Cu', out) and not re.search(r'by layer:.*In\d', out), out)
+    code, out, plan, _ = air.route(net, '--planes', 'none', '--cost', 'F.Cu=9', 'B.Cu=9')
+    check('--planes none allows them', not code and plan and re.search(r'by layer:.*In\d', out), out)
+    air.kc('stop', '--discard')
+
+
+try:
+    main()
+finally:
+    for project in glob.glob(f'{TMP}/*/*.kicad_pro'):
+        subprocess.run([f'{ROOT}/skills/kicad/scripts/kc', '-p', project, 'stop', '--discard'], env=ENV, capture_output=True)
+    shutil.rmtree(TMP)
+print(f'{len(failed)} failed')
+raise SystemExit(bool(failed))
