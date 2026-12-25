@@ -61,6 +61,8 @@
     `bin/kicad-router` and lays the result; `pairs.py` has KiCad lay differential pairs (`--pairs`), with a way back: the router
     names the pair in the way, which is laid again elsewhere, until two rounds gain nothing. Nets of one length (`--match`) are
     laid first, 1 mm apart, and drawn out by KiCad's `MatchLengths`.
+    No custom rule ends a plan: what the router can't go by is named and left to the DRC on the copy. Where the new way joins less
+    than there was, what was there is put back; `--apply` refuses a plan that leaves joined lines open, unless `--anyway`.
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
     then, it is tried on a fresh copy first. Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.

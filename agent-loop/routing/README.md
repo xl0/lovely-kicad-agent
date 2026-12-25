@@ -14,6 +14,8 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
     $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: a minute. After every
                                                            # change to the router or boardio.py: they are content with their own mistakes
+    $P test_rules.py [--demo NAME] [FILE.kicad_dru ...]    # custom rules of all kinds, on a demo: does `kc route` lay it, does the DRC agree?
+                                                           # Ten seconds a file. After every change to `Rules` or to GetRoutingRules
     $P test_pairs.py [--source KICAD_TREE] [PROJECT ...]   # differential pairs and the rest from nothing, what the way back gains
     $P lab.py strip BOARD.kicad_pro OUT                    # OUT/original, and OUT/bare without tracks
     $P lab.py batch OUT/bare OUT/B --costs In1:4,In2:3 seconds=60 tidy=15 threads=6
@@ -55,9 +57,14 @@ built on it; here it is measured, on whole boards and with rules made for that. 
 
 KiCad resolves them itself (`GetRoutingRules`): sizes and distances by groups of nets that no rule tells apart, spokes, and rule areas,
 each with what holds inside, for what touches it, or on some layers only. On a border the strictest of all holds. What KiCad could not
-resolve so (`unresolved`) is taken to hold everywhere if it is a distance or a size; kinds that forbid something are refused by name; those
-the router knows nothing of (lengths, skew, assertions) are left to the rule check, and `kc route` names them. The DRC of the filled board
-has the last word.
+resolve so (`unresolved`) is taken to hold everywhere if it is a distance. No rule ends a plan: those the router can't go by (lengths,
+creepage, assertions, sizes that hold somewhere only, copper of one net) are left to the rule check, and `kc route` names them. Layers
+where a rule allows a net no tracks, or no vias at all, are a keep-out for its class. The DRC of the filled board has the last word.
+
+The rule sets that people publish for board makers are what most boards have. They are not in here, some have no licence; as data
+for `test_rules.py`, on github.com: labtroll/KiCad-DesignRules, Cimos/kicad-druid, EddyBeaupre/KiCad-JLCPCB-Design-Rules,
+MartinKist/kicad-dru-jlcpcb, tinfever/KiCAD-Custom-DRC-Rules-for-JLCPCB-with-Unit-Tests. Nearly all say `A.Net != B.Net`; some ask for more
+room than the demos have, and leave lines open for that: StickHub as it is breaks these same rules a hundred times.
 
 ## Tried and dropped
 

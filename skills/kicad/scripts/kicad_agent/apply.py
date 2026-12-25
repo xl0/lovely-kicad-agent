@@ -27,8 +27,9 @@ TRIES = 3  # so often the person may change the board while we look whether the 
 FEW, MOST = 6, 12  # nets and items told in full; reasons
 
 
-def apply(s, number):
-    """Puts plan `number` on the board of Session `s` and tells about it. Returns whether all is as the plan said"""
+def apply(s, number, anyway=False):
+    """Puts plan `number` on the board of Session `s` and tells about it. Returns whether all is as the plan said. anyway: also if it leaves
+    lines open that are joined now"""
     there = kept(s.project)
     if not number.isdigit() or int(number) not in there:
         raise Problem(f'no plan {number}; there are: {some(map(str, sorted(there))) or "none"}')
@@ -42,6 +43,8 @@ def apply(s, number):
         old, new = ec.ApplyEdits.FromString(f.read()).as_read
     if not plan['new'] and not plan['removed']:
         raise Problem(f'plan {number} has laid nothing')
+    if (worse := [f'{n} ({still - was})' for n, (was, still) in plan['nets'].items() if still > was]) and not anyway:
+        raise Problem(f'nothing done: plan {number} leaves lines open that are joined now: {some(worse)}. If the person wants it all the same: --anyway')
     if not set(plan['new']).isdisjoint(copper(api)):
         raise Problem(f'plan {number} is on the board already, or a part of it')
     message = f'Route {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'

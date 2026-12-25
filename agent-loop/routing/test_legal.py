@@ -26,6 +26,7 @@ BOARDS = {  # directory of the demos/project, grid, seconds for the rounds, seed
     'stick-fine': ('stickhub/StickHub', 0.05, 5, 1, False),
     'multi': ('multichannel/multichannel_mixer', 0.1, 5, 2, False),
     'complex': ('complex_hierarchy/complex_hierarchy', 0.1, 5, 1, False),
+    'fine': ('royalblue54L_feather/RoyalBlue54L-Feather', 0.05, 15, 1, False),
     'one-id': ('cm5_minima/CM5_MINIMA_3', 0.1, 10, 1, False),
     'areas': ('interf_u/interf_u', 0.1, 10, 1, True),
 }

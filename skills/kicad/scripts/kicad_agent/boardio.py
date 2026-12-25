@@ -14,17 +14,17 @@ ROUND = 0.01  # mm: KiCad's rule check takes round openings in the solder mask b
 VERSION = 2  # of the snapshot, as router/router.cpp has it
 
 
-# Kinds of rules that the router neither heeds nor lets the DRC find afterwards: it would lay in vain
-REFUSED = {'CREEPAGE', 'CONNECTION_WIDTH', 'TRACK_ANGLE', 'TRACK_SEGMENT_LENGTH', 'DISALLOW'}
+# Kinds of rules that the router keeps to where KiCad can't say in a table where they hold. All others are left to the DRC
 APART = {'CLEARANCE', 'PHYSICAL_CLEARANCE', 'EDGE_CLEARANCE', 'HOLE_CLEARANCE', 'PHYSICAL_HOLE_CLEARANCE', 'HOLE_TO_HOLE'}
 LIMITS = {'TRACK_WIDTH', 'VIA_DIAMETER', 'HOLE_SIZE', 'ANNULAR_WIDTH'}
 TRACK, VIA, PAD, ZONE, SHAPE, EDGE, HOLE = (getattr(rr, f'RIK_{x}') for x in ('TRACK', 'VIA', 'PAD', 'ZONE', 'SHAPE', 'EDGE', 'HOLE'))
 
 
 class Rules:
-    """KiCad's table of the board's rules (GetRoutingRules), in mm. ValueError, with their names, if there are rules that can't be heeded.
+    """KiCad's table of the board's rules (GetRoutingRules), in mm.
     regions: (layers, polygons with their holes, reach). A region goes by its place in there, None is the rest of the board.
-    everywhere: names of rules that hold in some places only and are taken to hold in all."""
+    everywhere: names of rules that hold in some places only and are taken to hold in all.
+    unheeded: names of those that nothing here goes by, with their kind: the DRC has to find what breaks them."""
 
     def __init__(self, board, layers):
         self.layers = layers
@@ -40,28 +40,32 @@ class Rules:
                 general = self.spokes.setdefault(s.zone.value, [s, {}])
                 general[1].update({p.value: s for p in s.pads})
         self.rows, self.known = collections.defaultdict(dict), {}
+        self.floor, self.limits, self.everywhere, self.unheeded = collections.Counter(), [], [], []
+        self.holes_within = collections.Counter()  # hole to hole in one net, where that is a matter of its own: by what is there
+        named = lambda rule: rule or 'a rule without a name'
         for c in table.clearances:
-            if c.relation == rr.RNR_SAME and (c.copper.value_nm or c.hole.value_nm):
-                raise ValueError(f'the rule {c.rule!r} keeps copper of one net apart')
+            if c.relation == rr.RNR_SAME and c.b.kind != rr.RIK_EDGE:  # the board's edge has no net: the others' entry says it all
+                if c.copper.value_nm:
+                    self.unheeded.append(f'{named(c.rule)} (physical_clearance within one net)')
+                if c.hole.value_nm:  # KiCad names the rule for the copper only
+                    self.unheeded.append('those for physical_hole_clearance, within one net')
+                which = c.b.WhichOneof('which')
+                key = c.b.kind, which, getattr(c.b, which) if which else 0
+                self.holes_within[key] = max(self.holes_within[key], c.hole_to_hole.value_nm / MM)
             if c.relation == rr.RNR_OTHER:
                 which = c.b.WhichOneof('which')
                 for layer in c.layers or layers:
                     self.rows[c.a.kind, c.a.group, region(c.a), c.b.kind, region(c.b)][which, getattr(c.b, which) if which else 0, layer] = tuple(
                         getattr(c, k).value_nm / MM if c.HasField(k) else None for k in ('copper', 'hole', 'hole_to_hole'))
-        self.floor, self.limits, self.everywhere, self.unheeded, strange = collections.Counter(), [], [], [], []
         for u in table.unresolved:
             kind = board_rules_pb2.CustomRuleConstraintType.Name(u.type)[5:]
-            if kind in REFUSED:
-                strange.append(f'{u.rule} ({kind.lower()}: {u.condition or "always"})')
-            elif kind in LIMITS:
+            if kind in LIMITS:
                 self.limits.append((kind, u))
             elif kind not in APART:
-                self.unheeded.append(f'{u.rule} ({kind.lower()})')
+                self.unheeded.append(f'{named(u.rule)} ({kind.lower()})')
             elif u.value.HasField('min'):  # where it holds is not known here: everywhere, then.  Without a value it only allows more
-                self.everywhere.append(u.rule)
+                self.everywhere.append(named(u.rule))
                 self.floor[kind] = max(self.floor[kind], u.value.min / MM)
-        if strange:
-            raise ValueError('rules this router does not understand: ' + '; '.join(strange))
 
     def on(self, region, layer):
         """The region, if it is on this layer"""
@@ -85,13 +89,19 @@ class Rules:
             self.known[key] = tuple(None if v is None else max(v, f) for v, f in zip(found, (floor, hole, self.floor['HOLE_TO_HOLE'])))
         return self.known[key]
 
-    def allowed(self, name, sizes):
-        """sizes: (width by layer, via, drill). A rule that holds in some places only is taken to hold in all"""
+    def hole_to_hole(self, group, what, layer, region=None, theirs_in=None):
+        """From the hole of a new via, whatever the net"""
+        kind, theirs, item = what
+        return max(self.row(VIA, group, what, layer, region, theirs_in)[2] or 0, self.holes_within[kind, 'group', theirs],
+                   self.holes_within[kind, 'item_group', item])
+
+    def check(self, sizes):
+        """sizes: (width by layer, via, drill). Those that would break a rule that KiCad can't say the place of are left to the DRC"""
         widths, via, drill = sizes
         for kind, u in self.limits:
             for v in {'TRACK_WIDTH': widths, 'VIA_DIAMETER': [via], 'HOLE_SIZE': [drill], 'ANNULAR_WIDTH': [(via - drill) / 2]}[kind]:
                 if u.value.HasField('min') and v < u.value.min / MM - 1e-6 or u.value.HasField('max') and v > u.value.max / MM + 1e-6:
-                    raise ValueError(f'{name}: {v:g} mm breaks the rule {u.rule!r} ({kind.lower()}: {u.condition})')
+                    self.unheeded.append(f'{u.rule or "a rule without a name"} ({kind.lower()}, does not allow {v:g} mm)')
 
 
 def ratsnest(board, nets=()):
@@ -217,8 +227,6 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     def sizes_in(name, g, place, wide=None):
         """(width by layer, via, drill) of a net group's tracks and vias in a place"""
         by_layer = [[rules.size(g, x, p) for p in all_in(place)] for x in layers]
-        if any(x.no_tracks or x.no_vias for sizes in by_layer for x in sizes):
-            raise ValueError(f'{name}: a rule forbids tracks or vias')
         width = [best([x.track_width for x in sizes], wide and wide * MM) for sizes in by_layer]
         # A via is in the regions of all layers, and wishes count only in the region at hand
         here = [sizes for sizes, x in zip(by_layer, layers) if place in (None, BORDER) or rules.on(place, x) is not None]
@@ -235,7 +243,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
                   drill + 2 * max(x.annular_width.min for sizes in by_layer for x in sizes) / MM)
         if wide and max(abs(w - wide) for w in width) > 1e-6:
             raise ValueError(f'{name}: the rules do not allow {wide} mm')
-        rules.allowed(name, (width, via, drill))
+        rules.check((width, via, drill))
         return width, via, drill
 
     classes, class_of, group_of, told_of, seen, first, wide_of = [], {}, [], [], {}, {}, []
@@ -245,7 +253,8 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
             tuple(rules.row(k, h, (kind, g, None), l, p, q) for k in (TRACK, VIA) for h in range(len(rules.sizes)) for kind in (TRACK, VIA, PAD)
                   for l in layers for p in (None, *regions) for q in ((None, *regions) if kind != PAD else (None,)))
         sizes = [sizes_in(names_[0], g, place, wide) for place in places]
-        key = (str(sizes), tuple(told), table)
+        forbidden = tuple((s.no_tracks, s.no_vias) for s in (rules.size(g, x, p) for x in layers for p in (None, *regions)))
+        key = (str(sizes), tuple(told), table, forbidden)
         if key not in seen:
             seen[key] = len(classes)
             classes.append(sizes[0])
@@ -315,9 +324,9 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
         for q, mask in masks.items():
             out.append(f'obs {net} {mask} {kind} {q} {radius:.5f} {points(outline)}')
 
-    to_hole = lambda what: max(rules.row(VIA, g, what, x, p)[2] or 0 for g in group_of[:plain] for p in all_in(places[-1]) for x in layers)
+    to_hole = lambda what: max(rules.hole_to_hole(g, what, x, p) for g in group_of[:plain] for p in all_in(places[-1]) for x in layers)
     kind_of = lambda kind, item: (kind, rules.group.get(item.net.name if getattr(item, 'net', None) else '', 0), rules.item.get(item.id.value))
-    between = max(rules.row(VIA, g, (VIA, h, None), x, p, q)[2] or 0 for g in group_of[:plain] for h in group_of[:plain] for x in layers
+    between = max(rules.hole_to_hole(g, (VIA, h, None), x, p, q) for g in group_of[:plain] for h in group_of[:plain] for x in layers
                   for p in all_in(places[-1]) for q in all_in(places[-1]))
     for name, i in number.items():
         out.append(f'net {i} {class_of[name]} {name.replace(" ", "_") or "-"}')
@@ -433,6 +442,10 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
         at = (v.position.x / MM, v.position.y / MM)
         out.append(f'obs {number.get(v.net.name, 0)} {every} b v {v.diameter / MM / 2} {points([at])}')
         out.append(f'hole {at[0]} {at[1]} {v.drill_diameter / MM / 2} {between}')
+        # The distances between classes take a via's hole to be as far from its edge as in new ones
+        ring = min(((d - hole) / 2 for _, d, hole in (in_place(class_of[v.net.name], p) for p in places)), default=0) if v.net.name in class_of else math.inf
+        if (v.diameter - v.drill_diameter) / MM / 2 < ring - 1e-6:
+            put(number.get(v.net.name, 0), range(len(layers)), 'b', kind_of(VIA, v), v.drill_diameter / MM / 2, [at], hole=True)
         items[v.id.value] = (number.get(v.net.name, 0), every, at, [])
     pours = []
     for z, f in [(z, None) for z in board.get_zones()] + areas:
@@ -445,6 +458,21 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
                         out.append(f'obs 0 {mask} {kind} 0 0 {points(in_board(f, flat(q.outline)))}')
         elif z.net and z.net.name in number and z.proto.type == bt.ZT_COPPER:
             pours.append(z)
+
+    # Where a rule forbids some nets tracks or vias: like a keep-out, for their classes only
+    bans = set()
+    for what, kind in ('no_tracks', 't'), ('no_vias', 'v'):
+        for place in (None, *regions):
+            masks_of = collections.defaultdict(int)
+            for i, x in enumerate(layers):
+                if place is None or rules.on(place, x) is not None:
+                    masks_of[tuple(k for k in range(plain) if getattr(rules.size(group_of[k], x, place), what))] |= 1 << i
+            for banned, mask in masks_of.items():
+                if banned:
+                    asked_of = tuple(((k, p), ((0, None) if kind == 't' else (None, 0)) if k in banned else (None, None)) for k in range(plain) for p in places)
+                    bans.add(q := asks.setdefault((kind, *asked_of), len(asks) + 1))
+                    for line in rules.regions[place][1] if place is not None else [[(-1e4, -1e4), (1e4, -1e4), (1e4, 1e4), (-1e4, 1e4)]]:
+                        out.append(f'obs 0 {mask} {kind} {q} 0 {points(line)}')
 
     # What is still to be joined
     edges = ratsnest(board)
@@ -589,8 +617,10 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
                 if one[asked.index(x)] and two[asked.index(y)] or one[asked.index(y)] and two[asked.index(x)]:
                     head.append(f'apart {i} {j} {mm}')
     for by_class, q in asks.items():
-        by_class = dict(by_class)
+        by_class = dict(by_class[1:] if q in bans else by_class)
         for e, (i, place) in enumerate(entries):
+            if q in bans and i in zones:
+                continue
             track, via = by_class[i if i < plain else first[group_of[i]], place]
             if i in zones and track is not None:
                 track = max(track, zones[i][1])
@@ -652,15 +682,25 @@ def simple(pad, layer, center=None):
 
 
 def outline_of(pad, layer):
-    """The outline as KiCad would give it"""
-    if not (known := simple(pad, layer)):
-        raise ValueError(f'pad {pad.number} of net {pad.net.name or "-"} at {pad.position.x / MM:.2f},{pad.position.y / MM:.2f} shares its id with others and has a shape of '
-                         'its own: KiCad does not tell which outline is whose. Save the footprint anew')
-    core, r = known
-    if not r:
-        return core
-    # Round it: the hull of circles around the corners
-    points = sorted({(x + r * math.cos(k * math.pi / 16), y + r * math.sin(k * math.pi / 16)) for x, y in core for k in range(32)})
+    """The outline from the pad's own figures; of a trapezoid or a custom shape what encloses it"""
+    if known := simple(pad, layer):
+        core, r = known
+        if not r:
+            return core
+        # Round it: the hull of circles around the corners
+        points = sorted({(x + r * math.cos(k * math.pi / 16), y + r * math.sin(k * math.pi / 16)) for x, y in core for k in range(32)})
+    else:
+        stack = pad.padstack.proto.copper_layers
+        s = next((x for x in stack if x.layer == layer), stack[0])
+        w, h, a = (s.size.x_nm + abs(s.trapezoid_delta.y_nm)) / MM / 2, (s.size.y_nm + abs(s.trapezoid_delta.x_nm)) / MM / 2, math.radians(pad.padstack.angle.degrees)
+        cut, corners = s.chamfer_ratio * 2 * min(w, h), s.chamfered_corners
+        points = [q for x, y, chamfered in ((-w, -h, corners.top_left), (w, -h, corners.top_right), (-w, h, corners.bottom_left), (w, h, corners.bottom_right))
+                  for q in ([(x - math.copysign(cut, x), y), (x, y - math.copysign(cut, y))] if chamfered else [(x, y)])]
+        for shape in s.custom_shapes:
+            half = shape.shape.attributes.stroke.width.value_nm / MM / 2
+            points += [(x + u, y + v) for line in shape_lines(shape.shape) for x, y in line for u in (-half, half) for v in (-half, half)]
+        x, y = s.offset.x_nm / MM, s.offset.y_nm / MM
+        points = sorted({(pad.position.x / MM + (p + x) * math.cos(a) + (q + y) * math.sin(a), pad.position.y / MM - (p + x) * math.sin(a) + (q + y) * math.cos(a)) for p, q in points})
     out = []
     for line in (points, points[::-1]):
         half = []

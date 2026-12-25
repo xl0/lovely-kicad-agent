@@ -63,11 +63,11 @@ class Project:
         assert not code, out
         return out.strip()
 
-    def route(self, *arguments):
-        """(exit code, what it told, plan.json, its directory)"""
+    def route(self, *arguments, checked=True):
+        """(exit code, what it told, plan.json, its directory). checked: by KiCad's command line too"""
         code, out = self.kc('route', *arguments, '--seconds', '6')
         d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
-        if d:
+        if d and checked:
             new = errors(glob.glob(f'{d}/*.kicad_pcb')[0])[0] - self.errors
             new.pop('starved_thermal', None)
             check(f'KiCad\'s command line finds no new error in: route {" ".join(arguments)}', not new, f'{new}\n{out}')
@@ -140,6 +140,7 @@ def main():
     check('a net that is not there', code and 'no net' in out, out)
 
     before = set(glob.glob(f'{PLANS}/*/*/'))
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # what a script starts with & ignores it, and so would `kc`
     for how in (signal.SIGTERM, signal.SIGINT):
         run = subprocess.Popen([f'{ROOT}/skills/kicad/scripts/kc', '-p', pic.pro, 'route', '--all', '--again'], env=ENV, cwd=TMP, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         while not servers() and run.poll() is None:
@@ -167,6 +168,8 @@ print(*next((n, n[:-1] + '-') for n in sorted(names) if n.endswith('+') and n[:-
     hub.py(UNROUTE, *pair)
     code, out, plan, _ = hub.route('--all')
     check('an open pair is named and left alone', not code and all(n in out for n in pair) and 'differential' in out and not plan, out)
+    code, out, plan, _ = hub.route('U5D?', '--again')
+    check('--again on a pair without --pairs: names it', not code and 'are whole' not in out and '/U5D+' in out and '--pairs' in out and not plan, out)
     code, out, plan, _ = hub.route('--all', '--single', *pair)
     check('--single lays it', not code and plan and plan['new'], out)
     if subprocess.run(['grep', '-rqs', 'RouteDiffPair', f'{os.environ["KICAD_AGENT_PREFIX"]}/python/kipy/proto/board'], check=False).returncode == 0:
@@ -178,6 +181,23 @@ print(*next((n, n[:-1] + '-') for n in sorted(names) if n.endswith('+') and n[:-
         code, out, plan, _ = hub.route('LED[1-4]', '--again', '--match', 'LED[1-4]=1')
         check('--match: how many came to one length, and why the others did not', not code and plan and
               (m := re.search(r'(\d) of 4 nets of one length', out)) and out.count('NOT MATCHED') == 4 - int(m[1]), out)
+    hub.kc('stop', '--discard')
+    with open(hub.pro.replace('.kicad_pro', '.kicad_dru'), 'w') as f:
+        f.write("""(version 1)\n(rule none (condition "A.NetName == '/LED1'") (constraint disallow track))\n""")
+    hub.kc('start')
+    code, out, plan, d = hub.route('/LED1', '/LED2', '--again', checked=False)
+    ids = hub.py('\nprint(*[t.id.value for t in (*pcb.api.get_tracks(), *pcb.api.get_vias()) if t.net.name == "/LED1"])').split()
+    check('--again finds no new way: what was there stays', not code and ids and not set(ids) & set(plan['removed']) and 'left as they were: /LED1' in out and
+          'a rule allows no tracks' in out and all(still <= was for was, still in plan['nets'].values()), out)
+    code, out, plan, d = hub.route('/LED2', '--again', checked=False)
+    plan['nets']['/LED2'] = [0, 1]
+    json.dump(plan, open(f'{d}/plan.json', 'w'))
+    code, out = hub.kc('route', '--apply', os.path.basename(d))
+    check('--apply of a plan that opens what is joined: refused, names it', code and 'nothing done' in out and '/LED2 (1)' in out and '--anyway' in out, out)
+    code, out = hub.kc('route', '--apply', os.path.basename(d), '--anyway')
+    check('  with --anyway: on the board', 'is on the board' in out, out)
+    code, out, plan, _ = hub.route('/LED3', '/LED4', '--again', '--pairs', checked=False)
+    check('--pairs on what is no pair by its names: says so', not code and plan and 'no pairs by their names' in out, out)
     hub.kc('stop', '--discard')
 
     air = Project('openair-max', 'One-Air-Max')

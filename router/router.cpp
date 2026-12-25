@@ -510,7 +510,8 @@ int route( Net& n, double pres, bool hard )
             return best;
         };
         Q.clear();
-        for( Cell s : tree ) if( N[s].id != id ) { N[s].g = 0; N[s].id = id; N[s].from = 255; Q.push( h( s % NXY % NX, s % NXY / NX ), s ); }
+        // Not where another's new track or via is too near: a pad or a fill can be there all the same, being thinner than a track
+        for( Cell s : tree ) if( N[s].id != id && !( hard && N[s].goal != goalId && layerRoutable[s / NXY] && oc[s / NXY][s % NXY] ) ) { N[s].g = 0; N[s].id = id; N[s].from = 255; Q.push( h( s % NXY % NX, s % NXY / NX ), s ); }
         Cell end = UINT32_MAX; long count = 0;
         while( Q.n )
         {
@@ -819,6 +820,8 @@ int main( int argc, char** argv )
     }
     // Where nets are reached
     int dead = 0, total = 0; ostringstream necks; necks.precision( 10 );
+    struct Copper { int net, layer, cls; double half; Poly line; };   // layer NL: a via
+    vector<Copper> lies;   // what the result has, for the ends that leave the grid
     for( bool again : { false, true } ) for( auto& n : nets )   // twice, as a neck may take the place where another net was to be reached
     {
         set<int> cs;
@@ -866,6 +869,7 @@ int main( int argc, char** argv )
                     Poly run = { { cx( end % NX ), cy( end / NX ) } };
                     for( size_t i = 1; i < line.size(); i++ ) if( i + 1 == line.size() || (int64_t) line[i + 1] - line[i] != (int64_t) line[i] - line[i - 1] ) run.push_back( { cx( line[i] % NX ), cy( line[i] / NX ) } );
                     if( hypot( run.back().first - t.x, run.back().second - t.y ) > 1e-6 ) run.push_back( { t.x, t.y } );
+                    lies.push_back( { n.id, l, classes[thin].in[place], narrowOne.wide[l] / 2, run } );
                     for( size_t i = 1; i < run.size(); i++ )
                         necks << "track " << n.id << " " << layerName[l] << " " << narrowOne.written[l] << " " << run[i - 1].first << " " << run[i - 1].second << " " << run[i].first << " " << run[i].second << "\n";
                     for( int c = 0; c < C; c++ ) for( int there = 0; there < PLACES; there++ )
@@ -1225,8 +1229,22 @@ int main( int argc, char** argv )
             const double k = from( b, n.cls, l, place ); if( k + b.r < 0 ) continue;
             for( int i = 0; i <= 5; i++ ) if( dist( b.p, ax + ( bx - ax ) * i / 5, ay + ( by - ay ) * i / 5 ) < k + b.r + half ) return false;
         }
+        for( auto& b : lies )
+        {
+            if( b.net == n.id || ( b.layer != l && b.layer != NL ) ) continue;
+            const double k = clr[b.layer == NL ? TV : TT][classes[n.cls].in[place]][b.cls] + b.half + half;
+            for( int i = 0; i <= 5; i++ ) if( dist( b.line, ax + ( bx - ax ) * i / 5, ay + ( by - ay ) * i / 5 ) < k - 1e-6 ) return false;
+        }
         return true;
     };
+    for( auto& n : nets ) for( auto& p : n.paths ) for( size_t j = 1, i = 0; j < p.states.size(); j++ )
+    {
+        const auto& S = p.states; const int l = S[j] / NXY; const Cell q = S[j] % NXY; auto at = [&]( Cell s ) { return pair<double, double>{ cx( s % NXY % NX ), cy( s % NXY / NX ) }; };
+        if( l != (int) ( S[j - 1] / NXY ) ) { const int c = classes[n.cls].in[viaPlace( n.cls, q )]; lies.push_back( { n.id, NL, c, classes[c].via / 2, { at( q ) } } ); i = j; continue; }
+        const int place = trackPlace( n.cls, l, q );
+        if( j + 1 < S.size() && (int64_t) S[j + 1] - S[j] == (int64_t) S[j] - S[j - 1] && trackPlace( n.cls, l, S[j + 1] % NXY ) == place ) continue;
+        const int c = classes[n.cls].in[place]; lies.push_back( { n.id, l, c, classes[c].wide[l] / 2, { at( S[i] ), at( S[j] ) } } ); i = j;
+    }
     ofstream o( argv[2] ); o.precision( 10 );
     o << crossed.str() << clashes.str() << necks.str() << reasons.str();
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
@@ -1244,7 +1262,11 @@ int main( int argc, char** argv )
             auto seg = [&]( double ax, double ay, double bx, double by, int l, int place ) { if( hypot( ax - bx, ay - by ) > 1e-6 ) o << "track " << n.id << " " << layerName[l] << " " << classes[c.in[place]].written[l] << " " << ax << " " << ay << " " << bx << " " << by << "\n"; };
             // On to the center of the pad, unless that is too close to something: the pad is reached all the same
             for( Cell e : { S.front(), S.back() } ) if( pin.count( e ) )
-                if( const int place = trackPlace( n.cls, e / NXY, e % NXY ); fits( n, e / NXY, place, pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ) ) ) seg( pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ), e / NXY, place );
+                if( const int place = trackPlace( n.cls, e / NXY, e % NXY ); fits( n, e / NXY, place, pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ) ) )
+                {
+                    const int c0 = c.in[place]; lies.push_back( { n.id, (int) ( e / NXY ), c0, classes[c0].wide[e / NXY] / 2, { pin[e], { cx( e % NXY % NX ), cy( e % NXY / NX ) } } } );
+                    seg( pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ), e / NXY, place );
+                }
             // The place of a step: that of its ends, or if one is on a border that of the other
             auto placeOf = [&]( size_t j ) { const int l = S[j] / NXY, a = trackPlace( n.cls, l, S[j - 1] % NXY ), b = trackPlace( n.cls, l, S[j] % NXY ); return a == BORDER ? b : a; };
             for( size_t j = 1; j < S.size(); j++ )

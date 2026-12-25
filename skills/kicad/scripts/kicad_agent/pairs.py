@@ -38,7 +38,8 @@ def take_up(board, ids):
 
 def lay_pair(board, names, ignore_zones=False, seconds=None):
     """Joins the pads of a pair (P, N), the nearest first. By default no zone is cut apart. Returns what went wrong, a line each, and the ids
-    that were in the way"""
+    that were in the way. Where one net is joined there already (parts with several pads of a net have that) the other is left open, for a
+    single track: `route` lays that"""
     pads = [p for p in board.get_pads() if p.net.name == names[0]]
     group = {p.id.value: i for i, p in enumerate(pads)}
     wrong, blocking = [], set()
@@ -60,9 +61,10 @@ def lay_pair(board, names, ignore_zones=False, seconds=None):
         if answer.status in (pb.RTS_OK, pb.RTS_ALREADY_CONNECTED):
             group = {k: new if g == old else g for k, g in group.items()}
         else:
-            wrong.append(f'{pb.RouteStatus.Name(answer.status)[4:].lower()}: {answer.message}')
+            if answer.status != pb.RTS_BLOCKED or answer.obstacles:
+                wrong.append(f'{pb.RouteStatus.Name(answer.status)[4:].lower()}: {answer.message}')
             blocking |= {i.value for i in answer.obstacles}
-    return wrong, blocking
+    return list(dict.fromkeys(wrong)), blocking
 
 
 def net_lengths(board, nets):

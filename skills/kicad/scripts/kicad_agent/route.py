@@ -407,10 +407,13 @@ def lay_open(c, a, d):
         if a.may_move or a.inside:
             raise Problem('--pairs does not go with --may-move or --inside yet')
         pairs = sorted({tuple(sorted((n, other_of_pair(n, every)), key=lambda x: x[-1] in 'N-' or 'N' in x[-3:])) for n in (twins if a.again else open_twins)})
-    elif open_twins:
-        told.append(f'left alone, differential pairs: {some(open_twins)}. --pairs lays them side by side; as two single tracks: --single')
+        if single := sorted(asked - twins - singles) if a.nets else ():
+            told.append(f'no pairs by their names, so laid as single tracks: {some(single, 8)}. KiCad knows a pair by names that differ in the last P and N, or + and -, only')
+    elif skipped := sorted(twins) if a.again else open_twins:
+        told.append(f'left alone, differential pairs: {some(skipped)}. --pairs lays them side by side; as two single tracks: --single')
     if not names and not pairs:
-        return ['nothing to lay: all of these nets are whole' + (' but the pairs' if open_twins else ''), *told], None
+        return ['nothing to lay: ' + ('all that is asked for are differential pairs, and those go with --pairs only' if twins and (a.again or open_twins) and asked <= twins else
+                                      'all of these nets are whole' + (' but the pairs' if open_twins else '')), *told], None
     within = box if a.inside else None
     give = matching(a.may_move, every) - names - twins if a.may_move else set()
     of_pairs = {n for p in pairs for n in p}
@@ -517,18 +520,53 @@ def lay_open(c, a, d):
         *_, result = lay_all(api, pairs, turn, lambda: judged(board), bare_places(api, of_pairs), steps.append, seconds=a.seconds)
         with open(result) as f:
             heed([line.split() for line in f], job()[1])
+    ended = collections.Counter()  # mm of single tracks in nets of pairs, for pads that both can't reach side by side
     for k in range(1 if pairs else 0, 3):
         now_open = collections.Counter(e.net.name for e in ratsnest(api))
+        begun = {x.net.name for i, x in copper(api).items() if i not in before} if pairs else set()
+        ends_of = {n for p in pairs if begun.issuperset(p) for n in p if now_open[n] and n not in stuck}
         cut_off = {n for n in poured if now_open[n] > was_open[n]}
-        todo = ({n for n in names if now_open[n] and n not in stuck} | cut_off) - of_pairs if k else names - of_groups | give
+        todo = ({n for n in names if now_open[n] and n not in stuck} | cut_off) - of_pairs | ends_of if k else names - of_groups | give
         if not todo:
             break
         text, numbers, _ = job(gone, todo)
         text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
         share = a.seconds / (1 if not k else 4)
         heed(search(k, text, share, SEEDS if not k and cells(step) <= SMALL else 1, *(['gentle=1'] if laid else [])), numbers)
-        lay(api, f'{d}/result{k}', numbers, 'Route', gone)
+        for x in lay(api, f'{d}/result{k}', numbers, 'Route', gone):
+            if x.net.name in ends_of and not isinstance(x, Via):
+                ended[x.net.name] += x.length() / MM
         gone, laid = set(), []
+
+    # What was joined and is not any more goes back to where it was; if that does not go with the rest that is new, all does
+    def worse():
+        return {n for n, k in collections.Counter(e.net.name for e in ratsnest(api)).items() if k > was_open[n]}
+
+    def back(nets=None):
+        """Undoes what was laid, of these nets or all"""
+        now = copper(api)
+        ours = lambda x: nets is None or x.net.name in nets
+        changed = {i for i, x in now.items() if i in before and x.net.name != before[i].net.name}
+        api.remove_items([x for i, x in now.items() if i in changed or i not in before and ours(x)])
+        api.create_items([x for i, x in before.items() if i in changed or i not in now and ours(x)])
+        refill(api)
+    kept = set()
+    lost, now = worse(), copper(api)
+    if lost and any(i not in now for i in before):
+        known = collections.Counter({key: len(ms) for key, ms in errors_before.items()}) | collections.Counter({key: len(ms) for key, ms in judged(board).items()})
+        kept = {n for n in lost if any(x.net.name == n for i, x in before.items() if i not in now)}
+        kept |= {n for p in pairs if kept & set(p) for n in p}
+        lost = collections.Counter(e.net.name for e in ratsnest(api))
+        if kept:
+            back(kept)
+        if not kept or worse() or collections.Counter({key: len(ms) for key, ms in judged(board).items()}) - known or \
+                any(x.net.name != before[i].net.name for i, x in copper(api).items() if i in before):
+            kept = {x.net.name for i, x in copper(api).items() if i not in before} | {x.net.name for i, x in before.items() if i not in now} | kept
+            back()
+        told.append(f'NO BETTER WAY, so left as they were: {some(sorted(kept & (names | of_pairs | give)))}. The new way left lines open that are joined now: ' +
+                    some(f'{n} ({lost[n] - was_open[n]})' for n in sorted(lost) if lost[n] > was_open[n]))
+        ended = {n: mm for n, mm in ended.items() if n not in kept}
+
     # In other nets the router joins what it takes for cut off from a zone. KiCad's filling is finer: what holds without that goes again
     joins = collections.defaultdict(list)
     for i, x in copper(api).items():
@@ -577,17 +615,21 @@ def lay_open(c, a, d):
     if groups:
         length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_groups))}
     for what, group, mm in groups:
+        off[what] |= dict.fromkeys(group & kept - set(off[what]), '')
         there = [length[n] for n in group if n not in off[what]]
         lines.append(f'{what}: {len(there)} of {len(group)} nets of one length within {mm:g} mm' + (f', {min(there):.2f} to {max(there):.2f} mm' if there else '') + (f' (tries: {", ".join(tries[what])})' if off[what] else ''))
-        lines += [f'  NOT MATCHED: {short(n)}, {length[n]:.2f} mm: {why}' for n, why in off[what].items()]
+        lines += [f'  NOT MATCHED: {short(n)}, {length[n]:.2f} mm: {"as it was, no better way" if n in kept else why}' for n, why in off[what].items()]
     if pairs:
-        apart_ = [p for p in pairs if still[p[0]] or still[p[1]]]
+        apart_ = [p for p in pairs if still[p[0]] or still[p[1]] or p[0] in kept]
         length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_pairs))}
         lines.append(f'{len(pairs) - len(apart_)} of {len(pairs)} differential pairs laid, the most skew first: ' + some([f'{p[0]} {length[p[0]]:.1f} mm, skew {length[p[0]] - length[p[1]]:+.2f}' for p in sorted(pairs, key=lambda p: -abs(length[p[0]] - length[p[1]])) if p not in apart_], 8))
         if apart_:
-            lines.append(f'NO WAY FOUND for the pairs {some([p[0] for p in apart_])}, though what was in their way was laid elsewhere where it could be. If older '
-                         'tracks are named below, it may help to lay these nets anew together with the pair (--again); else move a part')
-        if lines_left:
+            lines.append(f'NO WAY FOUND for the pairs {some([p[0] for p in apart_])}, though what was in their way was laid elsewhere where it could be. ' +
+                         ('Move a part, or let other nets be laid anew with them' if a.again else
+                          'If older tracks are named below, it may help to lay these nets anew together with the pair (--again); else move a part'))
+        if ended:
+            lines.append('single tracks to pads that the pair does not reach side by side: ' + some(f'{n} {mm:.1f} mm' for n, mm in sorted(ended.items())))
+        if lines_left or apart_:
             lines += ['what was tried with the pairs, step by step:', *(f'  {s.strip()}' for s in steps[-FEW:])]
     if removed:
         lines.append(f'takes up {sum(not isinstance(x, Via) for x in removed)} tracks and {sum(isinstance(x, Via) for x in removed)} vias that are there, of {some(sorted({x.net.name for x in removed}))}')
@@ -614,10 +656,16 @@ def lay_open(c, a, d):
     for both, one, other, mm in apart:
         if near := beside(tracks, after.values(), one, other, mm):
             lines.append(f'nearer than {mm:g} mm, asked for {both}: ' + some(f'{x} and {y} for {length:.1f} mm' for length, x, y in near))
+    forbidden = collections.defaultdict(list)
+    for what in 'tracks', 'vias':
+        for n in sorted(names):
+            if on := [layer_name(x) for x in layers if getattr(rules.size(rules.group[n], x), f'no_{what}')]:
+                forbidden[f'no {what}' + (f' on {", ".join(on)}' if what == 'tracks' else '')].append(n)
+    lines += [f'a rule allows {what} in: {some(nets, 8)}' for what, nets in forbidden.items()]
     if rules.everywhere:
         lines.append(f'rules that hold in some places only and were kept to everywhere: {some(sorted(set(rules.everywhere)))}')
     if rules.unheeded:
-        lines.append(f'rules that were not looked at while planning, only by the rule check: {some(sorted(set(rules.unheeded)))}')
+        lines.append(f'rules that the router does not go by, only the rule check does: {some(sorted(set(rules.unheeded)))}')
     fresh = [m for key, ms in errors_after.items() for m in ms[len(errors_before.get(key, ())):]]
     errors = sum(m.severity == RuleSeverity.RS_ERROR for m in fresh)
     lines.append(f'DRC, zones filled anew: {errors} errors and {len(fresh) - errors} warnings that were not there before')
