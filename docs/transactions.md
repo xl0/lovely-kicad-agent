@@ -48,11 +48,16 @@ calls the handler of each edit, then pushes or drops it. No second set of handle
 - **Sheets.** A new sheet is there for the edits after it, by its path; a deleted one isn't any more.
 - **Tuning patterns** are laid by the router, which takes the copper from the board's lists. While it works, these are as
   they will be after the push: several patterns in one request come out as if they were sent one after another. One limit: a
-  pattern that an edit has changed can't be deleted by a later edit of the same request.
+  pattern that an edit has changed can't be deleted by a later edit of the same request. Two more, not to be built:
+  - A track that the client itself has put on a foreign net can keep a piece of it, 15 µm long, if the same request deletes a member of
+    a pattern and changes the pattern.
+  - Deleting a track that an earlier change of a pattern in the same request has replaced is accepted, though it is gone already.
 - **Busy** (drag, routing, modal dialog): refused as now, the client waits and sends it again.
 - **Zones** are refilled after the push and join its undo step, as now. A long fill shows its progress window, which
   handles events, so the fill is outside the "one turn". The edit itself is already complete then. If the person cancels
-  the fill, the answer says `zones_stale`, and KiCad still knows which zones to fill the next time.
+  the fill, the answer says `zones_stale`, and KiCad still knows which zones to fill the next time. The mark is kept in the zone
+  (`ZONE::NeedRefill()`) and so in the images on the undo list: undoing the fill that made up for it brings it back. Undoing the
+  edit whose fill was cancelled doesn't take it away: the next refilling fills these zones once more for nothing.
 - **An error in the middle of the push** can't be taken back. The document counts as modified, and the answer says that a part
   of the changes may be in it.
 
@@ -139,8 +144,9 @@ which undo step was made, undone, redone or added to (its id and name), by whom,
 
 The skill asks when a command first touches a document, and prints what others did, once: "the person undid your 'Move C9'",
 "the person did 'Rotate': changed Footprint R8". What came to nothing, made and undone again, is left out.
-Two limits: the mark is one for each project, and all agents have one client name. So of two agents in a project neither is told what
-the other did, and only the first to ask what the person did.
+
+**Limit, for later**: two agents in one project share a client name and a mark. So neither hears of what the other did, and only the
+first to ask hears what the person did. Each would need a name and a mark of its own.
 
 ## 3. Work on a copy, boards only
 
@@ -198,6 +204,10 @@ In the tests: most of `qa/schedit/test_person.py`, and the open commit part of `
 2. **What others changed meanwhile**, told to the client. Tests, in both editors: made, undone and redone by the person and by the
    client; moves going on, dialogs, zone fills, settings; a commit that is dropped; a reload.
 3. **Remove** the old rule. A step of its own, so that it can be reviewed as pure deletion.
+   - `PutOnScreens()` only between the edits of `ApplyEdits`, not in open commits, goes with it. Not before: a new group that is not
+     on the sheet is still reached through its members, and the old rule frees it while another client's request deletes one of them.
+   - Not long after either: without the old rule, a person can delete what an open commit has put on the sheet, and dropping the
+     commit would free it under the undo list.
 4. **The copy**, in the skill. Tests: the person moves, deletes and renames a net meanwhile.
 
 ## Risks

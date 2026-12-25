@@ -527,7 +527,7 @@ def window_made_again(project):
 
 def window_fill(project):
     """The person cancels the fill after an edit: the answer says so, and the next edit fills these zones, too. They are then as
-    after a full fill. (On the demo that has zones enough, whatever project is named: takes minutes)"""
+    after a full fill. KiCad knows that zones wait also when that fill is undone, and no longer when it is redone. (On the demo that has zones enough, whatever project is named: takes minutes)"""
     def fills(b):
         """{id of a zone: its fill}"""
         out = {}
@@ -546,8 +546,17 @@ def window_fill(project):
         start = fills(b)
         # A part with vias, whose nets the ratsnest changes when it moves
         edit = [b.update_command([shifted(next(f for f in b.get_footprints() if f.reference_field.text.value == 'IC14'), 3 * MM)])]
-        answers, before = [], set(w.titles())
-        thread = threading.Thread(target=lambda: answers.append(w.client(600000).get_board().apply_edits(edit, 'x', refill_zones=True)))
+        answers, before, ident = [], set(w.titles()), new_id()
+
+        def asked(what, stale):
+            """What an update that changes nothing is told, and the first edit if it is sent again"""
+            answer = b.apply_edits([b.update_command([b.get_tracks()[1]])], 'x', refill_zones=True)
+            again = b.apply_edits(edit, 'x', refill_zones=True, id=ident)
+            commit = b.begin_commit()
+            ok(f'  {what}: told that zones are {"" if stale else "not "}stale', (answer.changed, answer.zones_stale, status(again.status), again.zones_stale, b.push_commit(
+                commit, 'x', refill_zones=True)) == (False, stale, 'AES_ALREADY_APPLIED', stale, stale), f'{answer.changed} {answer.zones_stale} {status(again.status)} {again.zones_stale}')
+
+        thread = threading.Thread(target=lambda: answers.append(w.client(600000).get_board().apply_edits(edit, 'x', refill_zones=True, id=ident)))
         thread.start()
         seen = []
         while thread.is_alive():
@@ -558,9 +567,18 @@ def window_fill(project):
         thread.join()
         ok('cancelled: the edit is made, and the answer says that zones are stale', answers and answers[0].status == OK and answers[0].zones_stale,
            f'{answers and status(answers[0].status)}, {other(start, fills(b))} zones are filled anew, Escape in {seen}')
+        asked('an edit that changes nothing', True)
         track = b.get_tracks()[0]
         track.width += 1000
-        answer = b.apply_edits([b.update_command([track])], 'x', refill_zones=True)
+        for undone in True, False:
+            answer = b.apply_edits([b.update_command([track])], 'x', refill_zones=True)
+            asked('the next edit', False)
+            if undone:
+                w.undo('PCB Editor')
+                asked('that undone', True)
+                w.undo('PCB Editor', redo=True)
+                asked('redone', False)
+                w.undo('PCB Editor')
         now = fills(b)
         b.refill_zones()
         ok('  the next edit fills them', answer.status == OK and not answer.zones_stale and other(start, now), f'{answer.zones_stale} {other(start, now)}')
