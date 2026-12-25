@@ -1,4 +1,5 @@
 """The checks with windows: KiCad in a bed of its own (agent-loop/bed.py), driven through the API and, for dialogs, keys."""
+import json
 import os
 import re
 import shutil
@@ -64,7 +65,8 @@ class Window(bed.Bed):
         self.wait(lambda: not any(title in t for t in self.titles()), f'{title} to close', 15)
 
 
-def window(project, *open_first):
+def window(project, *open_first, pcbnew=None):
+    """`pcbnew`: settings of the board editor, as in its pcbnew.json"""
     plain = bed.settings
 
     def with_keys(directory, version, *more):
@@ -72,6 +74,9 @@ def window(project, *open_first):
         with open(f'{directory}/{version}/user.hotkeys', 'w') as f:
             f.write('common.Control.pageSettings\tCtrl+Alt+P\npcbnew.EditorControl.boardSetup\tCtrl+Alt+B\n'
                     'common.Control.revert\tCtrl+Alt+R\ncommon.Control.zoomFitSelection\tCtrl+Alt+Z\n')
+        if pcbnew:
+            with open(f'{directory}/{version}/pcbnew.json', 'w') as f:
+                json.dump(pcbnew, f)
 
     bed.settings = with_keys
     bed.BEDS = os.environ.get('KICAD_BEDS') or f'{tempfile.gettempdir()}/kicad-check-beds'
@@ -94,6 +99,8 @@ def window(project, *open_first):
     except BaseException:
         w.down()
         raise
+    finally:
+        bed.settings = plain
     return w
 
 

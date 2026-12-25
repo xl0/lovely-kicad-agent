@@ -11,8 +11,8 @@ from support import ApiError, note, ok, part, refused, same
 
 from changes import MM, BoardChanges, SheetChanges, contents, new_sheet, shifted
 from race import Race, intact
-from windows import BOARD_SETUP, PCB, SCH, ZOOM, window
-from kipy.board_types import Field, Group, Track
+from windows import BOARD_SETUP, PAGE, PCB, SCH, ZOOM, window
+from kipy.board_types import Field, Group, Track, Zone
 from kipy.geometry import Vector2
 from kipy.schematic_types import SchematicText, SheetSymbol
 
@@ -293,6 +293,25 @@ def window_meanwhile(project):
                 w.click(918, 601, 'Board Setup')
                 w.wait(lambda: not any('Board Setup' in t for t in w.titles()), 'Board Setup to close', 15)
                 news('  which was closed by OK', ('WITHOUT_UNDO', False, False, None))
+            if board:
+                new = Zone()
+                new.proto.CopyFrom(next(z for z in d.get_zones() if z.net and not z.is_rule_area()).proto)
+                new.proto.ClearField('filled_polygons')
+                new.priority = 40
+            else:
+                new = new_sheet('New', 'new.kicad_sch', 200)
+            new.proto.id.CopyFrom(new_id())
+            scope.apply_edits([scope.create_command([new])], 'new', refill_zones=board)
+            news('  something new, which is changed in the same step', ('MADE', True, True, {(new.id.value, 'ADDED')}), *[('EXTENDED', True, True, None)] * board)
+            w.undo(title)
+            w.undo(title, redo=True)
+            w.undo(title)
+            gone, there = {(new.id.value, 'REMOVED')}, {(new.id.value, 'ADDED')}
+            news('    undone it is gone', ('UNDONE', False, True, gone), ('REDONE', False, True, there), ('UNDONE', False, True, gone))
+            w.dialog('Page Settings', PAGE, title)
+            w.key('Return', 'Page Settings')
+            w.wait(lambda: not any('Page Settings' in t for t in w.titles()), 'Page Settings to close', 15)
+            news('  the page settings closed by OK are a step, and no other change', ('MADE', False, False, None))
             d.save()
             news('  saving is no change')
             d.revert()
@@ -301,6 +320,18 @@ def window_meanwhile(project):
             ok('  read from its files again: not complete', not answer.complete and answer.now != mark, answer)
             answer = d.get_changes_since('something')
             ok('  a mark that it never gave: neither', not answer.complete, answer)
+
+    with window(project, PCB, pcbnew={'editing': {'auto_fill_zones': True}}) as w:
+        time.sleep(3)
+        b = w.kicad.get_board()
+        b.clear_selection()
+        b.add_to_selection(b.get_footprints())
+        mark = b.get_changes_since().now
+        w.key('r', BOARD)
+        time.sleep(2)
+        w.kicad.ping()
+        got = [kinds[c.kind] for c in b.get_changes_since(mark).changes]
+        ok('zones that KiCad fills by itself belong to the step', got == ['MADE', 'EXTENDED'], got)
 
 
 def window_points(project):
