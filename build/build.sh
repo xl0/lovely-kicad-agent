@@ -48,6 +48,7 @@ on "mkdir -p $B/{ctl,src,ccache} $B/build/$BN $B/install/$BN"
 
 step "sync ctl"
 rsync -a --delete "$HERE/ctl/" "$RP/ctl/"
+rsync -a --delete "$ROOT/router/" "$RP/router/"
 # The build writes generated files into the source tree, so each name has a private copy.
 if [ $SHELL_ONLY = 0 ]; then
   # From here to the end nobody else touches this name: a source that changes under a running compile gives a mixed install.
@@ -74,7 +75,7 @@ TAG=lovely-kicad-build:$(sha256sum "$HERE/ctl/Dockerfile" | cut -c1-12)
 on "docker image inspect $TAG >/dev/null 2>&1 || { echo 'building image $TAG'; docker build -t $TAG $B/ctl; }"
 
 RUN="docker run --rm --init ${CPUS:+--cpuset-cpus $CPUS} --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
-  -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro ${PYMNT:-}"
+  -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro -v $B/router:/router:ro ${PYMNT:-}"
 if [ $SHELL_ONLY = 1 ]; then
   if [ -n "$CMD" ]; then on "$RUN -w /work/build $TAG bash -c '$CMD'"; else ontty "$RUN -it -w /work/build $TAG bash"; fi
   exit

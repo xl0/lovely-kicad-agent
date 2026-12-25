@@ -34,32 +34,30 @@ Decisions (user, 2026-12-23):
       diagnostics
 - [x] Views as PNG, also on `ide`: the user's viewport, a crop, the whole board; from the live document; paths in the text
       with "send to agent" only, since a picture takes 75-225 ms
-- [ ] Files, branch `files` (third review's findings being fixed, not merged): edits save themselves; an outside change (git checkout)
-      reloads the document.
+- [x] Files, in `next`: edits save themselves; an outside change (git checkout) reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
-- [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export; only `kc save` writes files. Parts are dragged
-      with their wires in the schematic
-- [ ] Skill, after `files` and `route`: read-only and conversion as KiCad says (now told from the files' format); saving unasked
-      once KiCad saves by itself; routing, dragging and wiring by KiCad
+- [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export. Parts are dragged with their wires in the
+      schematic. Read-only and conversion as KiCad says
+- [ ] Skill: `kc route`, a plan with picture and DRC first, `--apply` puts it on the board as one undo step
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
-- [ ] One branch with everything, `next`: has `agent`, `ide`, `schedit`, `live` with the reviews' fixes, and the bug-fix
-      project's first 156. Tested as a whole before each publication (`agent-loop/all.sh`). To come, in this order:
-      `files` with `fastsave` and the last of the bug fixes, transactions (then `next` is for real boards). `route`
-      stays on its branch until it no longer takes connections apart
+- [ ] One branch with everything, `next`: has `ide`, `schedit`, `live`, `files`, `fastsave` with the reviews' fixes, and the
+      bug-fix project's. Tested as a whole before each publication (`agent-loop/all.sh`). To come: transactions (then `next`
+      is for real boards); `route` when its last review finds no connection taken apart; then `pairs`
 - [ ] The API's gaps (`docs/api-wishlist.md`). The skill's wires between pins are KiCad's (`ConnectPins`); rip-up
       and shorter tracks are on `route`. Open: differential pairs and length tuning
 - [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed; the board's half on `agent` isn't merged):
-      an agent's edit is one moment for the person. 1. A whole edit in one request, all or nothing, refused if the person changed
+      an agent's edit is one moment for the person. 1. (built, review's findings being mended) A whole edit in one request, all or nothing, refused if the person changed
       one of its items meanwhile. 2. A lock while a client keeps a commit open: banner, Take over, ends by itself. 3. Long work,
       as routing, on a copy, applied by 1. Design in `docs/transactions.md`
-- [ ] Routing by an agent: several ways compared on demos and on a made-up board (many slow nets into a BGA); short differential
-      pairs (Ethernet, USB) and length matching of groups, branch `pairs`
-- [ ] Findings of the independent reviews: `ide`, `agent`, `live`, `schedit`, `files` done. `route`: all answered, third look under way
+- [ ] Routing by an agent: our own router for a whole board (`agent-loop/routing`, to be `router/`, built into the install), chosen
+      over KiCad's one by one and Freerouting. KiCad gives it the resolved rules (branch `rules`). To do: vias without a reason,
+      widths by current, pairs first and with a way back, matched groups. Pairs and lengths by KiCad: branch `pairs`
+- [ ] Findings of the independent reviews: all done but `route` (last two mended, being tried again) and `transact`
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
-- [ ] Cheaper saving, own branch `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
+- [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
       isn't enough: each part of it is a new way to lose work
-- [ ] After `files` is merged: `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
+- [ ] `OpenEditor` opens unattended (no dialogs, refuses while there is something to recover)
 - [ ] All of it together on a copy of a real board
 - [x] Our KiCad on the fork, branch by branch as committed; the bindings at `xl0/kicad-python`, branch `agent`
 - [x] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those

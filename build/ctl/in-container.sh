@@ -26,6 +26,13 @@ ARGS=(-G Ninja -S /work/src -B /work/build
   -DKICAD_BUILD_QA_TESTS=$([ -n "${QA_TARGETS:-}" ] && echo ON || echo OFF))
 
 T0=$SECONDS
+# The router, a program of its own. Before KiCad: an error in it ends the build within seconds, and nothing is installed
+if [ -z "${QA_TARGETS:-}" ]; then
+  [ -f /router/router.cpp ] || { echo "ERROR: /router is missing: started by an older build.sh? Start this build again" >&2; exit 1; }
+  g++ -O2 -fopenmp -std=c++20 -s '-Wl,-rpath,$ORIGIN/../lib' -o build/kicad-router /router/router.cpp ||
+    { echo "ERROR: router/router.cpp does not compile, no install made" >&2; exit 1; }
+fi
+
 # Reconfigure only when the arguments change; ninja re-runs cmake itself when CMake files change.
 H=$(printf '%s\n' "$IMAGE" "${ARGS[@]}" | md5sum)   # a new image (other wx, say) means reconfigure
 if [ ! -f build/build.ninja ] || [ "$H" != "$(cat build/.args 2>/dev/null)" ]; then
@@ -50,6 +57,7 @@ fi
 rm -rf stage/usr   # template written into KICAD_LIBRARY_DATA; not ours
 DESTDIR=/work/stage cmake --install build --strip >/dev/null
 OUT=/work/stage$PREFIX
+cp build/kicad-router "$OUT/bin/"
 python3 -I /ctl/finish.py bundle "$OUT"
 python3 -I /ctl/finish.py relocate "$OUT" "$DIST_PATH" "$PREFIX"
 # A build that waits for its slot may have been started by an older build.sh, which mounts no bindings

@@ -36,6 +36,8 @@ the commit, the changed files, and the checksum of `git diff HEAD`.
   (`ctl/hold.sh`); others wait. A build that is interrupted here is stopped on the host too. You may edit the source while a
   build runs: the next one takes the edit. It is copied by content and dated by the copy, not by the edit; else ninja
   would take objects of the running build for newer than the edit and leave them stale.
+- `router/` of this repository goes along: `bin/kicad-router` of every install, compiled first (13 s). If it doesn't compile, the
+  build ends there and nothing is installed or fetched. QA builds do without.
 - Per name under that directory: `src/<n>` (the build writes generated files into it), `build/<n>`,
   `install/<n>`; shared `ccache/`. The container sees them as `/work/{src,build,stage,ccache}`
   whatever the name, so ccache hits across names.
