@@ -1670,6 +1670,11 @@ def open_editor(r, kind, seconds=3):
 
 def opened(r, what, kind):
     error, seen = open_editor(r, kind)
+    end = time.time() + 20
+    while error and 'KiCad is busy' in error and time.time() < end:  # as any client has to do: a window closes, the person opens it
+        time.sleep(0.3)
+        error, more = open_editor(r, kind)
+        seen += more
     r.check(f'{EXTENSION[kind]}, {what}: open', error is None and r.shown(TITLE[kind]), error)
     r.check(f'{EXTENSION[kind]}, {what}: no dialog', seen == [], seen)
     r.docs[kind] = r.api.get_board() if kind == PCB else r.api.get_schematic()
