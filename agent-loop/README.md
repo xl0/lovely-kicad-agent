@@ -135,6 +135,10 @@ KiCad's `/ide` server with the real `claude` client: what reaches the model. Pri
 3 to 5 minutes, or run its parts side by side. `demo` checks awkward names, variants and
 sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for the API. Needs Xvfb, openbox, protoc, ImageMagick and `claude`.
 
+## freecad/
+
+The tests of `skills/freecad`, with FreeCAD in containers on the build host: `freecad/README.md`.
+
 ## routing/
 
 A router outside KiCad, jobs beside a person, and what compares ways to route: `routing/README.md`.

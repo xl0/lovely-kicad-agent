@@ -1,0 +1,12 @@
+#!/bin/bash
+# In the container: the add-on linked in as `fc install` does it, then FreeCAD on the container's display until it ends.
+# Its pid is in /tmp/freecad.pid; starts and ends are lines in /out/runs.log (exit codes other than 143 are crashes).
+mkdir -p /tmp/home /out /tmp/freecad-agent
+python3 /r/skills/freecad/scripts/fc install --freecad /fc/AppRun >> /tmp/install.log 2>&1 || exit 1
+rm -f /tmp/freecad-agent/*.sock
+FC_AGENT_TESTS=1 /fc/AppRun > /tmp/freecad.log 2>&1 &
+echo $! > /tmp/freecad.pid
+echo "$(date +%FT%T) $HOSTNAME start pid $!" >> /out/runs.log
+wait $!
+code=$?
+echo "$(date +%FT%T) $HOSTNAME end pid $(cat /tmp/freecad.pid) code $code" >> /out/runs.log

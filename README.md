@@ -139,6 +139,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 | | |
 |---|---|
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
+| [`skills/freecad/`](skills/freecad/SKILL.md) | the same for FreeCAD 26.3 (stock, with an add-on): cases around boards; `fc` |
 | [`build/`](build/README.md) | builds KiCad in a container |
 | [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
 | [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |

@@ -1,0 +1,64 @@
+#!/bin/bash
+# FreeCAD 26.3 for the tests, in containers on the build host ($FCBOX_HOST, else build/host, else here), each with its own X display,
+# no network. The skill and these tests are mounted read-only at /r, the boards at /boards, results at /out (per container).
+#   fcbox setup                 the official AppImage (sha256 checked), extracted; the image
+#   fcbox sync [BOARDS]         this working copy's skills/freecad and agent-loop/freecad to the host; the boards in BOARDS
+#                               (one directory each) are added to the host's, never deleting others
+#   fcbox up [N]                container lovely-freecad-N: Xvfb, openbox, FreeCAD with the add-on (fc install); /out is out/N
+#   fcbox restart [N]           FreeCAD again (documents closed first: a killed FreeCAD starts with a recovery dialog)
+#   fcbox x N CMD...            CMD in container N, in /r/agent-loop/freecad
+#   fcbox fetch N DIR           container N's /out and the pictures fc look left in its /tmp/freecad-agent, to DIR
+#   fcbox down [N]
+# CPUs: $FREECAD_CPUS, default 104-119 (16 of the build host's; keep within those build/cpus names, at most 40).
+set -eu
+here=$(cd "$(dirname "$0")/../../.." && pwd)
+host=${FCBOX_HOST:-$(cat "$here/build/host" 2>/dev/null || echo local)}
+base=work/projects/lovely-kicad-agent-build/freecad
+cpus=${FREECAD_CPUS:-104-119}
+APPIMAGE=FreeCAD_26.3-Linux-x86_64.AppImage
+SHA256=e2028091b1e4168ce75f62f49e9a6694932f7865911a712efed1368ee96c39b2
+image=lovely-freecad-test:$(sha256sum "$here/agent-loop/freecad/ctl/Dockerfile" | cut -c1-12)
+on() { if [ "$host" = local ]; then bash -c "cd ~ && $1"; else ssh "$host" "$1"; fi; }
+to() { if [ "$host" = local ]; then echo "$HOME/$base/$1"; else echo "$host:$base/$1"; fi; }
+cmd=$1; shift
+case $cmd in
+  setup)
+    on "mkdir -p $base/dl $base/ctl && cd $base/dl &&
+        { [ -f $APPIMAGE ] && echo '$SHA256  $APPIMAGE' | sha256sum -c --quiet; } ||
+        { curl -sSLf -o $APPIMAGE https://github.com/FreeCAD/FreeCAD/releases/download/26.3/$APPIMAGE &&
+          echo '$SHA256  $APPIMAGE' | sha256sum -c; }"
+    rsync -a "$here/agent-loop/freecad/ctl/" "$(to ctl/)"
+    on "cd $base && (docker image inspect $image >/dev/null 2>&1 || docker build --cpuset-cpus $cpus -t $image ctl) &&
+        if [ ! -d fc/squashfs-root ]; then mkdir -p fc && docker run --rm --network none -u \$(id -u):\$(id -g) \
+          -v \$PWD/dl:/dl:ro -v \$PWD/fc:/fc -w /fc $image sh -c 'cp /dl/$APPIMAGE /tmp/a && chmod +x /tmp/a && /tmp/a --appimage-extract >/dev/null'; fi"
+    ;;
+  sync)
+    on "mkdir -p $base/r/skills $base/r/agent-loop $base/boards $base/out"
+    rsync -a --delete --exclude __pycache__ "$here/skills/freecad" "$(to r/skills/)"
+    rsync -a --delete --exclude __pycache__ "$here/agent-loop/freecad" "$(to r/agent-loop/)"
+    [ -n "${1:-}" ] && rsync -a "$1/" "$(to boards/)"
+    true ;;
+  fetch)
+    n=$1; d=$2; mkdir -p "$d"
+    on "mkdir -p $base/out/$n/pictures && docker exec lovely-freecad-$n sh -c 'ls /tmp/freecad-agent/*.png 2>/dev/null' | while read f; do
+          docker cp lovely-freecad-$n:\$f $base/out/$n/pictures/ >/dev/null; done; true"
+    rsync -a "$(to out/$n/)" "$d/" ;;
+  up)
+    n=${1:-1}; c=lovely-freecad-$n
+    on "cd $base && mkdir -p out/$n && docker run -d --name $c --network none --cpuset-cpus $cpus --shm-size 1g -u \$(id -u):\$(id -g) \
+      -e HOME=/tmp/home -e TMPDIR=/tmp -e DISPLAY=:$n -v \$PWD/fc/squashfs-root:/fc:ro -v \$PWD/r:/r:ro -v \$PWD/boards:/boards:ro \
+      -v \$PWD/out/$n:/out -w /r/agent-loop/freecad $image sleep infinity >/dev/null &&
+      docker exec -d $c sh -c 'Xvfb :$n -screen 0 1600x1000x24 -nolisten tcp >/tmp/xvfb.log 2>&1' && sleep 1 &&
+      docker exec -d $c sh -c 'openbox >/tmp/openbox.log 2>&1' && docker exec -d $c /r/agent-loop/freecad/ctl/start-gui &&
+      docker exec $c sh -c 'for i in \$(seq 150); do sleep 0.3; ls /tmp/freecad-agent/*.sock >/dev/null 2>&1 && exit 0; done; cat /tmp/install.log; exit 1'"
+    ;;
+  restart)
+    c=lovely-freecad-${1:-1}
+    on "docker exec $c sh -c 'echo \"[App.closeDocument(n) for n in list(App.listDocuments())]\" | python3 /r/skills/freecad/scripts/fc read >/dev/null 2>&1;
+        p=\$(cat /tmp/freecad.pid) && kill \$p; for i in \$(seq 50); do kill -0 \$p 2>/dev/null || break; sleep 0.2; done; kill -9 \$p 2>/dev/null; true' &&
+      docker exec -d $c /r/agent-loop/freecad/ctl/start-gui &&
+      docker exec $c sh -c 'for i in \$(seq 150); do sleep 0.3; ls /tmp/freecad-agent/*.sock >/dev/null 2>&1 && exit 0; done; exit 1'" ;;
+  x) n=$1; shift; on "docker exec -i lovely-freecad-$n $(printf '%q ' "$@")" ;;
+  down) on "docker rm -f lovely-freecad-${1:-1} >/dev/null" ;;
+  *) echo "unknown: $cmd" >&2; exit 2 ;;
+esac

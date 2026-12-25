@@ -32,7 +32,8 @@ Reached: `next` has it all. The agent hears what the person did meanwhile, `kc r
 the open board, and whole jobs were tried on copies of two real boards. From here on only what use of it shows.
 
 Put off until the next rebase: the old rule out, `next` onto the shortened fixes. All other open points below: only if they turn up in use.
-Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, heat, signal integrity.
+Ideas after it: impedance and voltage drop, heat, signal integrity. Begun: the mechanical CAD skill, FreeCAD (user, 25 Dec:
+"freecad is ok"), for cases around boards.
 
 ## TODO
 
@@ -73,3 +74,8 @@ Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, 
 - [x] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
 - [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
 - [ ] Try it from a second harness (pi)
+- [ ] FreeCAD skill (`skills/freecad`, branch `freecad`): stock FreeCAD 26.3, no patch (a trial found none that earns its
+      place); an add-on with the rules (one step per edit, busy, time limits, reads wait for recomputes, files changed on
+      disk told), board facts through kc, case building blocks and checks (print, hold, plugs from standards and makers'
+      sheets; READY reachable, eight breaks caught), tests in `agent-loop/freecad`.
+      Watch upstream's V2 topological naming: when released, `naming_v2.py` says whether sketches on faces may be allowed

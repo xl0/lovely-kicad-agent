@@ -71,6 +71,31 @@
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
     then, it is tried on a fresh copy first. Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
+- `skills/freecad/`: the FreeCAD skill. `scripts/fc` (standard library only) talks to `addon/AgentBridge`, a FreeCAD add-on that
+  `fc install` links into the user Mod directory FreeCAD itself names (26.3: `~/.local/share/FreeCAD/v26-3/Mod`).
+  - `agent_bridge.py`: Unix socket `$TMPDIR/freecad-agent/<pid>.sock`; requests reach the GUI thread by a queued Qt signal.
+    An edit is `openTransaction` .. `commitTransaction`, dropped on an exception, a dialog the code opened (closed by a
+    watchdog) or a new error; validity is checked only for what the edit recomputed. Edits wait ("busy") for the person:
+    mouse held, menu, modal dialog, edit mode, task panel, their open step (`App.getActiveTransaction`), a recompute.
+    Reads wait only for a recompute: 26.3 recomputes F5 on a worker thread that stops at each signal for the GUI thread.
+  - A document observer numbers every change with who made it (agent, person, disk); recompute outputs don't count.
+    Files are polled every 2 s: changed on disk is told (status bar, event), a save over it on the status bar and
+    report view (no window). Op `save` (`fc save`) works in a FreeCAD `fc start` started (env `FC_AGENT_STARTED`), in
+    the person's only with `asked`; it clears the window's modified mark, which `fc stop` goes by.
+  - `agent_case.py`: building blocks for cases from `fc board`'s facts (`scripts/board_facts.py`, run by `kc py`):
+    Board and Params sheets, sketches on origin planes with formula offsets, rectangles and circles as formulas, and the
+    edge plan: every part at an edge, what it is (`agent_parts.py`: kinds and the mating plugs' sizes, with sources),
+    opening or why not. Plan and facts stay on BoardModel for the check. `references/case_example.py` puts them
+    together for any board (holes, or corner clamps without them; the board as a plug sticking out).
+  - `agent_checks.py`: `verdict` (print, put together, hold, use; one line, problems, doubts grouped by kind; exit 1 in
+    `fc check`), from interference, `screws` (standoff, pilot, lid hole on each hole's axis, measured from where
+    BoardModel now is), plug fit and reach, buttons and LEDs, parts without a model near the case, walls (morphological
+    opening of horizontal and vertical sections), overhangs. Sheet aliases are not in `PropertiesList`: `getCellFromAlias`.
+  - Parts KiCad marks "do not populate" are in the facts (`dnp`); `case.board` drops them.
+  - `agent_pic.py`: own scene and camera, `SoQtOffscreenRenderer` (Coin's own needs GLX, which Xvfb lacks).
+  - An edit's answer: volume and solids per body before and after, with warnings for big losses.
+  - FreeCAD is not patched: a trial found nothing a patch would earn (`references/sharp-edges.md`, the add-on's rules).
+- `agent-loop/freecad/`: its tests, in containers on the build host (`ctl/fcbox`), with a README.
 - `agent-loop/`: test beds and tests, with a README. `test_skill.py` is the skill's end-to-end test, on KiCad's demos.
 - `docs/api-wishlist.md`: what the skill lacks in KiCad's API, by how much it would help.
 
