@@ -4,7 +4,7 @@
   `origin/master` a4429efdb0; the other branches start from it or join it.
   Remote `fork`: github.com/xl0/kicad-source-mirror, a fork of KiCad's GitHub mirror, where
   each branch goes as it is committed. Published commits are not rewritten.
-  A branch that is being worked on has a worktree `kicad-<branch>/`; one that is merged into `next` has none any more.
+  A branch that is being worked on has a worktree `kicad-<branch>/`; one that is merged into `lovely-kicad` has none any more.
 - Branch `ide`, for `/ide`, on top of `agent`. `IDE_SERVER`
   (`common/api/ide_server.cpp`) belongs to `KICAD_API_SERVER`; each editor has an `IDE_TOOL` with its own text. Setting
   `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
@@ -31,8 +31,9 @@
 - Branches `route`, `schedit`, `live`, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
   editor's do; jobs, checks, showing and undo in an open KiCad.
-- `kicad-next/`: branch `next`: all finished branches merged, and `fixes-tested` of the bug-fix project (remote `bugfix`).
-  What is built from it is the KiCad to use. Merged into it only, nothing is written there directly.
+- `kicad-lovely/`: branch `lovely-kicad`: all of our work, commit by commit on top of `fixes` of the bug-fix project (on our
+  fork). What is built from it is the KiCad to use. Later fixes: merge `fork/fixes`. Issue 25366 stays out (check `zone-priority`).
+  The branches named below went into it; `next` is the same as it was before, with an older form of the fixes.
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
 - `build/`: container and scripts that build KiCad into `dist/` (ignored), and run the tests of `agent-loop/` on the build host
   (`agent-loop/all.sh`, `build/ctl/test.sh`).
@@ -120,5 +121,9 @@ them goes into it.
   container builds wxWidgets 3.4 itself: upstream no longer compiles with Ubuntu's 3.2. GTK, GL
   and `libwebkit2gtk-4.1-0` come from the machine it runs on, all else is bundled.
   `wxCHECK2( x, continue )` does not skip in wx 3.4.0: patched in our image, and by a header on `schedit` for other builds.
+- Library footprints: the `Footprint` that GetItemsFromLibrary gives and SaveLibraryItem takes carries what a board keeps in
+  `FootprintInstance` (fields, attributes, overrides...); its items keep the file's identifiers. Saved again it is the file
+  KiCad writes, but for rectangle corners and net tie spaces. `kicad-cli api-server` loads both kifaces at the start, so
+  every library request has a handler; it refuses documents of another project while anything is open (CloseAllDocuments).
 - A symbol has one instance per sheet path: what adds one to a sheet in our code must give it one on every path of that sheet
   (`AddOtherPlacements`, `MoveInstancesIntoSheet`), or the other uses of the sheet don't list it.

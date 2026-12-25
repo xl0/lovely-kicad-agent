@@ -23,7 +23,7 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KICAD = os.environ['KICAD_AGENT_PREFIX'] = os.path.abspath(os.environ.get('KICAD_AGENT_PREFIX', f'{HERE}/../../dist/next'))
+KICAD = os.environ['KICAD_AGENT_PREFIX'] = os.path.abspath(os.environ.get('KICAD_AGENT_PREFIX', f'{HERE}/../../dist/lovely-kicad'))
 sys.path[:0] = [f'{KICAD}/python', HERE, f'{HERE}/../../skills/kicad/scripts']
 
 from kipy import KiCad  # noqa: E402

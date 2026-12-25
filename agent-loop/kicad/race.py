@@ -152,7 +152,7 @@ def ended(r, board):
 
 def points_follow(project, replaced=False):
     """The point editor has its handles on a child of a footprint that gets other children. `replaced`: by an update of the
-    whole footprint, too; not in CHECKS, as `next` then loses the selection"""
+    whole footprint, too; not in CHECKS, as our KiCad then loses the selection"""
     with window(project, PCB) as w:
         r = Race(w)
         b, footprint, base = r.b, r.footprints[0], r.now()

@@ -28,10 +28,10 @@ Decisions (user, 2026-12-23):
 
 ## Finish line (user, 25 Dec: "at some point, it's good enough to use")
 
-Reached: `next` has it all. The agent hears what the person did meanwhile, `kc route --apply` lays nets, pairs and equal lengths on
+Reached: `lovely-kicad` has it all. The agent hears what the person did meanwhile, `kc route --apply` lays nets, pairs and equal lengths on
 the open board, and whole jobs were tried on copies of two real boards. From here on only what use of it shows.
 
-Put off until the next rebase: the old rule out, `next` onto the shortened fixes. All other open points below: only if they turn up in use.
+All other open points below: only if they turn up in use. Next rebase: newer upstream, together with the bug-fix project.
 Beyond KiCad itself, one repository with several skills (user, 25 Dec), each published after the user has seen it:
 - [x] `skills/kicad-physics`: impedance, crosstalk, voltage drop; reviewed twice with independent solvers
 - [ ] `kp calc`: the few sums agents get wrong from memory (width for a current, width for an impedance before layout, spacing, vias), no
@@ -47,19 +47,18 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       diagnostics
 - [x] Views as PNG, also on `ide`: the user's viewport, a crop, the whole board; from the live document; paths in the text
       with "send to agent" only, since a picture takes 75-225 ms
-- [x] Files, in `next`: edits save themselves; an outside change (git checkout) reloads the document.
+- [x] Files: edits save themselves; an outside change (git checkout) reloads the document.
       No merging: with unsaved edits the user picks a side, the other goes to local history
-- [x] Skill on `dist/next`: open, look, select, edit, undo, check, sync, export. Parts are dragged with their wires in the
+- [x] Skill on `dist/lovely-kicad`: open, look, select, edit, undo, check, sync, export. Parts are dragged with their wires in the
       schematic. Read-only and conversion as KiCad says
 - [x] Skill: `kc route`, a plan with picture and DRC first; `--apply` puts it on the board as one undo step
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
-- [x] One branch with everything, `next`, tested as a whole before each publication (`agent-loop/all.sh`)
-- [ ] Move `next` onto the bug-fix project's shortened fixes (same fixes, less code), in one go once the open branches are in.
+- [x] One branch with everything, `lovely-kicad`, on top of the bug-fix project's `fixes`, tested as a whole before each publication (`agent-loop/all.sh`)
       Until then its new `fixes` is not merged into ours
 - [ ] The API's gaps (`docs/api-wishlist.md`)
-- [ ] Transactions, instead of "the person wins" (in `next` for schematics, to be removed): an agent's edit is one moment for the
-      person. 1. (in `next`) A whole edit in one request, all or nothing, refused if the person
-      changed one of its items meanwhile. 2. (in `next`) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
+- [ ] Transactions, instead of "the person wins" (still there for schematics, to be removed): an agent's edit is one moment for the
+      person. 1. (done) A whole edit in one request, all or nothing, refused if the person
+      changed one of its items meanwhile. 2. (done) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router (`router/`), with pairs that make way and nets of one length. To do: meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.

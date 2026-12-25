@@ -4,7 +4,7 @@ Nothing here opens a window on the user's display, but `bed.py watch`: only when
 
 ## Everything at once
 
-    agent-loop/all.sh [--here] dist/next kicad-next [LOGS] [SUITE...]     # before a merged branch is published
+    agent-loop/all.sh [--here] dist/lovely-kicad kicad-lovely [LOGS] [SUITE...]     # before a merged branch is published
 
 The suites below; one line for each, logs in LOGS. It runs the tests as last committed, not the working copy: that has checks for
 faults which only an agent's own build has fixed. So commit a check with its fix. To try uncommitted tests:
@@ -43,14 +43,14 @@ ignored; it comes back by itself, also if the agent's program dies.
 - Needs `sudo apt install tigervnc-standalone-server tigervnc-common tigervnc-viewer openbox ffmpeg python3-xlib python3-pil`.
 - Edits stay unsaved until something saves them, which most tests count on. `KICAD_BED_AUTOSAVE=1`, for any of the tests below
   too: KiCad saves them by itself, as it does for the user.
-- `KICAD_AGENT_PREFIX`: which KiCad (default `dist/next`). `KICAD_BEDS`: where beds live; keep the path short, a socket's
+- `KICAD_AGENT_PREFIX`: which KiCad (default `dist/lovely-kicad`). `KICAD_BEDS`: where beds live; keep the path short, a socket's
   name may have about 100 characters.
 
 `bed_control.py` is the process that holds the control and draws the agent's pointer and the sign.
 
 ## kicad/: is this KiCad safe to work with?
 
-    agent-loop/kicad/check.py                                # everything on dist/next, side by side, about 10 minutes
+    agent-loop/kicad/check.py                                # everything on dist/lovely-kicad, side by side, about 10 minutes
     agent-loop/kicad/check.py --build dist/NAME --only drops zones
     agent-loop/kicad/check.py --project ~/some/board         # any project, on a scratch copy; --project again for more
     agent-loop/kicad/check.py --list
@@ -63,9 +63,14 @@ Run it after every merge, rebase or change to commits, undo or saving. It uses K
 failed, and opens no window on your display.
 - `headless.py`: without windows. Everything sent back as read must save to the same bytes, parts at odd angles and on the
   back too; commits that are dropped; refused requests, also in the middle of
-  a commit; zones, stackup, generators, symbols, libraries, damaged files, `sch upgrade`.
+  a commit; zones, stackup, generators, symbols, libraries, damaged files, `sch upgrade`. Footprints of every kind (stock
+  ones, the project's, those of the board with nearly everything) read and saved to a library: the file KiCad writes itself.
+  Each library request as the first after the start; documents of another project; a new project, sheet and library.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
-  use; editors, those of the libraries too, opened, closed and closed by force with edits in them.
+  use; editors, those of the libraries too, opened, closed and closed by force with edits in them; a footprint the editor
+  holds unsaved changes to is not saved over; a new sheet on a new file, undone and redone by the person.
+- `zone_priority.py` (check `zone-priority`, or alone: `zone_priority.py dist/NAME`): overlapping zones of one net, the lower
+  one must fill what the higher leaves open. A build with the fix for 25366, which is not wanted, fails it.
 - What the tools do can be traced without a new build: `KICAD_ENABLE_WXTRACE=1 WXTRACE=KICAD_TOOL_STACK`, into the bed's `kicad.log`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
   the person moves something, the point editor's handles, tools on nested groups. `chance` makes random edits of groups and
@@ -89,7 +94,7 @@ The skill step by step on scratch copies of two KiCad demos (pic_programmer; com
 twice), about 3 minutes. In a bed the person takes part (selects, turns a part, presses ctrl+z), and each step is undone at the
 end with `kc undo`: the documents must then be what they were before it, and the files untouched. Without a window: library
 tables, saving, renaming nets, sync, older formats. Pictures of every step in DIR. Three KiCads at once, two with `--headless`,
-one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `next`.
+one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
 
     skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py [--demo] [--part NAME[:K]] [--jobs N]
 

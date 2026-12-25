@@ -1,6 +1,7 @@
 """What parts, nets, selections and rule violations are, in lines a model can use: references, pins and net names, never
 ids or single tracks."""
 import collections
+import math
 
 from kipy.board_types import ArcTrack, FootprintInstance, Track, Via, Zone
 from kipy.proto.board import board_rules_pb2
@@ -178,20 +179,25 @@ def overlaps(schematic, sheet):
 def violations(document, markers, everything=False):
     """Rule check markers as lines: errors in full, warnings counted by kind (in full with `everything`). Returns
     (lines, number of errors)."""
-    label, places = {}, {}
+    label, places, points, zones = {}, {}, {}, set()  # points: an item's id: where it can be joined (its pad, ends, via, corners of a zone), for `unconnected_items`
     if document.name == 'board':
         kinds = board_rules_pb2.DrcErrorType
         for p in document.parts():
             label[p.item.id.value] = p.ref
             for q in p.pads:
                 label[q.id] = f'pad {q} [{short(q.net)}]'
+                points[q.id] = [q.at]
         for i in document.api.get_items():
             if isinstance(i, (Track, ArcTrack)):
                 label[i.id.value] = f'track [{i.net.name}] {layer_name(i.layer)}'
+                points[i.id.value] = [mm(i.start), mm(i.end)]
             elif isinstance(i, Via):
                 label[i.id.value] = f'via [{i.net.name}]'
+                points[i.id.value] = [mm(i.position)]
             elif isinstance(i, Zone):
                 label[i.id.value] = f'zone [{i.net.name if i.net else "-"}]'
+                points[i.id.value] = [mm(n.point) for n in i.outline.outline.nodes if n.has_point]
+                zones.add(i.id.value)
             elif not isinstance(i, FootprintInstance):
                 label.setdefault(i.id.value, type(i).__name__)
     else:
@@ -214,8 +220,16 @@ def violations(document, markers, everything=False):
             on = tuple(i.value for i in m.main_item_sheet_path.path)
             sheet = f' on {places.get(m.main_item_sheet_path.path[-1].value, "?")!r}'
         what = ', '.join(dict.fromkeys(label.get((on, i.value) if places else i.value, 'item') for i in m.items))
+        here = m.position.x_nm / 1e6, m.position.y_nm / 1e6
+        to = ''
+        if kind == 'unconnected_items' and len(m.items) == 2 and all(i.value in points for i in m.items):
+            # The marker has one place, where the missing line starts; its other end is the nearest point of the item that is not there
+            ids = [i.value for i in m.items]
+            near = {i: min((math.dist(here, p), p) for p in points[i]) for i in ids}
+            far = max(ids, key=lambda i: near[i][0])
+            to = f' to {"about " if far in zones else ""}{near[far][1][0]:.2f},{near[far][1][1]:.2f}'
         told[f'{"error" if m in errors else "warning"} {kind}: {m.description}: {what}'
-             f' at {m.position.x_nm / 1e6:.2f},{m.position.y_nm / 1e6:.2f}{sheet}'] += 1
+             f' at {here[0]:.2f},{here[1]:.2f}{to}{sheet}'] += 1
     lines += [k + (f' (x{n})' if n > 1 else '') for k, n in told.items()]
     if not everything:
         counted = collections.Counter(kinds.Name(m.error_type).partition('_')[2].lower() for m in markers if m not in errors)

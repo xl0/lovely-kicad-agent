@@ -3,7 +3,7 @@
 
     check.py [--build DIR] [--project DIR]... [--only WORD...] [--jobs 3] [--list]
 
-DIR of --build: an install as build/build.sh makes them (default dist/next; dist/upstream shows what upstream has wrong).
+DIR of --build: an install as build/build.sh makes them (default dist/lovely-kicad; dist/upstream shows what upstream has wrong).
 --project: a directory with a .kicad_pro, or that file, instead of the demos; every check runs on each. --only: the checks with
 WORD in their name. Ends with 1 if something failed. Nothing opens a window on your display.
 """
@@ -42,11 +42,17 @@ CHECKS = {
     'upgrade-many': ('headless', 'upgrade_many', (), [PIC]),
     'upgrade-old': ('headless', 'upgrade_old', (), [PIC]),
     'libraries': ('headless', 'libraries', (), [PIC]),
+    'zone-priority': ('zone_priority', 'zones', (), [PIC]),
+    'library-footprints': ('headless', 'library_footprints', (), [PIC]),
+    'first-library-requests': ('headless', 'first_library_requests', (), [PIC]),
+    'new-project': ('headless', 'new_project', (), [PIC]),
     'window-undo-board': ('windows', 'undo_board', (), [PIC]),
     'window-undo-schematic': ('windows', 'undo_schematic', (), [PIC]),
     'window-drops': ('windows', 'drops_window', (), [PIC]),
     'window-dialogs': ('windows', 'dialogs', (), [PIC]),
     'window-libraries': ('windows', 'libraries', (), [PIC]),
+    'window-library-footprints': ('windows', 'library_footprints', (), [PIC]),
+    'window-new-sheet': ('windows', 'new_sheet_window', (), [PIC]),
     'window-fills': ('windows', 'fills', (), [PIC]),
     'window-undo-generator': ('windows', 'undo_generator', (), [PIC]),
     'window-undo-footprint': ('windows', 'undo_footprint', (), [PIC]),
@@ -88,7 +94,7 @@ def run(job, build):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--build', default=f'{REPO}/dist/next')
+    p.add_argument('--build', default=f'{REPO}/dist/lovely-kicad')
     p.add_argument('--project', action='append')
     p.add_argument('--only', action='extend', nargs='+')
     p.add_argument('--jobs', type=int, default=3)

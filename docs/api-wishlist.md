@@ -1,6 +1,6 @@
 # What the skill wants from KiCad's API
 
-Ordered by how much it would help. Seen with `dist/next` of 24 December. What the skill does meanwhile is in brackets.
+Ordered by how much it would help. Seen with our KiCad of 24 December. What the skill does meanwhile is in brackets.
 
 ## 1. Boards: moving and routing
 

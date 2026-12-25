@@ -12,16 +12,16 @@ from support import (REPO, ApiError, Headless, Scratch, bed, convert, difference
                      read, refused, same, write)
 
 from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, create_in, dropped, new_sheet
-from everything import KINDS, SUBSHEET, make
+from everything import KINDS, SUBSHEET, items, make, name_of
 from kipy import KiCad, kicad
 from kipy.board import BoardStackup
-from kipy.board_types import BoardText, Group, Track, Via
+from kipy.board_types import BoardText, Footprint, Group, Pad, Track, Via
 from kipy.geometry import Angle, Vector2
 from google.protobuf.any_pb2 import Any
 from google.protobuf.empty_pb2 import Empty
 from kipy.proto.board import board_pb2, board_types_pb2 as bt
-from kipy.proto.common.commands import editor_commands_pb2 as commands
-from kipy.proto.common.types import KIID, DocumentType, FrameType
+from kipy.proto.common.commands import editor_commands_pb2 as commands, project_commands_pb2 as project_commands
+from kipy.proto.common.types import KIID, DocumentType, FrameType, library_types_pb2 as library_types
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 from kipy.schematic_types import Group as SheetGroup, SchematicText
 
@@ -1014,6 +1014,274 @@ def libraries(project):
             same('  the file is as it was', broken, read(path))
 
         part(damaged_library)
+
+
+# Stock footprints of every kind a library holds, and what each has
+STOCK = os.environ.get('KICAD_LIBRARY_DATA', '/usr/share/kicad-nightly') + '/footprints'
+STOCK_FOOTPRINTS = {
+    'Resistor_SMD/R_0603_1608Metric': 'SMD',
+    'Connector_AMASS/AMASS_XT60IPW-M_1x03_P7.20mm_Horizontal': 'through holes, slots',
+    'RF_GPS/OriginGPS_ORG1510': 'custom pads',
+    'Connector_RJ/RJ45_Molex_9346520x_Horizontal': 'zones, rule areas',
+    'Module/RaspberryPi_Pico_Common_Unspecified': 'seven 3D models',
+    'Package_DFN_QFN/EPC_QFN-13-3EP_3.5x5mm_P0.5mm': 'net ties',
+    'RF_Module/Raytac_MDBT42Q': 'a text box',
+    'Symbol/Smolhaj_Scale_0.1': 'private layers, units, a dimension',
+    'Package_DIP/DIP-24_18.0mmx34.29mm_W15.24mm_Socket_LongPads': 'groups',
+    'Package_LGA/Nordic_nRF9151-LAxx_LGA-80-33EP_12.1x11.1mm_P0.5mm': 'chamfered pads',
+    'Package_BGA/NXP_VFBGA-42_2.6x3mm_Layout6x7_P0.4mm': 'solder mask margins',
+    'Connector_RJ/RJ45_Wuerth_7499010211A_Horizontal': 'clearances',
+    'Symbol/Symbol_GNU-GPL_CopperTop_Small': 'not in the BOM, no courtyard',
+    'MountingHole/MountingHole_5.5mm_Pad_TopOnly': 'zone connection',
+    'Inductor_SMD/L_Bourns_SDR0604': 'die length',
+}
+
+
+def footprint_sources(h, names):
+    """src.pretty in the project, of footprints of every kind, and native.pretty in the scratch directory: as KiCad saves them
+    itself. own.pretty, empty. `names`: {name: what it has}"""
+    src, own, native = f'{h.dir}/src.pretty', f'{h.dir}/own.pretty', f'{h.scratch}/native.pretty'
+    os.makedirs(src)
+    os.makedirs(own)
+    for path, kind in STOCK_FOOTPRINTS.items():
+        names[os.path.basename(path)] = kind
+        shutil.copy(f'{STOCK}/{path.replace("/", ".pretty/")}.kicad_mod', src)
+    xt60 = read(f'{src}/AMASS_XT60IPW-M_1x03_P7.20mm_Horizontal.kicad_mod').decode()
+    write(f'{src}/castellated.kicad_mod', re.sub(r'(\(pad "\d+" thru_hole [^\n]*\n)', r'\1\t\t(property pad_prop_castellated)\n',
+                                                 xt60.replace('(footprint "AMASS_XT60IPW-M_1x03_P7.20mm_Horizontal"',
+                                                              '(footprint "castellated"\n\t(locked yes)')).encode())
+    names['castellated'] = 'castellated pads, locked'
+    # Those of a board with nearly everything, as a library has them: at the origin, on the front
+    text, _ = make('board')
+    for i, item in enumerate(i for i in items(text) if name_of(i) == 'footprint'):
+        if not re.search(r'(?m)^\t\t\(layer "F.Cu"\)$', item):
+            continue
+        name = f'board{i}'
+        item = re.sub(r'^\t\(footprint "[^"]*"', f'(footprint "{name}"', item)
+        item = re.sub(r'(?m)^\t\t\(at [^\n]*\n|^\t\t\(transform\n(\t\t\t[^\n]*\n)*\t\t\)\n', '', item)
+        write(f'{src}/{name}.kicad_mod', item.encode())
+        names[name] = 'of a board with nearly everything'
+    ours = glob.glob(f'{h.dir}/libs/*.pretty/*.kicad_mod')
+    for path in ours:
+        shutil.copy(path, src)
+        names[os.path.basename(path).removesuffix('.kicad_mod')] = "the project's own"
+    os.makedirs(native)
+    for name in list(names):
+        one = f'{h.scratch}/one/{name}.pretty'
+        os.makedirs(one)
+        shutil.copy(f'{src}/{name}.kicad_mod', one)
+        if h.cli('fp', 'upgrade', '--force', one).returncode == 0:
+            shutil.move(f'{one}/{name}.kicad_mod', native)
+        elif (kind := names.pop(name)) == 'of a board with nearly everything':  # what a footprint on a board may have, a library one not
+            os.remove(f'{src}/{name}.kicad_mod')
+        else:
+            ok(f'KiCad reads {name} ({kind})', False)
+    table = read(f'{h.dir}/fp-lib-table').decode()
+    rows = ''.join(f'\t(lib (name "{n}") (type "KiCad") (uri "${{KIPRJMOD}}/{n}.pretty") (options "") (descr ""))\n'
+                   for n in ('src', 'own'))
+    write(f'{h.dir}/fp-lib-table', table.replace('(version 7)\n', '(version 7)\n' + rows).encode())
+
+
+def library_footprints(project):
+    """Footprints saved to and deleted from the project's library. One of each kind, read and saved again, is the file
+    that KiCad itself writes of it: stock ones, the project's own, and those of a board with nearly everything"""
+    names = {}
+
+    def prepare(h):
+        footprint_sources(h, names)
+
+    with Headless(project, 'board', malloc=True, prepare=prepare) as h:
+        k = h.kicad
+        document = k.get_board().document
+        own, native = f'{h.dir}/own.pretty', f'{h.scratch}/native.pretty'
+        listed = {n.name for n in k.get_library_footprints(['src'])}
+        ok(f'all {len(names)} listed', listed == set(names), set(names) ^ listed)
+        lost = []
+        for name, kind in sorted(names.items()):
+            footprint = k.get_library_footprint(f'src:{name}', document)
+            footprint.proto.id.library_nickname = 'own'
+            k.save_library_footprint(footprint)
+            mine, theirs = read(f'{own}/{name}.kicad_mod'), read(f'{native}/{name}.kicad_mod')
+            # What every_item lets pass too: the corners of rectangles and the spaces in net ties are put in one order
+            mine, theirs = (re.sub(rb'(?m)^\t+\(net_tie_pad_groups .*', lambda m: m[0].replace(b', ', b','), rectangles(data))
+                            for data in (mine, theirs))
+            # Those the file lacks KiCad makes anew on every read
+            given = set(re.findall(rb'\(uuid "([^"]*)"\)', read(f'{h.dir}/src.pretty/{name}.kicad_mod')))
+            mine, theirs = (re.sub(rb'\(uuid "([^"]*)"\)', lambda m: m[0] if m[1] in given else b'(uuid)', data)
+                            for data in (mine, theirs))
+            if mine != theirs:
+                lost.append(f'{name} ({kind}): {differences(theirs, mine)}')
+        ok(f'every footprint read and saved: the file KiCad writes ({len(names) - len(lost)} of {len(names)})', not lost,
+           '\n'.join(lost))
+        for line in lost:
+            note(line[:600])
+
+        smd = k.get_library_footprint('src:R_0603_1608Metric', document)
+        smd.proto.id.library_nickname, smd.proto.id.entry_name = 'own', 'R_wide'
+        smd.pads[0].padstack.copper_layers[0].size.x += 300000
+        k.save_library_footprint(smd)
+        back = k.get_library_footprint('own:R_wide', document)
+        ok('changed and saved under a new name: read back as changed, without a reload',
+           back.pads[0].padstack.copper_layers[0].size.x == smd.pads[0].padstack.copper_layers[0].size.x
+           and 'R_wide' in {n.name for n in k.get_library_footprints(['own'])})
+        refused('saved again without `overwrite`', lambda: k.save_library_footprint(smd, overwrite=False))
+
+        new = Footprint()
+        new.proto.id.library_nickname, new.proto.id.entry_name = 'own', 'NEW'
+        pad = Pad()
+        pad.number = '1'
+        pad.pad_type = bt.PT_SMD
+        pad.padstack.type = bt.PST_NORMAL
+        pad.padstack.layers = [bt.BL_F_Cu, bt.BL_F_Paste, bt.BL_F_Mask]
+        pad.padstack.copper_layers[0].shape = bt.PSS_RECTANGLE
+        pad.padstack.copper_layers[0].size = Vector2.from_xy(MM, 2 * MM)
+        new.add_item(pad)
+        k.save_library_footprint(new)
+        text = read(f'{own}/NEW.kicad_mod').decode()
+        ok('made anew: saved with its pad, the reference REF** and its name as the value',
+           '(pad "1" smd rect' in text and '(property "Reference" "REF**"' in text and '(property "Value" "NEW"' in text, text[:500])
+
+        k.delete_library_footprint('own:R_wide')
+        ok('deleted: its file is gone, and it is not listed',
+           not os.path.exists(f'{own}/R_wide.kicad_mod') and 'R_wide' not in {n.name for n in k.get_library_footprints(['own'])})
+        refused('deleted again', lambda: k.delete_library_footprint('own:R_wide'))
+        smd.proto.id.library_nickname = 'Resistor_SMD'
+        refused('a library that cannot be written', lambda: k.save_library_footprint(smd))
+        smd.proto.id.library_nickname = 'own'
+        os.chmod(own, 0o555)
+        refused('  one that cannot at the moment', lambda: k.save_library_footprint(smd))
+        os.chmod(own, 0o755)
+        ok('  is still as its files', 'R_wide' not in {n.name for n in k.get_library_footprints(['own'])}
+           and not os.path.exists(f'{own}/R_wide.kicad_mod'))
+        refused('a library that is not there', lambda: k.delete_library_footprint('nothing:R_wide'))
+
+
+def first_library_requests(project):
+    """Each library request, of either kind, as the first one after the start: with the project open and no document of it, and
+    with both"""
+    lib, project_scope = kicad.LibraryType, kicad.LibraryTableScope.LTS_PROJECT
+
+    def prepare(h):
+        for kind, uri in (('sym', 'made.kicad_sym'), ('fp', 'made.pretty')):
+            table = read(f'{h.dir}/{kind}-lib-table').decode()
+            row = f'\t(lib (name "made") (type "KiCad") (uri "${{KIPRJMOD}}/{uri}") (options "") (descr ""))\n'
+            write(f'{h.dir}/{kind}-lib-table', table.replace('(version 7)\n', '(version 7)\n' + row).encode())
+
+    def copies(h):
+        """What the deletions delete"""
+        fp = glob.glob(f'{h.dir}/libs/pic_programmer_fp.pretty/*.kicad_mod')[0]
+        write(f'{h.dir}/libs/pic_programmer_fp.pretty/COPY.kicad_mod', re.sub(rb'^\(footprint "[^"]*"', b'(footprint "COPY"', read(fp)))
+        path = own_library(h.dir)[1]
+        text = read(path).decode()
+        first = re.search(r'\n\t\(symbol "([^"]+)"', text)[1]
+        whole = re.search(r'\n\t\(symbol "' + re.escape(first) + r'".*?\n\t\)', text, re.S)[0]
+        write(path, text.replace(whole, whole + re.sub(rf'"{re.escape(first)}(_\d_\d)?"', r'"COPY\1"', whole), 1).encode())
+
+    with Headless(project, 'board', prepare=prepare) as h:
+        symbols = own_library(h.dir)[0]
+        h.kicad.open_document(h.schematic, DocumentType.DOCTYPE_SCHEMATIC)
+        document = h.kicad.get_board().document
+        symbol_name = str(h.kicad.get_library_symbols([symbols])[0])
+        footprint_name = str(h.kicad.get_library_footprints(['footprints'])[0])
+        symbol = h.kicad.get_library_symbol(symbol_name, document)
+        footprint = h.kicad.get_library_footprint(footprint_name, document)
+    symbol.proto.id.entry_name = footprint.proto.id.entry_name = 'COPY'
+    requests = {
+        'get_library_symbols': lambda k: len(k.get_library_symbols([symbols])) > 0,
+        'get_library_footprints': lambda k: len(k.get_library_footprints(['footprints'])) > 0,
+        'get_library_symbol': lambda k: bool(k.get_library_symbol(symbol_name)),
+        'get_library_footprint': lambda k: bool(k.get_library_footprint(footprint_name)),
+        'reload_library symbols': lambda k: k.reload_library(lib.LT_SYMBOL, project_scope, [symbols]) or True,
+        'reload_library footprints': lambda k: k.reload_library(lib.LT_FOOTPRINT, project_scope, ['footprints']) or True,
+        'create_library symbols': lambda k: k.create_library(lib.LT_SYMBOL, project_scope, 'made') or True,
+        'create_library footprints': lambda k: k.create_library(lib.LT_FOOTPRINT, project_scope, 'made') or True,
+        'save_library_symbol': lambda k: k.save_library_symbol(symbol) or True,
+        'save_library_footprint': lambda k: k.save_library_footprint(footprint) or True,
+        'delete_library_symbol': lambda k: k.delete_library_symbol(f'{symbols}:COPY') or True,
+        'delete_library_footprint': lambda k: k.delete_library_footprint('footprints:COPY') or True,
+    }
+    for opened in (False, True):
+        for name, request in requests.items():
+            what = f'{"both documents open" if opened else "the project alone open"}: {name}, the first library request'
+            with Headless(project, 'board' if opened else None, prepare=prepare) as h:
+                if opened:
+                    h.kicad.open_document(h.schematic, DocumentType.DOCTYPE_SCHEMATIC)
+                else:
+                    h.kicad.open_document(h.project, DocumentType.DOCTYPE_PROJECT)
+                copies(h)
+                try:
+                    ok(what, request(h.kicad))
+                except ApiError as e:
+                    ok(what, False, e)
+
+
+def new_project(project):
+    """A document of another project while one is open: refused, and KiCad goes on. After closing all, a new project"""
+    with Headless(project, 'board', malloc=True) as h:
+        k = h.kicad
+        k.open_document(h.schematic, DocumentType.DOCTYPE_SCHEMATIC)
+        os.makedirs(f'{h.scratch}/new')
+        for path, kind in ((f'{h.scratch}/new/tile.kicad_sch', DocumentType.DOCTYPE_SCHEMATIC),
+                           (f'{h.scratch}/new/tile.kicad_pcb', DocumentType.DOCTYPE_PCB),
+                           (f'{h.dir}/other.kicad_sch', DocumentType.DOCTYPE_SCHEMATIC)):
+            try:
+                ok(f'create_document {os.path.relpath(path, h.scratch)} while {os.path.basename(h.project)} is open: refused',
+                   False, k.create_document(path, kind))
+            except ApiError as e:
+                ok(f'create_document {os.path.relpath(path, h.scratch)} while {os.path.basename(h.project)} is open: refused, '
+                   'saying what to do', 'CloseAllDocuments' in str(e), e)
+        before = read(h.schematic)
+        refused('create_document of the open schematic, which is there', lambda: k.create_document(h.schematic, DocumentType.DOCTYPE_SCHEMATIC))
+        k.get_schematic().save()
+        ok('  it is as it was', read(h.schematic) == before)
+        ok('  the board and the schematic still answer', k.get_board().get_footprints() and k.get_schematic().get_symbols())
+        ok('  still open', [len(k.get_open_documents(t)) for t in (DocumentType.DOCTYPE_PCB, DocumentType.DOCTYPE_SCHEMATIC)] == [1, 1])
+        k._client.send(project_commands.CloseAllDocuments(), Empty)
+        kinds = (DocumentType.DOCTYPE_PCB, DocumentType.DOCTYPE_SCHEMATIC, DocumentType.DOCTYPE_FOOTPRINT, DocumentType.DOCTYPE_SYMBOL)
+        try:
+            ok('all closed: no document of any kind open', all(not k.get_open_documents(t) for t in kinds))
+        except ApiError as e:
+            ok('all closed: no document of any kind open', False, e)
+        for path, kind in ((f'{h.scratch}/new/tile.kicad_sch', DocumentType.DOCTYPE_SCHEMATIC),
+                           (f'{h.scratch}/new/tile.kicad_pcb', DocumentType.DOCTYPE_PCB)):
+            made = k.create_document(path, kind)
+            ok(f'all closed: create_document {os.path.relpath(path, h.scratch)}', made.project.name == 'tile', made)
+        k.get_board().save()
+        k.get_schematic().save()
+        ok('  both saved, and the project file', all(os.path.exists(f'{h.scratch}/new/tile.{e}') for e in ('kicad_sch', 'kicad_pcb', 'kicad_pro')),
+           os.listdir(f'{h.scratch}/new'))
+        s = k.get_schematic()
+        s.create_items(new_sheet('PART', 'part.kicad_sch', 100, 100))
+        inside = s.for_sheet(next(i for i in s.iter_sheets() if i.name == 'PART'))
+        text = SchematicText()
+        text.value = 'INSIDE'
+        inside.create_items(text)
+        s.save()
+        ok('a new sheet on a new file in the new project: saved', b'INSIDE' in read(f'{h.scratch}/new/part.kicad_sch')
+           if os.path.exists(f'{h.scratch}/new/part.kicad_sch') else False, os.listdir(f'{h.scratch}/new'))
+        k._client.send(project_commands.CloseAllDocuments(), Empty)
+        k.open_document(f'{h.scratch}/new/tile.kicad_sch', DocumentType.DOCTYPE_SCHEMATIC)
+        ok('  opened again: the sheet is there', [i.name for i in k.get_schematic().iter_sheets()][1:] == ['PART'],
+           [i.name for i in k.get_schematic().iter_sheets()])
+
+        # Libraries of its own: a table, a library made, a footprint saved into it
+        for kind, uri in ((kicad.LibraryType.LT_FOOTPRINT, '${KIPRJMOD}/tile.pretty'), (kicad.LibraryType.LT_SYMBOL, '${KIPRJMOD}/tile.kicad_sym')):
+            entry = library_types.LibraryTableEntry(nickname='tile', uri=uri, type=kind, plugin_type='KiCad')
+            k.add_library_table_entry(entry, kicad.LibraryTableScope.LTS_PROJECT)
+            k.create_library(kind, kicad.LibraryTableScope.LTS_PROJECT, 'tile')
+        footprint = k.get_library_footprint('Resistor_SMD:R_0603_1608Metric')
+        footprint.proto.id.library_nickname, footprint.proto.id.entry_name = 'tile', 'R_mine'
+        k.save_library_footprint(footprint)
+        ok('  libraries of its own made, a footprint saved into one', os.path.exists(f'{h.scratch}/new/tile.kicad_sym')
+           and os.path.exists(f'{h.scratch}/new/tile.pretty/R_mine.kicad_mod'), os.listdir(f'{h.scratch}/new'))
+        k._client.send(project_commands.CloseAllDocuments(), Empty)
+        k.open_document('Resistor_SMD:R_0603_1608Metric', DocumentType.DOCTYPE_FOOTPRINT)
+        refused('a footprint open without a project: a board of a project refused', lambda: k.open_document(h.board, DocumentType.DOCTYPE_PCB))
+        refused('  a new board too', lambda: k.create_document(f'{h.scratch}/new/tile.kicad_pcb', DocumentType.DOCTYPE_PCB))
+        ok('  the footprint still answers', len(k.get_open_documents(DocumentType.DOCTYPE_FOOTPRINT)) == 1)
+        k._client.send(project_commands.CloseAllDocuments(), Empty)
+        k.open_document(h.board, DocumentType.DOCTYPE_PCB)
+        ok('  all closed: the board opens', len(k.get_board().get_footprints()) > 0)
 
 
 def copies(project):

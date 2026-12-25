@@ -26,7 +26,7 @@ There are two parts:
 
 1. **A patched KiCad.** KiCad 11 (in development) has an API for other programs. It was missing a lot of what this needs: telling what is
    selected, undo that fits in with yours, drawing wires the way the editor does, taking pictures. We added that, on
-   [a branch of our own](https://github.com/xl0/kicad-source-mirror/tree/next). A stock KiCad won't do.
+   [a branch of our own](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad). A stock KiCad won't do.
 2. **A skill for the agent**, in [`skills/kicad`](skills/kicad/SKILL.md): instructions, and one command, `kc`. Any agent that can
    read a file and run a command can use it. It was made with Claude Code.
 3. **A second skill for the physics**, in [`skills/kicad-physics`](skills/kicad-physics/SKILL.md): the impedance of tracks and pairs,
@@ -78,17 +78,17 @@ symbol and footprint libraries. There are no ready-made packages, so KiCad is bu
 ```bash
 git clone https://github.com/xl0/lovely-kicad-agent
 cd lovely-kicad-agent
-git clone --depth 1 --branch next https://github.com/xl0/kicad-source-mirror kicad-next
+git clone --depth 1 --branch lovely-kicad https://github.com/xl0/kicad-source-mirror kicad-lovely
 git clone --branch agent https://github.com/xl0/kicad-python
 
 # where your libraries are: the directory that has symbols/ and footprints/
 export KICAD_LIBRARY_DATA=/usr/share/kicad
 
-build/build.sh kicad-next next          # --jobs N; the default is 8
+build/build.sh kicad-lovely lovely-kicad          # --jobs N; the default is 8
 ```
 
 The first build is long: 11 minutes on a server with 40 jobs, so expect much more on a laptop. Later ones only build what changed. The
-result is in `dist/next`; nothing is installed on your system. More in [`build/README.md`](build/README.md).
+result is in `dist/lovely-kicad`; nothing is installed on your system. More in [`build/README.md`](build/README.md).
 
 **2. Set up the skill**
 
@@ -103,7 +103,7 @@ ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
 
 **3. Switch it on in KiCad**
 
-Start `dist/next/bin/kicad`, open *Preferences > Plugins* and tick:
+Start `dist/lovely-kicad/bin/kicad`, open *Preferences > Plugins* and tick:
 
 - **Enable KiCad API**: needed for everything here.
 - **Connect coding agents**: optional, for Claude Code. Type `/ide` there and pick KiCad. Your selection then reaches the agent with each
@@ -162,5 +162,5 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 ## License
 
 This repository is under the [MIT license](LICENSE). KiCad and our changes to it are under the GPL, version 3 or later. The board in the pictures is
-[StickHub](https://github.com/xl0/kicad-source-mirror/tree/next/demos/stickhub) by [Stefan Hamminga](https://rbts.co), one of KiCad's demo projects, under CC BY-NC-SA 4.0; so are
+[StickHub](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad/demos/stickhub) by [Stefan Hamminga](https://rbts.co), one of KiCad's demo projects, under CC BY-NC-SA 4.0; so are
 the pictures.

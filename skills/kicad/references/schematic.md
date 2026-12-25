@@ -76,23 +76,22 @@ put a label on it.
 
 ## Own symbols
 
-KiCad's API saves a symbol into a library of the project's table, and the library file must exist. Changes go into the library
-at once and no undo takes them back. The symbol is then there for `e.place('mine:TWO', ...)`, `kc describe mine:TWO`, `kc lib 'mine:*'`.
+KiCad's API saves a symbol into a library of the project's table. Changes go into the library at once and no undo takes them back.
+The symbol is then there for `e.place('mine:TWO', ...)`, `kc describe mine:TWO`, `kc lib 'mine:*'`.
 
-    import os
     from kipy.common_types import LibraryTableEntry
     from kipy.geometry import Vector2
     from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
     from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
     from kipy.schematic_types import SchematicPin, SchematicSymbol
-    here = os.path.dirname(session.project)        # the project's directory
-    open(f'{here}/mine.kicad_sym', 'w').write('(kicad_symbol_lib (version 20241209) (generator "kc"))\n')   # a library with nothing in it
     row = LibraryTableEntry()
     row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.kicad_sym', T.LT_SYMBOL
-    session.client.add_library_table_entry(row, S.LTS_PROJECT)      # writes the project's sym-lib-table
+    session.client.add_library_table_entry(row, S.LTS_PROJECT)      # writes the project's sym-lib-table; once
+    session.client.create_library(T.LT_SYMBOL, S.LTS_PROJECT, 'mine')       # makes the file; once
     new = SchematicSymbol()                                         # from nothing: a body (`SchematicGraphicShape`) is more of the same
     new.proto.id.library_nickname, new.proto.id.entry_name = 'mine', 'TWO'
     new.reference_field.text.value, new.value_field.text.value = 'U', 'TWO'
+    new.footprint_field.text.value = 'mine:MIC_SOUNDHOLE'           # optional
     for number, y, kind in ('1', -2.54, E.EPT_INPUT), ('2', 2.54, E.EPT_TRISTATE):
         pin = SchematicPin()                                        # position and length in nm, in the symbol's own frame, y up
         pin.number, pin.name, pin.electrical_type, pin.length, pin.position = number, 'P' + number, kind, 2540000, Vector2.from_xy(-5080000, round(y * 1e6))
@@ -130,7 +129,21 @@ The sheet's side of it is a pin on the symbol (add it in the root sheet's block,
     sheet.pins = [*sheet.pins, pin]
     with sch.edit('Sheet pin') as e: e.update(sheet)
 
-A new project (`create_document` in KiCad's API) is not ready yet: ask the person to make it.
+## A new project
+
+In a KiCad without a window (a person's KiCad: ask them). Save what is open first; the new project's directory is made too.
+
+    from google.protobuf.empty_pb2 import Empty
+    from kipy.proto.common.commands.project_commands_pb2 import CloseAllDocuments
+    from kipy.proto.common.types.base_types_pb2 import DocumentType as D
+    c = session.client
+    c._client.send(CloseAllDocuments(), Empty)                  # another project's documents are in the way: refused otherwise
+    c.create_document('/work/second/second.kicad_sch', D.DOCTYPE_SCHEMATIC)
+    c.create_document('/work/second/second.kicad_pcb', D.DOCTYPE_PCB)
+    c.get_schematic().save(); c.get_board().save()              # now the files and `second.kicad_pro` are there
+
+`sch` and `pcb` of that script are the old project's and gone: go on in a new `kc` in `/work/second` (`kc start`, then as always). A project has
+libraries of its own: those of `mine` are not in the new one (add their rows again, copy `mine.pretty` and `mine.kicad_sym`).
 
 ## Reading
 

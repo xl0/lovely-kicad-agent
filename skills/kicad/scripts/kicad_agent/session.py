@@ -35,7 +35,7 @@ from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, Library
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
 if not hasattr(editor_commands_pb2, 'GetChangesSince'):
-    sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `next`')
+    sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `lovely-kicad`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
 CLIENT = 'kicad-agent'  # one name for all our clients: KiCad lets a name hold one commit at a time, so they queue up
@@ -721,6 +721,8 @@ def describe(item):
     if getattr(text, 'value', None):
         return text.value
     kind = type(item).__name__.replace('Schematic', '').replace('Line', 'wire').replace('Board', '').lower()
+    if kind == 'sheetsymbol':
+        return f'sheet {item.name_field.text.value} ({item.filename_field.text.value}) {item.position.x / 1e6:g},{item.position.y / 1e6:g}'
     layers = [item.layer] if getattr(item, 'layer', 0) else list(getattr(item, 'layers', []))
     words = [kind, *(repr(item.value) for _ in [0] if kind == 'text' and hasattr(item, 'attributes')), *(net.name for net in [getattr(item, 'net', None)] if net),
              *(BoardLayer.Name(l)[3:].replace('_', '.') for l in layers if isinstance(l, int))]

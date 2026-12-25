@@ -4,7 +4,7 @@
     skills/kicad/.venv/bin/python agent-loop/files_test.py PREFIX [--source TREE] [--only NAME,...] [--jobs N] [--seed N]
                                                            [--keep]
 
-PREFIX is an installed KiCad (dist/next). The scenarios are the functions of files/scenarios.py. Each opens KiCad's windows
+PREFIX is an installed KiCad (dist/lovely-kicad). The scenarios are the functions of files/scenarios.py. Each opens KiCad's windows
 in a bed of its own (bed.py), on a scratch copy of one of KiCad's demos. The Python bindings are generated from the
 api/proto of the KiCad source TREE, and files/preload.c is compiled, both into the scratch directory. A line per scenario;
 what it checked follows if it failed. Those that need another branch are skipped on a build without it.

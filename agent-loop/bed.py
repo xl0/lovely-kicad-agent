@@ -23,7 +23,7 @@ number run at once. Nothing here but `watch` touches the user's display, setting
 A person can watch a bed and take part; closing the viewer leaves the bed alone. While the agent clicks or types, theirs is
 ignored and the screen says so (bed_control.py). `shot` leaves out the agent's pointer unless --pointer; `film` has it.
 
-KiCad comes from $KICAD_AGENT_PREFIX (default: dist/next of this repository), as in the skill.
+KiCad comes from $KICAD_AGENT_PREFIX (default: dist/lovely-kicad of this repository), as in the skill.
 Runs on the system's python3 for Xlib and PIL. Importable: Bed(name) has the same verbs.
 """
 import argparse
@@ -47,7 +47,7 @@ from Xlib.ext import xtest
 from Xlib.protocol import event
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-PREFIX = os.environ.get('KICAD_AGENT_PREFIX') or f'{REPO}/dist/next'
+PREFIX = os.environ.get('KICAD_AGENT_PREFIX') or f'{REPO}/dist/lovely-kicad'
 SKILL = f'{REPO}/skills/kicad/scripts/kc'
 BEDS = os.environ.get('KICAD_BEDS') or f'{tempfile.gettempdir()}/kicad-beds-{os.getuid()}'
 

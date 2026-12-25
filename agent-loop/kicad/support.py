@@ -224,11 +224,20 @@ class Headless(Scratch):
                 time.sleep(0.1)
 
     def __exit__(self, *_):
-        code = self.process.poll()
+        # One that the last request killed may still be dying: an answer first, else its end
+        try:
+            self.kicad.ping()
+            answered = True
+        except Exception:
+            answered = False
+        try:
+            code = self.process.poll() if answered else self.process.wait(10)
+        except subprocess.TimeoutExpired:
+            code = 'none, and no answer'
         self.process.terminate()
         self.process.wait(30)
         said = read(self.log.name).decode(errors='replace')
         self.log.close()
         ok('KiCad lived to the end, without a complaint about memory',
-           code is None and not re.search('corrupt|invalid pointer|assert', said), f'exit code {code}: {said[-300:]}')
+           answered and code is None and not re.search('corrupt|invalid pointer|assert', said), f'exit code {code}: {said[-300:]}')
         super().__exit__()

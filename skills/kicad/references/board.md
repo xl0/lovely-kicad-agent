@@ -47,16 +47,25 @@ The project's net classes and the board's stackup are not edits: no undo, so kee
 Net classes live in the project's `.kicad_pro`, which KiCad writes with its other files.
 `e.track` and `e.via` take the width and size of the net's class as it is then.
 
-    from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
+    from kipy.project_types import NetClass, NetClassAssignments, NetClassPatternAssignment
     project = pcb.api.get_project()
     for c in project.get_net_classes(): print(c.name, c.track_width, c.clearance, c.via_diameter, c.via_drill)    # nm
     power = next(c for c in project.get_net_classes() if c.name == 'POWER')
     power.track_width = 600000
     project.set_net_classes([power])                         # merges by name; the Default class is 'Default'
+    clock = NetClass(proto=type(power.proto)())              # a new class: a copy of one (not `NetClass(proto=power.proto)`: that is the same object)
+    clock.proto.CopyFrom(power.proto)
+    clock.proto.name, clock.priority, clock.track_width = 'CLOCK', 1, 300000     # `name` has no setter; the lower priority number wins
+    project.set_net_classes([clock])
     rule = NetClassPatternAssignment()
     rule.pattern, rule.netclass = '/DATA*', 'POWER'          # an empty netclass removes the pattern
     project.set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
     pcb.api.get_netclass_for_nets(pcb.api.get_nets())        # {net name: NetClass}, what applies after all of it
+
+`get_netclass_for_nets` gives, for a net with an assignment, a merged class named `Effective for net: NAME`: the values are the ones that
+apply (clearance, track width, ... taken from the classes by priority), and `constituents` names the classes that went into it, the winning
+one first, `Default` last: `c.constituents[0] if c.constituents else c.name` is the class that applied. A net with none has `Default`
+itself, `constituents` None.
 
 Net classes that the schematic gives by a directive label are not in `get_net_class_assignments`, but in `get_netclass_for_nets`.
 The stackup (layers, thicknesses, materials): a dielectric's thickness is in two places, change both:
@@ -68,27 +77,63 @@ The stackup (layers, thicknesses, materials): a dielectric's thickness is in two
 
 ## Own footprints
 
-KiCad's API cannot save a footprint yet; this is the stopgap until it can. A footprint is a `.kicad_mod` file in a `.pretty` folder, and the
-folder is a library in the project's table.
+Footprints are saved into a library of the project's table, which must exist (`create_library` makes it, once). In the person's KiCad,
+a new row in the footprint table makes their DRC say "library not enabled" (`lib_footprint_issues`) for the board's other libraries: a fault of
+KiCad's, not yet mended; tell them, and do it in a KiCad without a window if you can. The change is in
+KiCad and in the file at once, no reload; no undo takes it back. Then `mine:MIC` is a footprint like the others.
 
-1. Make `mine.pretty` in the project's directory and write `mine.pretty/PAD2.kicad_mod` in it (start from a stock footprint's file: the
-   libraries' `.pretty` folders have them).
-2. Add the library, once (it writes the project's `fp-lib-table`):
+    from kipy.common_types import LibraryTableEntry
+    from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
+    row = LibraryTableEntry()
+    row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.pretty', T.LT_FOOTPRINT
+    session.client.add_library_table_entry(row, S.LTS_PROJECT)       # writes the project's fp-lib-table
+    session.client.create_library(T.LT_FOOTPRINT, S.LTS_PROJECT, 'mine')    # makes mine.pretty
 
-       kc py <<'EOF'
-       from kipy.common_types import LibraryTableEntry
-       from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
-       row = LibraryTableEntry()
-       row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.pretty', T.LT_FOOTPRINT
-       session.client.add_library_table_entry(row, S.LTS_PROJECT)
-       EOF
-3. `kc lib --footprints 'mine:*'` lists what it has. In a KiCad without a window do it before any reload: until some lookup of footprints
-   was made, "nobody to answer ReloadLibrary". (Symbols likewise: `kc lib 'mine:*'`.)
-4. After a change of a file, `session.client.reload_library(T.LT_FOOTPRINT, S.LTS_PROJECT, ['mine'])`, then `session.client.wait_for_libraries()`. A
-   changed file was seen without it in a test; the reload makes sure.
+From a stock one with other sizes: read it, change it, save it under another name. Its items lie at the origin, unturned, in mm * 1e6.
 
-`mine:PAD2` is then a footprint like the others: `e.set('R1', footprint='mine:PAD2')` in the schematic, `kc sync`; look at it on the board.
-Custom pads, rings of copper and paste arcs written in the file came out right, at 0 and at 37 degrees.
+    from kipy.board_types import Pad
+    from kipy.geometry import Vector2
+    fp = session.client.get_library_footprint('Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical', pcb.api.document)   # a library of the table
+    fp.proto.id.library_nickname, fp.proto.id.entry_name = 'mine', 'PinHeader_1x02_drill1.2'
+    for p in (i for i in fp.items if isinstance(i, Pad)):
+        p.padstack.drill.diameter = Vector2.from_xy(1200000, 1200000)
+        for layer in p.padstack.copper_layers: layer.size = Vector2.from_xy(2000000, 2000000)
+    session.client.save_library_footprint(fp)             # overwrite=False: refuses if it is there; delete_library_footprint('mine:NAME')
+
+From nothing: a microphone with a 0.6 mm hole at the origin, a ring of copper, three pads and paste arcs.
+
+    import math
+    from kipy.board_types import BoardArc, BoardCircle, BoardLayer as L, Footprint, Pad
+    from kipy.geometry import Vector2
+    from kipy.proto.board.board_types_pb2 import PadStackShape as Shape, PadType
+    nm = lambda v: round(v * 1e6)
+    at = lambda x, y: Vector2.from_xy(nm(x), nm(y))
+    def pad(number, kind, x, y, size, drill=None, layers=(L.BL_F_Cu, L.BL_F_Paste, L.BL_F_Mask)):
+        p = Pad()
+        p.number, p.pad_type, p.position = number, kind, at(x, y)
+        p.padstack.layers = list(layers)
+        for layer in p.padstack.copper_layers: layer.shape, layer.size = Shape.PSS_CIRCLE, at(*size)
+        if drill: p.padstack.drill.diameter = at(drill, drill)
+        return p
+    mic = Footprint()
+    mic.proto.id.library_nickname, mic.proto.id.entry_name = 'mine', 'MIC_SOUNDHOLE'
+    mic.add_item(pad('', PadType.PT_NPTH, 0, 0, (0.6, 0.6), drill=0.6, layers=(L.BL_F_Cu, L.BL_B_Cu)))
+    for number, (x, y) in {'1': (-1.5, -1.5), '2': (1.5, -1.5), '3': (0, 1.7)}.items():
+        mic.add_item(pad(number, PadType.PT_SMD, x, y, (0.8, 0.8)))
+    ring = BoardCircle()                                   # a shape on copper has no net: a pad, if it is to have one
+    ring.layer, ring.center, ring.radius_point = L.BL_F_Cu, at(0, 0), at(1.1, 0)
+    ring.attributes.stroke.width = nm(0.5)
+    mic.add_item(ring)
+    for a in (200, 20):                                    # paste arcs: start, a point on it, end
+        arc = BoardArc()
+        arc.layer = L.BL_F_Paste
+        arc.start, arc.mid, arc.end = (at(1.1 * math.cos(math.radians(d)), 1.1 * math.sin(math.radians(d))) for d in (a - 40, a, a + 40))
+        arc.attributes.stroke.width = nm(0.2)
+        mic.add_item(arc)
+    session.client.save_library_footprint(mic)
+
+Reference and value are `REF**` and the name unless the footprint has those fields. Use it: `e.set('MK1', footprint='mine:MIC_SOUNDHOLE')`
+in the schematic, `kc sync`, move it (also at 37 degrees), `kc look MK1`, `kc drc`. A footprint that the footprint editor holds unsaved is refused.
 
 ## Reading
 

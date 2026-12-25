@@ -1,7 +1,7 @@
 #!/bin/bash
 # Everything that tries out a built KiCad, before a merged branch is published: safety checks, an agent beside a person,
 # files that change under it, /ide, the skill.
-#   agent-loop/all.sh [--here] BUILD SOURCE [LOGS] [SUITE...]      dist/next and the tree it was built from
+#   agent-loop/all.sh [--here] BUILD SOURCE [LOGS] [SUITE...]      dist/lovely-kicad and the tree it was built from
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,

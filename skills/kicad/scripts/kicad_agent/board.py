@@ -273,11 +273,18 @@ class Board(Document):
         result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
         lines = [l for l in dict.fromkeys(result.report.splitlines()) if l.strip() and not l.startswith(('Processing', 'Total'))]
         if not verbose:
-            added = [m[1] for l in lines if (m := re.match(r'Add(?:ed)? (\S+) \(footprint', l))]
-            about = lambda l: (m := re.match(r'(?:Update|Connect|Remove|Disconnect)(?:d)? (\S+) |Change(?:d)? REF\*\* reference designator to (\S+?)\.?$', l)) and (m[1] or m[2])
-            routine = [l for l in lines if about(l) in added]
+            # KiCad's wordings (board_netlist_updater.cpp), "Add" in a dry run and "Added" in a real one: VERB[d] REF what...; REF is first
+            add = lambda l: re.match(r'Add(?:ed)? (\S+) \(footprint', l)
+            new_ref = {m[1] for l in lines if (m := add(l))}
+            of = lambda l: (m := re.match(r'(?:Add|Update|Connect|Reconnect|Disconnect|Remove|Change)(?:ed|d)? (?:REF\*\* reference designator to )?(\S+?)\.?(?: |$)', l)) and m[1]
+            nets = [m[1] for l in lines if (m := re.match(r'Add(?:ed)? net (.*)\.$', l))]
+            routine = [l for l in lines if not add(l) and of(l) in new_ref]
             filed = [l for l in lines if re.match(r'Update(?:d)? \S+ (sheetname|sheetfile|unit metadata)', l) and l not in routine]
-            lines = [l for l in lines if l not in routine and l not in filed]
+            adds = [l for l in lines if add(l)]
+            lines = [l for l in lines if l not in routine and l not in filed and l not in adds and not re.match(r'Add(?:ed)? net ', l)]
+            lines += adds
+            if nets:
+                lines.append(f'{len(nets)} new nets: {" ".join(nets[:30])}{" ..." if len(nets) > 30 else ""}')
             if routine:
                 lines.append(f'{len(routine)} lines about the fields and pins of the new parts left out, `--verbose` has them')
             if filed:

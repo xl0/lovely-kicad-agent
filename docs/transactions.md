@@ -1,6 +1,6 @@
 # Transactions instead of open commits
 
-Design. Steps 1 and 2 are built in branch `transact`; `editor_commands.proto` there has the messages as they became. Based on `next` b97515f374 and on `files` (auto-reload, autosave), which goes into `next` first.
+Design. Steps 1 and 2 are built in branch `transact`; `editor_commands.proto` there has the messages as they became. Based on `next` b97515f374 and on `files` (auto-reload, autosave), which goes into `lovely-kicad` first.
 
 Today a client's commit stays open over many requests, and a person's edits, undo, saving and reloads get in between.
 Instead:

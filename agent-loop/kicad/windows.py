@@ -11,7 +11,7 @@ import time
 
 from support import REPO, ApiError, Scratch, bed, note, ok, own_library, part, read, refused, same  # first: it finds kipy
 
-from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, dropped, shifted
+from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, dropped, new_sheet, shifted
 from kipy import KiCad
 from kipy.board_types import BoardText, Group, Track
 from kipy.geometry import Vector2
@@ -376,6 +376,72 @@ def libraries(project):
         w.no_dialog('Choose Symbol')
         k.save_library_symbol(symbol)
         ok('  closed: written', any('COPY' in str(n) for n in k.get_library_symbols([library])))
+
+
+def library_footprints(project):
+    """Footprints written to and deleted from a library that the footprint editor shows: one it holds unsaved changes to is left
+    alone. No editor but that one is open; library requests of both kinds are answered as the first"""
+    with window(project) as w:
+        k = w.kicad
+        for kind in (LibraryType.LT_SYMBOL, LibraryType.LT_FOOTPRINT):
+            what = 'symbols' if kind == LibraryType.LT_SYMBOL else 'footprints'
+            try:
+                k.reload_library(kind, LibraryTableScope.LTS_PROJECT)
+                ok(f'reload_library {what}, the first library request', True)
+            except ApiError as e:
+                ok(f'reload_library {what}, the first library request', False, e)
+        library = f'{os.path.dirname(w.project)}/libs/pic_programmer_fp.pretty'
+        name = str(k.get_library_footprints(['footprints'])[0])
+        path = f'{library}/{name.split(":")[1]}.kicad_mod'
+        footprint = k.get_library_footprint(name)
+        text = BoardText()
+        text.value, text.layer = 'SAVED', bt.BL_F_Fab
+        footprint.add_item(text)
+
+        k.open_editor(FOOTPRINT)
+        k.open_library_item(*name.split(':', 1), DocumentType.DOCTYPE_FOOTPRINT)
+        k.save_library_footprint(footprint)
+        ok('saved while the footprint editor shows it, unchanged', b'"SAVED"' in read(path))
+        shown = lambda word: any(word in str(i.proto) for i in k.get_footprint().get_items(types=[KiCadObjectType.KOT_PCB_TEXT]))
+        w.wait(lambda: shown('SAVED'), 'the editor to show the saved footprint', 10)
+        ok('  the editor shows what was saved', shown('SAVED'))
+
+        edit = BoardText()
+        edit.value, edit.layer = 'EDITED', bt.BL_F_Fab
+        k.get_footprint().create_items(edit)
+        before = read(path)
+        refused('the editor holds unsaved changes to it: saved', lambda: k.save_library_footprint(footprint))
+        refused('  deleted', lambda: k.delete_library_footprint(name))
+        ok('  its file is as it was, and the editor keeps the changes', read(path) == before and shown('EDITED'))
+        k.close_editor(FOOTPRINT, force=True)
+        k.delete_library_footprint(name)
+        ok('the editor closed: deleted', not os.path.exists(path) and name not in map(str, k.get_library_footprints(['footprints'])))
+
+
+def new_sheet_window(project):
+    """A new sheet on a new file beside a person: what is put into it is saved in its file, and two undo steps take it back"""
+    with window(project, SCH) as w:
+        title = 'Schematic Editor'
+        s = w.kicad.get_schematic()
+        s.create_items(new_sheet('PART', 'part.kicad_sch', 300, 400))
+        inside = s.for_sheet(next(i for i in s.iter_sheets() if i.name == 'PART'))
+        text = SchematicText()
+        text.value = 'INSIDE'
+        inside.create_items(text)
+        s.save()
+        folder = os.path.dirname(w.project)
+        path = f'{folder}/part.kicad_sch'
+        ok('a new sheet on a new file, in a window: saved with what was put into it',
+           os.path.exists(path) and b'INSIDE' in read(path), sorted(os.listdir(folder)))
+        ok('  the root sheet names it', b'"part.kicad_sch"' in read(w.project.removesuffix('.kicad_pro') + '.kicad_sch'))
+        w.undo(title)
+        w.undo(title)
+        ok('  two undo steps of the person take the text and the sheet back', all(i.name != 'PART' for i in s.iter_sheets()),
+           [i.name for i in s.iter_sheets()])
+        w.undo(title, redo=True)
+        w.undo(title, redo=True)
+        inside = s.for_sheet(next(i for i in s.iter_sheets() if i.name == 'PART'))
+        ok('  and redo brings both again', any('INSIDE' in str(i.proto) for i in inside.get_items(types=[KiCadObjectType.KOT_SCH_TEXT])))
 
 
 def during_drc(project):

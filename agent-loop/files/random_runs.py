@@ -5,7 +5,7 @@
     agent-loop/files/random_runs.py PREFIX --seed 7 [--take 3,8,9] [--without page,view]        # one that failed, again
     agent-loop/files/random_runs.py --seed 7 --plan                                             # only shows the steps
 
-PREFIX is an installed KiCad that has the branch `files` (dist/next): copy it if a build may replace it meanwhile. Run N has the
+PREFIX is an installed KiCad that has the branch `files` (dist/lovely-kicad): copy it if a build may replace it meanwhile. Run N has the
 seed SEED+N, which decides the demo (always a scratch copy), the setting, whether a second KiCad has the project open too, and
 every step with its choices and pauses, before KiCad starts. So the same seed does the same steps, and more --seconds only
 appends some. What KiCad does between them is up to its timers: a race may need several tries.

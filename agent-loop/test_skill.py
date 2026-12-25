@@ -52,6 +52,11 @@ with sch.edit('Decouple U1') as e:
     c = e.place('Device:C', at='U1.8', by=(15.24, 2.54), pin=1, value='100n', footprint='Capacitor_SMD:C_0603_1608Metric')
     e.wire('U1.8', c.pin(1))
     e.power('GND', c.pin(2))
+with sch.edit('A part on a net of its own', sheet=2) as e:  # a new part with a new net: KiCad reports "Add net", "Connect ... pin"
+    x1, y1, *_ = sch.free(20, 20, near='U1.8')
+    r = e.place('Device:R', at=(round(x1 / 2.54) * 2.54 + 5.08, round(y1 / 2.54) * 2.54 + 5.08), value='10k', footprint='Resistor_SMD:R_0603_1608Metric')
+    e.label('NEWNET', r.pin(1), stub=2.54)
+    e.no_connect(r.pin(2))
 '''
 WIRES = '''
 with sch.edit('Spare pins') as e:
@@ -324,17 +329,15 @@ core.thickness = core.dielectric.layers[0].thickness = thickness
 pcb.api.update_stackup(stackup)
 '''
 OWN = '''
-import os
 from kipy.common_types import LibraryTableEntry
 from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
 from kipy.schematic_types import SchematicPin, SchematicSymbol
-here = os.path.dirname(session.project)
-with open(f'{here}/mine.kicad_sym', 'w') as f: f.write('(kicad_symbol_lib (version 20241209) (generator "kc"))\\n')
 row = LibraryTableEntry()
 row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.kicad_sym', T.LT_SYMBOL
 session.client.add_library_table_entry(row, S.LTS_PROJECT)
+session.client.create_library(T.LT_SYMBOL, S.LTS_PROJECT, 'mine')
 new = SchematicSymbol()
 new.proto.id.library_nickname, new.proto.id.entry_name = 'mine', 'TWO'
 new.reference_field.text.value, new.value_field.text.value = 'U', 'TWO'
@@ -357,6 +360,32 @@ sheet.name_field.text.value, sheet.filename_field.text.value = 'New', 'new.kicad
 with sch.edit('A sheet') as e: e.create(sheet)
 page = [n for n, name, *_ in sch.sheets() if name == 'New'][0]
 with sch.edit('On it', sheet=int(page)) as e: e.place('mine:TWO', at=(50.8, 50.8))
+'''
+FOOT = '''
+from kipy.board_types import BoardLayer as L, Footprint, Pad
+from kipy.common_types import LibraryTableEntry
+from kipy.geometry import Vector2
+from kipy.proto.board.board_types_pb2 import PadStackShape as Shape, PadType
+from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
+row = LibraryTableEntry()
+row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.pretty', T.LT_FOOTPRINT
+session.client.add_library_table_entry(row, S.LTS_PROJECT)
+session.client.create_library(T.LT_FOOTPRINT, S.LTS_PROJECT, 'mine')
+hole = Pad()
+hole.number, hole.pad_type, hole.position = '', PadType.PT_NPTH, Vector2.from_xy(0, 0)
+hole.padstack.layers = [L.BL_F_Cu, L.BL_B_Cu]
+for layer in hole.padstack.copper_layers: layer.shape, layer.size = Shape.PSS_CIRCLE, Vector2.from_xy(600000, 600000)
+hole.padstack.drill.diameter = Vector2.from_xy(600000, 600000)
+mic = Footprint()
+mic.proto.id.library_nickname, mic.proto.id.entry_name = 'mine', 'HOLE'
+mic.add_item(hole)
+session.client.save_library_footprint(mic)
+stock = session.client.get_library_footprint('Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal', pcb.api.document)
+stock.proto.id.library_nickname, stock.proto.id.entry_name = 'mine', 'R_DRILL_1.2'
+for p in (i for i in stock.items if isinstance(i, Pad)): p.padstack.drill.diameter = Vector2.from_xy(1200000, 1200000)
+session.client.save_library_footprint(stock)
+back = session.client.get_library_footprint('mine:R_DRILL_1.2', pcb.api.document)
+print('drills', [p.padstack.drill.diameter.x for p in back.items if isinstance(p, Pad)])
 '''
 CROWD = "with pcb.edit('Crowd R8') as e: e.move('R8', by=(0.8, 0))"  # onto a track: a clearance error, so a marker
 BAD_FOOTPRINT = '''
@@ -443,8 +472,12 @@ def steps(run, step):
     step('sync', 'PCB', lambda: synced.append(kc('sync')))
     says('sync', synced[0], 'to be placed: C8')
     run.check('sync counts what is routine for new parts', 'about the fields and pins of the new parts left out' in synced[0] and 'Updated C8 ' not in synced[0], synced[0])
+    new_lines = [l for l in synced[0].splitlines() if re.match(r'(Connected|Changed|Updated|Reconnected) (REF\*\* \w+ \w+ to )?(C8|R22)\b|Added net', l)]
+    run.check('and no line of KiCad about a new part or net is left, whatever its wording', not new_lines and re.search(r'\d new nets: .*NEWNET', synced[0]), synced[0])
     step('place', 'PCB', lambda: says('place it', kc('py', stdin=PLACE), 'C8 to 173,112'))
-    says('design rules see the open pads', kc('drc', code=None), 'unconnected_items', 'C8.2 [GND]')
+    r = kc('drc', code=None)
+    says('design rules see the open pads', r, 'unconnected_items', 'C8.2 [GND]')
+    run.check('and both ends of the missing line', re.search(r'unconnected_items: .*C8\.2 \[GND\].* at [\d.]+,[\d.]+ to (about )?[\d.]+,[\d.]+', r), r)
     step('route', 'PCB', lambda: says('track and via', kc('py', stdin=ROUTE), '+ via GND'))
     says('and the ground is joined, its zone filled anew', kc('describe', 'GND'), 'routed: all joined')
     r = kc('drc', code=None)
@@ -890,7 +923,9 @@ def headless(out):
         variants(run)
         run.kc('py', stdin="with sch.edit('R1', sheet=1) as e: e.set('R1', value='10K')")  # only the variant differs now
         seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
-        run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheetsymbol 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
+        run.says('own footprints: saved, changed from a stock one', run.kc('py', stdin=FOOT), 'drills [1200000, 1200000]')  # not in a bed: a footprint library added to a table there leaves the board's libraries "not enabled"
+        run.says('and listed', run.kc('lib', '--footprints', 'mine:*'), 'mine:R_DRILL_1.2', 'mine:HOLE')
+        run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
     finally:
         run.kc('stop', '--discard', code=None)

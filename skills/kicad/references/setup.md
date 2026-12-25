@@ -7,7 +7,7 @@ chosen layers and without a window also need `pdftoppm` (poppler-utils).
 
 | Variable | Default | |
 |---|---|---|
-| `KICAD_AGENT_PREFIX` | `dist/next` of the repository this skill really lies in (links are followed) | KiCad's install directory, for `kc start` |
+| `KICAD_AGENT_PREFIX` | `dist/lovely-kicad` of the repository this skill really lies in (links are followed) | KiCad's install directory, for `kc start` |
 | `KICAD_AGENT_PYTHON` | `.venv/bin/python` | another Python with the packages of `uv.lock` |
 | `KICAD_PROJECT` | the project in or above the working directory, else the only one open | as `-p` |
 | `KICAD_API_SOCKET` | every socket in `$TMPDIR/kicad` | talk to this KiCad only |

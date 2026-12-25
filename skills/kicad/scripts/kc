@@ -7,7 +7,7 @@ if [ ! -x "$python" ]; then
     echo "no Python at $python: run 'uv sync --locked --project $(readlink -f "$here/..")', or set KICAD_AGENT_PYTHON" >&2
     exit 1
 fi
-export KICAD_AGENT_PREFIX="${KICAD_AGENT_PREFIX:-$(readlink -m "$here/../../../dist/next")}"
+export KICAD_AGENT_PREFIX="${KICAD_AGENT_PREFIX:-$(readlink -m "$here/../../../dist/lovely-kicad")}"
 if [ ! -d "$KICAD_AGENT_PREFIX/python/kipy" ]; then
     echo "no KiCad with Python bindings at $KICAD_AGENT_PREFIX: set KICAD_AGENT_PREFIX to the install directory of one from build/build.sh" >&2
     exit 1
