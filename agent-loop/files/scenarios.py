@@ -1661,6 +1661,8 @@ def open_editor(r, kind, seconds=3):
         error = str(e)
     r.note(f'{EXTENSION[kind]}: answered after {time.time() - start:.1f} s:', error)
     r.wait(lambda: seen.extend(t for t in dialogs(r) if t not in seen), seconds)
+    # A load's progress window, gone before the answer, can still be listed a moment after it on a busy machine: X is another way
+    seen = [t for t in seen if t in dialogs(r) or not t.startswith(('Load ', 'Create '))]
     for _ in range(5):
         if dialogs(r):
             r.bed.key('Escape', dialogs(r)[-1])

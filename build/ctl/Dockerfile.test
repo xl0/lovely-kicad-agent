@@ -1,0 +1,12 @@
+# What the tests of agent-loop/ need to run a build from dist/ (ctl/test.sh). See ../README.md.
+# KiCad's runtime is the base of the build image (finish.py); the rest is what the tests call.
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgtk-3-0t64 libgl1 libglx0 libegl1 libglu1-mesa libx11-6 libwebkit2gtk-4.1-0 libgl1-mesa-dri librsvg2-common \
+    fonts-dejavu-core fonts-liberation adwaita-icon-theme xfonts-base \
+    python3 python3-xlib python3-pil \
+    tigervnc-standalone-server tigervnc-common xvfb xauth openbox xterm \
+    imagemagick poppler-utils git gcc libc6-dev protobuf-compiler libprotobuf-dev gdb strace iproute2 procps \
+ && rm -rf /var/lib/apt/lists/*
