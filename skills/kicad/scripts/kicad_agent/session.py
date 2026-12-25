@@ -7,6 +7,7 @@ Every connection to KiCad is made here. The rules this file enforces:
 - only `save` writes a project's files, the person's only when they said so (`may_save`);
 - every change of ours is an undo step that `undo` takes back, unless something else changed since (`Steps`).
 """
+import contextlib
 import functools
 import glob
 import hashlib
@@ -51,13 +52,14 @@ class Busy(Problem):
     """KiCad refuses requests while the person is in a dialog or in the middle of a move, and while a check runs."""
 
 
-def client_at(path):
-    """The client for a socket. Its every request waits up to 10 s for a busy KiCad, then raises Busy."""
+def client_at(path, patience=10):
+    """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy."""
     client = KiCad(socket_path=f'ipc://{path}', client_name=CLIENT, timeout_ms=120000)  # DRC, a netlist import, opening an
     send = client._client.send                                                          # editor hold up the answer
+    wait = [patience]
 
     def patient(command, response_type):
-        end = time.time() + 10
+        end = time.time() + wait[0]
         while True:
             try:
                 return send(command, response_type)
@@ -67,12 +69,30 @@ def client_at(path):
                                    'than this skill is for (references/setup.md)', code=e.code) from None
                 if e.code != ApiStatusCode.AS_BUSY:
                     raise
-                if time.time() > end:
+                if time.time() >= end:
+                    wait[0] = 0
+                    try:
+                        doing = in_the_middle_of(client)
+                    finally:
+                        wait[0] = patience
                     raise Busy('KiCad is busy: a check is running, a dialog is open, or the person or another agent is in the middle of '
-                               'something. Nothing was changed; try later') from None
+                               f'something{doing}. Nothing was changed; try later. `kc status` and `kc selection` answer meanwhile') from None
             time.sleep(0.2)
     client._client.send = patient
     return client
+
+
+def in_the_middle_of(client):
+    """', "Route Single Track" is the tool in the board editor' and the like, as far as KiCad says it; else ''."""
+    told = []
+    for name, get in (('board', client.get_board), ('schematic', client.get_schematic)):
+        try:
+            tool = re.search(r'Active tool: (.*)', get().get_view().text)
+        except (ApiError, Busy):
+            continue
+        if tool and tool[1] != 'Select item(s)':
+            told.append(f'{tool[1]!r} is the tool in the {name} editor')
+    return f' ({", ".join(told)})' if told else ''
 
 
 def find_project(given=None):
@@ -97,7 +117,7 @@ def find_project(given=None):
         d = os.path.dirname(d)
 
 
-def running():
+def running(patience=10):
     """[(socket, client, {project: {SCH and PCB, if open}})] of every KiCad that answers."""
     found = []
     paths = glob.glob(f'{SOCKETS}/*.sock')
@@ -107,7 +127,7 @@ def running():
         with socket_module.socket(socket_module.AF_UNIX) as s:
             if s.connect_ex(path):  # left by a KiCad that is gone
                 continue
-        client = client_at(path)
+        client = client_at(path, patience)
         projects = {}
         for kind in (DocumentType.DOCTYPE_PROJECT, SCH, PCB):
             try:
@@ -171,10 +191,29 @@ def connect(project=None):
     raise Problem(f'{project}: not open in any KiCad. `kc start` opens it without a window')
 
 
+def kicads_of_this_user():
+    """The process ids of KiCad programs that this user runs on this machine (not those in other containers)."""
+    found = []
+    for d in glob.glob('/proc/[0-9]*'):
+        try:
+            if os.stat(d).st_uid == os.getuid() and os.path.basename(os.readlink(f'{d}/exe')).removesuffix(' (deleted)') in ('kicad', 'pcbnew', 'eeschema'):
+                found.append(int(d.rpartition('/')[2]))
+        except OSError:  # gone, or not ours to look at
+            continue
+    return found
+
+
+def maybe_other_tmpdir():
+    """What to add to 'locked' if a KiCad of this user runs: that this may only be one in another $TMPDIR (where the API socket is)."""
+    pids = kicads_of_this_user()
+    return (f' A KiCad of this user is running here (process {pids[0]}): it may be that one, with another TMPDIR than this ({tempfile.gettempdir()}), '
+            f'where its API socket would be, or its API is off.') if pids else ''
+
+
 def refusal(project):
     return (f'{project} is locked ({", ".join(map(os.path.basename, locks(project)))}): a KiCad this cannot reach has it, '
-            'and two on the same files overwrite each other. Ask the person to turn on Preferences > Plugins > KiCad API. '
-            'If no KiCad runs (it crashed), they can delete the lock files.')
+            'and two on the same files overwrite each other.' + maybe_other_tmpdir() + ' Ask the person to turn on Preferences > Plugins > KiCad API '
+            '(and where their KiCad runs, which TMPDIR it has: references/setup.md). If no KiCad runs (it crashed), they can delete the lock files.')
 
 
 def version():
@@ -270,6 +309,7 @@ class Session:
         self.headless = os.path.basename(socket).startswith('agent-')
         self.tells = not self.headless  # what happened meanwhile; without a window there is nobody else
         self._documents = {}
+        self._rules_told = False
 
     def open(self):
         """Both editors, where the project has the file."""
@@ -305,11 +345,22 @@ class Session:
                 self.client.get_open_documents(kind)
             except ApiError:
                 print(f'(opening the {"board" if kind == PCB else "schematic"} editor)', file=sys.stderr)
-                self.client.open_editor(EDITOR[kind])
+                end = time.time() + 30
+                while True:  # right after the person closed one, KiCad is not ready for that for a moment
+                    try:
+                        self.client.open_editor(EDITOR[kind])
+                        break
+                    except ApiError as e:
+                        if 'not ready' not in str(e) or time.time() > end:
+                            raise
+                        time.sleep(0.3)
             self._documents[kind] = (Schematic(self, self.client.get_schematic()) if kind == SCH else
                                      Board(self, self.client.get_board()))
             if self.tells:
                 meanwhile(self._documents[kind])
+                if not self._rules_told:  # the project's, not a document's: once
+                    self._rules_told = True
+                    rules_meanwhile(self.project)
         return self._documents[kind]
 
     def libraries(self, kind='symbol'):
@@ -390,6 +441,29 @@ class Document:
 
     def convert(self):
         self._ask(editor_commands_pb2.ConvertDocument(), Empty)
+
+    def left_markers(self, left=None):
+        """Whether a rule check of ours left its markers in the person's editor, which the API can neither read nor delete: they are
+        drawn into every picture of the editor, and only they can clear them. `left` notes that it did (or, False, that a check found
+        nothing and so cleared them). Noted in a file, for this KiCad run."""
+        if self.session.headless:
+            return False
+        self.session.client.ping()  # brings the token, which is another when KiCad was started anew: and its markers are gone
+        key = f'{os.path.realpath(self.session.project)} {self.session.client._client._kicad_token} {self.name}'
+        path = f'{SOCKETS}/markers-{hashlib.sha1(key.encode()).hexdigest()[:10]}'
+        if left is not None:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+            if left:
+                open(path, 'w').close()
+        return os.path.exists(path)
+
+    def markers_told(self):
+        """The line that `erc` and `drc` end with if their markers are in the person's editor, else None."""
+        if self.left_markers():
+            menu = 'Design Rules Checker' if self.name == 'board' else 'Electrical Rules Checker'
+            return (f"(the markers stay in the person's {self.name} editor, as after their own check; Inspect > {menu} > Delete Markers "
+                    'clears them, the API cannot. `kc look` leaves them out)')
 
     def save(self, asked=False):
         """Writes the document to disk; False if there was nothing to write."""
@@ -666,6 +740,47 @@ def meanwhile(document):
               (f'\n  and {len(lines) - 20} changes before these' if len(lines) > 20 else ''), file=sys.stderr)
 
 
+RULE_FILES = {'.kicad_dru': 'custom rules', '.kicad_pro': 'net classes and rule settings'}
+
+
+def rules_digest(path):
+    """What of a project's rules file is the person's to change, as a hash: all of a `.kicad_dru`; of the `.kicad_pro` the net classes and
+    the settings of the checks, not what KiCad writes there by itself (window state, recent paths), which it does whenever it saves."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except FileNotFoundError:
+        return 'none'
+    if path.endswith('.kicad_pro'):
+        try:
+            j = json.loads(data)
+            data = json.dumps([j.get('net_settings'), (j.get('board') or {}).get('design_settings'), j.get('erc')], sort_keys=True).encode()
+        except ValueError:  # being written, or damaged: its bytes then
+            pass
+    return hashlib.sha1(data).hexdigest()
+
+
+def rules_meanwhile(project):
+    """Tells if the project's `.kicad_dru` or the rules in its `.kicad_pro` are other than when the last command looked: they change what a
+    rule check and `kc route` say. Not what we did: nothing of ours writes them. The first time there is nothing to compare with."""
+    project = os.path.realpath(project)
+    path = f'{SOCKETS}/seen-{hashlib.sha1(project.encode()).hexdigest()[:10]}.json'
+    seen = {}
+    if os.path.exists(path):
+        with open(path) as f:
+            seen = json.load(f)
+    now = {suffix: rules_digest(project + suffix) for suffix in RULE_FILES}
+    before = seen.get('rules')
+    if before == now:
+        return
+    with open(f'{path}.{os.getpid()}', 'w') as f:
+        json.dump({**seen, 'rules': now}, f)
+    os.replace(f.name, path)
+    changed = [f'{os.path.basename(project)}{suffix} ({RULE_FILES[suffix]})' for suffix in RULE_FILES if before and before.get(suffix) != now[suffix]]
+    if changed:
+        print(f'meanwhile, a rules file changed on disk: {", ".join(changed)}. What `kc drc` and `kc route` say may be another now', file=sys.stderr)
+
+
 def happened(changes, ours):
     """In words, what others did: [DocumentChange] as KiCad tells them. `ours`: the ids of our undo steps. What came to nothing, as made and
     undone again, is left out."""
@@ -717,9 +832,10 @@ def items_in(changes):
 
 
 def state(project=None):
-    """The lines of `kc status`: whose changes are unsaved and what the person sees."""
+    """The lines of `kc status`: whose changes are unsaved and what the person sees. It does not wait for a busy KiCad: it tells what it
+    can, and that the rest is not known now."""
     lines = []
-    here = running()
+    here = running(0)
     for path, client, projects in here:
         for p, kinds in projects.items():
             session = Session(p, path, client)
@@ -727,13 +843,19 @@ def state(project=None):
             lines.append(f'{p}  ({"a KiCad without a window" if session.headless else "open in KiCad"})')
             for k in (SCH, PCB):
                 if k in kinds:
+                    name = 'board' if k == PCB else 'schematic'
                     try:
                         d = session._document(k)
-                        unsaved = d.unsaved()
+                        unsaved, showing, read_only = d.unsaved(), d.showing(), d.read_only()
                     except ApiError as e:  # an older KiCad beside the others
-                        lines.append(f'  {"board" if k == PCB else "schematic"}: {e}')
+                        lines.append(f'  {name}: {e}')
                         continue
-                    lines.append(f'  {d.name}{d.showing()}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if d.read_only() else ''))
+                    except Busy:
+                        lines.append(f'  {name}: KiCad is busy there: whether something is unsaved is not known now' + in_the_middle_of(client))
+                        with contextlib.suppress(ApiError, Busy):  # looking is allowed
+                            lines.append('    the person sees: ' + '; '.join((client.get_board if k == PCB else client.get_schematic)().get_view().text.splitlines()))
+                        continue
+                    lines.append(f'  {name}{showing}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if read_only else ''))
                     if not session.headless:
                         lines.append('    the person sees: ' + '; '.join(d.api.get_view().text.splitlines()))
                 elif os.path.exists(p + SUFFIX[k]):
@@ -741,6 +863,6 @@ def state(project=None):
         if not projects:
             lines.append('a KiCad with no project open')
     if project and os.path.realpath(project) not in {p for _, _, ps in here for p in ps}:
-        lines.append(f'{project}  (not open{"; locked: " + ", ".join(map(os.path.basename, locks(project))) if locks(project) else ""})')
+        lines.append(f'{project}  (not open{"; locked: " + ", ".join(map(os.path.basename, locks(project))) + "." + maybe_other_tmpdir() if locks(project) else ""})')
     return lines or ['no KiCad with its API on']
 

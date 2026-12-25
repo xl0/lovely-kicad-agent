@@ -46,6 +46,11 @@
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.
   What others did since the last `kc` is told by `session.meanwhile` (KiCad's `GetChangesSince`), its mark in `seen-*.json` there.
+  The project's `.kicad_dru` and the rules in its `.kicad_pro` (net classes, board and ERC settings, not what KiCad writes there on
+  every save) are noted there by hash too (`rules_meanwhile`): a change is told once. `kc status` waits for nothing (`running(0)`) and
+  says what a busy KiCad keeps it from knowing; other commands wait 10 s, then raise `Busy` with the person's tool if KiCad tells it.
+  The API can neither read nor delete the markers that `kc erc`/`kc drc` leave in an open editor: that they are there is noted per
+  KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id

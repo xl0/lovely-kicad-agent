@@ -30,6 +30,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 which KiCad drops beside the board: place them. Footprints whose symbol is gone are removed: see `kc sync --dry` first. Parts
 are matched by their link to the symbol; `--by-reference` for boards that lost it. Copper goes to another net with its pads;
 if some is left without a net, `sync` warns.
+What it cannot do (a footprint that is in no library of the table, say) it names last, one part each, and it ends with exit code 1: the
+board is not up to date then, and that part is not on it.
 
 ## Reading
 

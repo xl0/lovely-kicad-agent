@@ -5,6 +5,7 @@ import contextlib
 import functools
 import math
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -236,11 +237,13 @@ class Board(Document):
     def drc(self, parity=False):
         """The markers of KiCad's rule check of the board as it stands, its zones filled up to date, and lines to tell about that."""
         told = self.fill_first()
-        return self.api.run_drc(test_schematic_parity=parity), told
+        markers = self.api.run_drc(test_schematic_parity=parity)
+        self.left_markers(bool(markers))
+        return markers, told
 
     def sync(self, dry_run=False, by_reference=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
-        footprints' references)."""
+        footprints' references; what it could not do, one line each, or [] if it all went through)."""
         if not dry_run:
             self.writable()
         before = {p.ref for p in self.parts()}
@@ -258,7 +261,8 @@ class Board(Document):
             lines.append(f'WARNING: {result.copper_net_lost_count} of them have NO NET now: give them one, `e.assign(pcb.no_net(), NET)`, or remove them')
         if result.commit_id.value:
             self.session.steps.add(self, result.commit_id.value, 'Update Netlist')
-        return lines, sorted({p.ref for p in self.parts()} - before, key=natural)
+        failed = [f'{m[1]}: {m[2]}' for l in lines if (m := re.match(r'Cannot add (\S+) \((.*)\)\.?$', l))]
+        return lines, sorted({p.ref for p in self.parts()} - before, key=natural), failed
 
 
 class BoardEdit(Edit):

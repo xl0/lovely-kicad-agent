@@ -5,6 +5,7 @@ import shutil
 import zipfile
 
 from kipy.board_jobs import Export3DSettings, PlotSettings, PositionExportSettings
+from kipy.proto.board.board_commands_pb2 import BoardOriginType
 from kipy.proto.board.board_jobs_pb2 import Board3DFormat, PositionFormat, PositionSide
 from kipy.proto.common.types.enums_pb2 import Units
 from kipy.proto.common.types.jobs_pb2 import JobStatus
@@ -12,11 +13,12 @@ from kipy.schematic_jobs import BOMField, BOMFieldSettings, PlotSettings as Shee
 
 from .board import layer_name
 from .facts import names
-from .schematic import natural, sheet_key
+from .schematic import mm, natural, sheet_key
 from .session import DEFAULT, Problem
 
 FAB = ('F.Paste', 'B.Paste', 'F.SilkS', 'B.SilkS', 'F.Mask', 'B.Mask', 'Edge.Cuts')
 OF_BOARD = ('gerbers', 'pos', 'step')
+FIELDS = ('Reference', 'Value', 'Footprint', '${QUANTITY}')
 KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'netlist')
 
 
@@ -80,7 +82,7 @@ def contradictions(session, variant):
     return '; '.join(f'{what}: {names(sorted(refs, key=natural), 8)}' for what, refs in found if refs)
 
 
-def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QUANTITY}'), variant=None):
+def export(session, kinds, out, fields=FIELDS, variant=None):
     """Writes `kinds` into the directory `out`; returns the paths, which design variant it was if there are any, and what the placement
     file leaves out. `gerbers` brings the drill files and a zip of both. `fields`: the bill of materials' columns; parts alike in all
     but the reference share a line. `variant`: a name or 'default'; None: the one that is shown. A named one is in the files' names."""
@@ -107,6 +109,7 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings = SheetPlotSettings()
             settings.variant = variant
             done(session.sch.api.export_pdf(f'{out}/{name}.pdf', settings), f'{out}/{name}.pdf')
+            told.append('the pdf is of the schematic, all its sheets; the board is in the gerbers and `kc look --all`')
         elif kind == 'netlist':
             done(session.sch.api.export_netlist(f'{out}/{project}.net', variant_name=variant), f'{out}/{project}.net')
         elif kind == 'bom':
@@ -120,6 +123,11 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings.fields = columns
             done(session.sch.api.export_bom(f'{out}/{name}-bom.csv', settings, exclude_dnp=True, group_symbols=True, variant_name=variant),
                  f'{out}/{name}-bom.csv')
+            q = "'"  # the shell would take ${QUANTITY} for a variable
+            more = sorted({k for p in session.sch.parts() for k, v in p.fields().items() if v} - {*fields})
+            if more and list(fields) == list(FIELDS):
+                told.append(f'bill of materials columns: {", ".join(f.strip("${}").title() if f.startswith("$") else f for f in fields)}. '
+                            f'The parts also have {", ".join(more)}: for order numbers (LCSC, MPN, ...) name them, `--fields {q}Reference,Value,Footprint,{more[0]},${{QUANTITY}}{q}`')
         elif kind == 'pos':
             settings = PositionExportSettings()
             settings.side = PositionSide.PS_BOTH
@@ -129,6 +137,9 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings.variant = variant
             settings.exclude_dnp = True  # as in the bill of materials
             done(session.pcb.api.export_position(f'{out}/{name}-pos.csv', settings), f'{out}/{name}-pos.csv')
+            origin = mm(session.pcb.api.get_origin(BoardOriginType.BOT_DRILL))
+            told.append('position file: millimetres, ' + (f'from the drill/place origin ({origin[0]:g},{origin[1]:g} on the page), as the person set it; the '
+                                                         'gerbers and drill files are in page coordinates' if any(origin) else 'in page coordinates (no drill/place origin set)'))
             absent = sorted((r for r, fitted in fitted_on_board(session, variant).items() if not fitted), key=natural)
             if absent:
                 told.append(f'not fitted, so not in the placement file: {len(absent)} ({" ".join(absent[:8])}{" ..." * (len(absent) > 8)})')
@@ -153,7 +164,8 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings.subtract_solder_mask_from_silk = True
             settings.variant = variant
             done(session.pcb.api.export_gerbers(d + '/', settings), d)
-            session.pcb.api.export_drill_excellon(d + '/', combine_pth_npth=False)
+            session.pcb.api.export_drill_excellon(d + '/', units=Units.U_MM, combine_pth_npth=False)  # as the gerbers and the placement file
+            told.append('drill files: Excellon, millimetres, page coordinates like the gerbers, plated and not plated apart')
             with zipfile.ZipFile(f'{out}/{name}-gerbers.zip', 'w', zipfile.ZIP_DEFLATED) as z:
                 for f in sorted(os.listdir(d)):
                     z.write(f'{d}/{f}', f)

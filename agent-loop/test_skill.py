@@ -8,6 +8,8 @@ The demos are those of the source tree, kicad/demos: pic_programmer, and complex
 screenshot of each step. Both at once by default, three KiCads. Ends with 1 if something failed.
 """
 import argparse
+import contextlib
+import json
 import os
 import re
 import shutil
@@ -260,6 +262,15 @@ except ZeroDivisionError: pass
 '''
 
 
+CROWD = "with pcb.edit('Crowd R8') as e: e.move('R8', by=(0.8, 0))"  # onto a track: a clearance error, so a marker
+BAD_FOOTPRINT = '''
+with sch.edit('A footprint nobody has', sheet=1) as e:
+    r = e.place('Device:R', at=(254, 177.8), value='1K', footprint='NoSuchLibrary:R_0603')
+print('ref', r.ref)
+'''
+ORDER_NUMBER = "with sch.edit('An order number', sheet=1) as e: e.set('R1', LCSC='C25804')"
+
+
 class Run:
     def __init__(self, env, project, out):
         self.env, self.project, self.out, self.failed = env, project, out, 0
@@ -369,12 +380,12 @@ def variants(run):
     def fits(what, made, told, value, c9):
         run.check(what, told in made[0] and all(value in t and ('C9' in t) == c9 for t in made[1:]), '\n'.join(made))
 
-    kc('sync')
+    kc('sync', code=None)  # in a bed the steps are undone, in a KiCad without a window they stay: parts that have no footprint
     r = export()[0]
     run.check('no word about variants where there are none', 'design variant' not in r, r)
     says('nor one to ask for', export('--variant', 'Lite', code=1)[0], 'the project has none')
     kc('py', stdin=VARIANTS)
-    kc('sync')
+    kc('sync', code=None)
     fits('the variant shown', export(), 'design variant: the default one, as shown', '10K', True)
     kc('py', stdin="sch.api.set_current_variant('Lite')")
     says('status names the one shown', kc('status'), "schematic, showing design variant 'Lite': ", 'board: ')
@@ -404,7 +415,7 @@ def variants(run):
     kc('py', stdin="with sch.edit('DNP', sheet=1) as e: e.set('R2', dnp=True); e.set('C9', variant='Lite', dnp=False)")
     says('fitted in one of them only', export(code=1)[0], 'fitted by the schematic, DNP on the board: C9;', 'fitted by the board, DNP in the schematic: R2.')
     says('and in the default variant', export('--variant', 'default', code=1)[0], 'contradict each other. fitted by the board, DNP in the schematic: R2.')
-    kc('sync')
+    kc('sync', code=None)
     says('sync settles it', export('--variant', 'default')[0], 'not in the placement file: 1 (R2)')
     r = export('--variant', 'Lite')
     run.check('in the variant too', 'WARNING' not in r[0] and all('"C9"' in t.replace('C9,', '"C9",') for t in r[1:]), r)
@@ -420,7 +431,7 @@ def variants(run):
     run.check('one value in the BOM', '"U2","74AHC125",' in r, r)
     r = kc('export', 'bom', '--variant', 'Lite', '-o', out) and text(f'{out}/pic_programmer-Lite-bom.csv')
     run.check('and not in that of the variant', 'U2' not in r, r)
-    says('and the board gets it', kc('sync'), 'from 74HC125 to 74AHC125', "'74LS125' on variant Lite")
+    says('and the board gets it', kc('sync', code=None), 'from 74HC125 to 74AHC125', "'74LS125' on variant Lite")
     says('a reference too', kc('py', stdin="with sch.edit('U20', sheet=1) as e: e.set('U2', new_ref='U20')\n"
                                            "print([p.unit for p in sch.parts() if p.ref == 'U20'])"), '[1, 2, 3, 4]')
     kc('py', stdin="sch.api.add_variant('New')")
@@ -544,6 +555,36 @@ def gui(out, film):
         run.kc('py', stdin='pcb.api.revert()')
         run.says('read from its file anew: all is to be read again', run.kc('status'), 'meanwhile the board was opened again', 'READ AGAIN')
         run.check('which is told once', 'meanwhile' not in (r := run.kc('status')), r)
+        # the person is in the middle of a track
+        run.kc('show', 'C6')
+        bed.key('Escape', 'PCB')
+        bed.key('x', 'PCB')
+        bed.click(955, 606, 'PCB')
+        time.sleep(0.5)
+        began_at = time.time()
+        r = run.kc('status')
+        run.check('status answers at once while they draw a track', time.time() - began_at < 5, f'{time.time() - began_at:.1f} s')
+        run.says('and says what it cannot tell, and what they are doing', r, 'KiCad is busy there', "'Route Single Track' is the tool in the board editor", 'the person sees: Active layer')
+        run.check('the schematic of it is told as usual', 'schematic: saved' in r, r)
+        run.says('selection answers too', run.kc('selection'), 'Active tool: Route Single Track')
+        r = run.kc('parts', 'C6', code=1)
+        run.says('the others wait, then say what answers and what the person is at', r, 'KiCad is busy', "'Route Single Track' is the tool in the board editor",
+                 '`kc status` and `kc selection` answer meanwhile')
+        bed.key('Escape', 'PCB')
+        bed.key('Escape', 'PCB')
+        time.sleep(0.5)
+        run.says('they are done, and it all answers again', run.kc('parts', 'C6'), 'C6')
+        # a rule check leaves its markers in the person's editor
+        run.kc('py', stdin=CROWD)
+        r = run.kc('drc', code=1)
+        run.says('their markers stay in their editor, and that is said', r, 'DRC: 1 errors', "the markers stay in the person's board editor", 'Delete Markers')
+        r = run.kc('look') + '\n' + run.kc('look', '--all', '-o', f'{out}/marked.png')
+        run.check('so a picture of the board is a plot, without them', 'board, the layers the person has visible (a plot, as the markers of the rule '
+                  "check are in the person's editor)" in r and "the person's view of the board" not in r and len(pictures(r)) == 3, r)
+        run.kc('undo')
+        r = run.kc('drc')
+        run.check('a check that finds nothing clears them, so it is their view again', 'markers stay' not in r and
+                  "the person's view of the board" in run.kc('look'), r)
         variants(run)
         run.says('selection names the variant', run.kc('selection'), "schematic, showing design variant 'Lite':", "board, showing design variant 'Lite':")
     finally:
@@ -554,6 +595,44 @@ def gui(out, film):
         run.says('what KiCad did itself is nobody\'s work', run.kc('status'), 'schematic: saved',
                  "board: unsaved: 1 by KiCad itself on opening the file ('Auto-migrate")
         run.says('nor ours to undo', run.kc('undo', code=1), 'nothing to undo')
+        run.kc('parts', 'R201')  # what the rules files are now
+        # a KiCad of the same user that this cannot reach, as the person's would be with another TMPDIR
+        elsewhere = tempfile.mkdtemp(prefix='kc-other-')
+        env, run.env = run.env, dict(run.env, TMPDIR=elsewhere)
+        try:
+            run.says('locked, and it may be another TMPDIR', run.kc('parts', code=1), 'is locked', 'A KiCad of this user is running here', 'another TMPDIR than this')
+            run.says('status says it too', run.kc('status'), 'not open; locked', 'another TMPDIR than this')
+        finally:
+            run.env = env
+            shutil.rmtree(elsewhere)
+        # the person closes both editors and asks for them again at once
+        run.kc('save', '--asked')
+        for n in 1, 2, 3:
+            for editor in 'PCB', 'Schematic':
+                with contextlib.suppress(SystemExit):  # no window: one quits the other too
+                    bed.key('ctrl+q', editor)
+                time.sleep(0.3)
+            r = run.kc('start', '--window')
+            run.says(f'start waits for editors that are closing, {n}', r, 'in the open KiCad')
+        # the person changes the rules files on disk
+        run.kc('parts', 'R201')
+        base = bed.project[:-len('.kicad_pro')]
+        with open(base + '.kicad_dru', 'w') as f:
+            f.write('(version 2)\n')
+        r = run.kc('parts', 'R201')
+        run.says('a new rules file is told', r, 'meanwhile, a rules file changed on disk', '.kicad_dru (custom rules)')
+        run.check('once', 'meanwhile' not in (r := run.kc('parts', 'R201')), r)
+        with open(base + '.kicad_pro') as f:
+            project = json.load(f)
+        project['meta']['written_by_kicad_on_saving'] = 1  # what KiCad's own autosave of the project changes
+        with open(base + '.kicad_pro', 'w') as f:
+            json.dump(project, f, indent=2)
+        run.check('what KiCad writes into the project by itself is not told', 'meanwhile' not in (r := run.kc('parts', 'R201')), r)
+        project['net_settings']['classes'][0]['clearance'] = 0.4
+        with open(base + '.kicad_pro', 'w') as f:
+            json.dump(project, f, indent=2)
+        run.says('a net class is', run.kc('parts', 'R201'), 'meanwhile, a rules file changed on disk', '.kicad_pro (net classes and rule settings)')
+        run.check('and nothing of ours is', 'meanwhile' not in (r := run.kc('status') + run.kc('drc', code=None) + run.kc('parts')), r)
     finally:
         bed.down()
     return run
@@ -631,6 +710,22 @@ def headless(out):
         run.kc('py', stdin=MOVE.replace('-0.05', '-5'))
         run.says('a part object is good for one block', run.kc('py', stdin=KEPT), 'used Problem R5 was used in an earlier block',
                  'older Problem R5 was changed in the editor', 'now THEIRS', 'then THEIRS')
+        r = run.kc('py', stdin=BAD_FOOTPRINT)
+        ref = re.search(r'ref (\S+)', r)[1]
+        r = run.kc('sync', '--dry', code=1)
+        run.says('a footprint that cannot be added is named, last, and it is no success', r.splitlines()[-1], 'NOT DONE', f'{ref}: ', "'NoSuchLibrary:R_0603' not found")
+        run.says('so is it when done', run.kc('sync', code=1).splitlines()[-1], 'NOT DONE', f'{ref}: ')
+        run.kc('py', stdin=f"with sch.edit('Not that', sheet=1) as e: e.remove('{ref}')")
+        run.check('and when it is gone, all is well', 'NOT DONE' not in (r := run.kc('sync')), r)
+        run.kc('py', stdin=ORDER_NUMBER)
+        r = run.kc('export', 'gerbers', 'pos', 'bom', 'pdf', '-o', f'{out}/hand')
+        drill = text(f'{out}/hand/gerbers/pic_programmer-PTH.drl')
+        run.check('drill files are in millimetres, as the rest', 'METRIC' in drill and 'INCH' not in drill, drill[:300])
+        run.says('which, and the origin of the placement file, are said', r, 'drill files: Excellon, millimetres', 'position file: millimetres, from the drill/place origin (',
+                 'the pdf is of the schematic', 'The parts also have LCSC', "--fields 'Reference,Value,Footprint,LCSC,${QUANTITY}'")
+        run.kc('export', 'bom', '--fields', 'Reference,Value,Footprint,LCSC', '-o', f'{out}/hand')
+        run.check('an order number is a column when asked for', '"LCSC"' in text(f'{out}/hand/pic_programmer-bom.csv') and 'C25804' in text(f'{out}/hand/pic_programmer-bom.csv'))
+        run.kc('py', stdin="with sch.edit('No order number', sheet=1) as e: e.set('R1', LCSC='')")
         run.kc('py', stdin=LOOSE + RENAME)
         r = run.kc('sync')
         run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net', 'Reconnected 35 tracks')

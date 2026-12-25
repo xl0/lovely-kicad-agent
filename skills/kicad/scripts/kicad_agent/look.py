@@ -7,6 +7,7 @@ import glob
 import hashlib
 import itertools
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -18,7 +19,7 @@ from kipy.geometry import Box2
 from kipy.proto.board.board_jobs_pb2 import PlotDrillMarks
 from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
 
-from .board import around
+from .board import around, layer_name
 from .schematic import mm, sheet_key, vec
 from .session import Problem
 
@@ -76,7 +77,12 @@ def sheet_area(schematic, targets, sheet):
 
 
 def view(document, out=None):
-    """What the person sees of a document, as `look` returns it."""
+    """What the person sees of a document, as `look` returns it. Not as KiCad draws it if a rule check of ours left its markers there:
+    they would hide the copper. Then a plot of what is visible, of the same area."""
+    if document.left_markers():
+        x1, x2, y1, y2 = map(float, re.search(r'Visible area: x ([-\d.]+) to ([-\d.]+) mm, y ([-\d.]+) to ([-\d.]+) mm',
+                                              document.api.get_view().text).groups())
+        return look(document, area=(x1, y1, x2, y2), out=out)
     return taken(document, document.api.capture_view(), out, f"the person's view of the {document.name}")
 
 
@@ -91,10 +97,11 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     """Writes a PNG and returns (path, (x1, y1, x2, y2) in mm, pixels per mm, what it shows). Of the board or a sheet: what
     is around `targets` (references, pins, nets), or `area` in mm, or all of it."""
     window = not document.session.headless
+    marked = document.left_markers()  # KiCad would draw them: the plot does not
     if document.name == 'board':
         what = 'board'
         area = area or (board_area(document, targets) if targets else widened([document.outline()], 2) if document.outline() else None)
-        drawn = window and not layers and side == 'front'
+        drawn = window and not layers and side == 'front' and not marked
     else:
         if targets and not area:
             area, sheet = sheet_area(document, targets, document.sheet(sheet) if sheet else None)
@@ -102,7 +109,7 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
         sheets = [s[3] for s in document.sheets()]
         sheet = document.sheet(sheet) if isinstance(sheet, (str, int)) else sheet or next((s for s in sheets if sheet_key(s) == shown), sheets[0])
         what = f'sheet {sheet.name!r}'
-        drawn = window and sheet_key(sheet) == shown
+        drawn = window and sheet_key(sheet) == shown and not marked
     if drawn:
         box = Box2.from_pos_size(vec(area[:2]), vec((area[2] - area[0], area[3] - area[1]))) if area else None
         layers_shown = ', the layers the person has visible' if document.name == 'board' else ''
@@ -114,7 +121,8 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     with tempfile.TemporaryDirectory() as tmp:
         pdf = f'{tmp}/plot.pdf'
         if document.name == 'board':
-            layers = layers or SIDES[side]
+            named = bool(layers)
+            layers = layers or ([layer_name(l) for l in document.api.get_visible_layers()] if marked and side == 'front' else SIDES[side])
             settings = PlotSettings()
             settings.layers = [document.layer(l) for l in layers]
             settings.scale = 1
@@ -122,11 +130,13 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             settings.proto.drill_marks = PlotDrillMarks.PDM_FULL
             settings.variant = document.variant()
             result = document.api.export_pdf(pdf, settings, single_document=False)  # True: a page for each layer
-            what += ', ' + ' '.join(layers)
+            what += ', the layers the person has visible' if marked and side == 'front' and not named else ', ' + ' '.join(layers)
         else:
             settings = SheetPlotSettings()
             settings.variant = document.variant()
             result = document.api.for_sheet(sheet).export_pdf(pdf, settings)
+        if marked:
+            what += " (a plot, as the markers of the rule check are in the person's editor)"
         if not os.path.exists(pdf):
             raise Problem(f'KiCad exported nothing: {result.proto.message}')
         area, scale = cut(pdf, area, width, out)

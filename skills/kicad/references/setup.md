@@ -18,7 +18,8 @@ It must be ours (build/build.sh of the repository), with Preferences > Plugins >
 bindings that fit it, in `python/`; `kc` takes those of the KiCad it talks to. "Nobody to answer": an editor is closed, or it is
 an older build.
 
-An agent that runs in a sandbox needs access to `$TMPDIR/kicad` and the same `TMPDIR` as the KiCad.
+An agent that runs in a sandbox needs access to `$TMPDIR/kicad` and the same `TMPDIR` as the KiCad. "Locked" with a KiCad of the same user running
+on this machine usually means that the two have different ones: the socket is where the KiCad's `TMPDIR` says.
 
 ## Libraries
 

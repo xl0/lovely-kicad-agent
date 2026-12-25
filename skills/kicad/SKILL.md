@@ -27,8 +27,9 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    open; what reads files (git, `kicad-cli`, grep) sees edits only after a save.
 3. **If the person has turned that off, saving is their decision**: `kc save` refuses then and tells whose changes are unsaved.
    Once they agreed: `kc save --asked`. The same if KiCad asks them what to do with a file that another program has changed.
-4. **"Locked" means stop.** Some KiCad that can't be reached has the project. Pass on what the message says; don't delete
-   lock files and don't work on the files instead.
+4. **"Locked" means stop.** Some KiCad that can't be reached has the project. Pass on what the message says (if the person's KiCad
+   runs on this machine it is most likely one with another `TMPDIR`, [references/setup.md](references/setup.md)); don't delete lock
+   files and don't work on the files instead.
 5. **Never convert a project on your own.** One in an older format is read-only: you can look, check and export. Editing needs
    converting it for good: the KiCad it is from can't open it any more. Tell the person that and ask; only when they said yes:
    `kc start --convert`.
@@ -37,14 +38,20 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    have changed: it is about the last second. What they did since your last command is told once, before the output of the next
    one: "meanwhile, in the board: the person did 'Move': changed Footprint C5". Take it into account. If they undid an edit of
    yours, they don't want it: don't make it again, ask. "READ AGAIN": KiCad can't tell what has changed, so nothing you know of
-   that document is certain.
+   that document is certain. A changed `.kicad_dru` or the rules in `.kicad_pro` (net classes, check settings) is told the same
+   way: "meanwhile, a rules file changed on disk"; then what `kc drc` and `kc route` say may differ from before.
 
 ## Start
 
-    kc status        # which projects are open, whose changes are unsaved, what the person sees
+    kc status        # which projects are open, whose changes are unsaved, what the person sees; answers at once, also when they are
+                     # in the middle of something (a track, a dialog), and then says what it cannot tell
     kc start         # connect to the KiCad that has the project; if none has, start one without a window
 
-`kc start --window` opens a KiCad on the person's screen: only if they asked for that. `kc stop` ends one without a window.
+`kc start --window` opens a KiCad on the person's screen: only if they asked for that (it waits for one that is just closing its
+editors). `kc stop` ends one without a window.
+
+"KiCad is busy" (a dialog, a running check, a tool in use): other commands wait 10 s and then say so, with the tool the person has in
+use if KiCad tells it. `kc status` and `kc selection` answer meanwhile; ask the person to finish, or try later.
 
 ## See
 
@@ -106,3 +113,10 @@ After an edit: `kc look` at it, and take it back if it came out badly. A drawing
     kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.
+They leave KiCad's markers in the person's editor, as their own check would; the API can't clear them, they can (Inspect >
+Design Rules Checker > Delete Markers). Pictures of that editor then come from a plot, without the markers.
+
+`export` tells what the files are: `gerbers` also gives drill files (Excellon, millimetres, page coordinates like the gerbers), `pos` is in
+millimetres from the board's drill/place origin if the person set one, `pdf` is the schematic (all sheets), not the board. The BOM has
+the columns `Reference,Value,Footprint,${QUANTITY}`: for order numbers name the field, `--fields 'Reference,Value,Footprint,LCSC,${QUANTITY}'`
+(`kc describe R1` shows which fields a part has: LCSC, MPN, ...).

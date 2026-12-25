@@ -75,13 +75,14 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--seconds', {'type': int, 'default': 60, 'help': 'for the search, at most; the checks come on top'}),
         ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
+        ('--anyway', {**FLAG, 'help': 'with --apply: also a plan that leaves lines open which are joined now'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
 command('undo', 'take back what the last `kc` command that changed something did; again: the one before')
 command('redo', 'the reverse of undo')
 command('save', 'write the open documents to their files, if their KiCad does not do so by itself', ('--asked', {**FLAG, 'help': 'the person said to save'}))
 command('export', 'files from the open documents: ' + ', '.join(KINDS), ('kinds', {'nargs': '+', 'choices': KINDS}),
         ('-o --out', {'required': True}), ('--variant', {'help': "the design variant, or 'default'; without it the one that is shown"}),
-        ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'of the BOM'}))
+        ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'columns of the BOM, as the symbols name them: add LCSC, MPN or whatever holds the order numbers'}))
 command('py', 'run Python with sch, pcb, session, show, look and describe at hand; from standard input by default',
         ('file', {'nargs': '?', 'default': '-'}), ('arguments', {'nargs': argparse.REMAINDER}))
 
@@ -100,7 +101,7 @@ def bindings_for(sockets):
 
 def run(a):
     if a.command == 'status':
-        bindings_for([path for path, *_ in sessions.running()])
+        bindings_for([path for path, *_ in sessions.running(0)])
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
         return 0
     if a.command == 'stop':
@@ -180,7 +181,9 @@ def run(a):
         document = s.sch if a.command == 'erc' else s.pcb
         markers, told = (document.erc(), []) if a.command == 'erc' else document.drc(a.parity)
         lines, errors = facts.violations(document, markers, a.all)
-        print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] + lines))
+        left = document.markers_told()
+        print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] +
+                        lines + [left] * bool(left)))
         return 1 if errors else 0
     elif a.command == 'overlaps':
         for sheet in [a.sheet] if a.sheet else [n for n, *_ in s.sch.sheets()]:
@@ -188,17 +191,20 @@ def run(a):
     elif a.command == 'refill':
         print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
-        changes, new = s.pcb.sync(a.dry, a.by_reference)
+        changes, new, failed = s.pcb.sync(a.dry, a.by_reference)
         print('\n'.join(changes) or 'the board has it all already')
         if new:
             print(f'new on the board, to be placed: {" ".join(new)}')
+        if failed:  # last, where it is seen
+            print(f'NOT DONE, {"this would fail" if a.dry else "the board is not up to date"}: ' + '; '.join(failed) + '. Mend that, then `kc sync` again')
+            return 1
     elif a.command == 'route':
         from . import route  # needs a KiCad that has what it asks for
         if a.drop:
             route.dropped(s.project, a.drop)
         elif a.apply:
             from .apply import apply
-            return 0 if apply(s, a.apply) else 1
+            return 0 if apply(s, a.apply, a.anyway) else 1
         else:
             a.line = sys.argv[1:]
             print('\n'.join(route.listed(s.project) if a.plans else route.plan(s, a)))

@@ -7,8 +7,8 @@ since it was read, and lets `kc undo` know. `e.then(sch.api.move_command(...), i
 An object that one block has used is refused by the next: it doesn't show what is there now. Read again, or give the reference.
 
 **The person**
-- "KiCad is busy": a dialog is open, a check runs, or something hangs on the person's pointer. Nothing was changed. Ask them
-  or try later.
+- "KiCad is busy": a dialog is open, a check runs, or something hangs on the person's pointer (a track being drawn: the message
+  names the tool if KiCad tells it). Nothing was changed. `kc status` and `kc selection` answer meanwhile; ask them or try later.
 - Never call `begin_commit` or `save` yourself: a change left open blocks the person's saving and undo.
 - `CloseEditor` without `force` waits for the person to answer about unsaved edits: don't use it.
 - `kc look` shows a board in the layers the person has visible. If something seems to be missing: `--layers`.

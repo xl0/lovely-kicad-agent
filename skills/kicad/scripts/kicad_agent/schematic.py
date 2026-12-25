@@ -228,7 +228,9 @@ class Schematic(Document):
         return SchematicEdit(self, message, sheet)
 
     def erc(self):
-        return self.api.run_erc()
+        markers = self.api.run_erc()
+        self.left_markers(bool(markers))
+        return markers
 
 
 def sheet_key(sheet):
