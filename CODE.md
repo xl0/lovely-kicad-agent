@@ -4,11 +4,12 @@
   `origin/master` a4429efdb0; the other branches start from it or join it.
   Remote `fork`: github.com/xl0/kicad-source-mirror, a fork of KiCad's GitHub mirror, where
   each branch goes as it is committed. Published commits are not rewritten.
-- `kicad-ide/`: worktree of the same repository for the `/ide` work, branch `ide`, on top of `agent`. `IDE_SERVER`
+  A branch that is being worked on has a worktree `kicad-<branch>/`; one that is merged into `next` has none any more.
+- Branch `ide`, for `/ide`, on top of `agent`. `IDE_SERVER`
   (`common/api/ide_server.cpp`) belongs to `KICAD_API_SERVER`; each editor has an `IDE_TOOL` with its own text. Setting
   `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
   empty range: the client ignores `selection: null` and later sends the old one to the model.
-- `kicad-files/`: likewise, branch `files`: reload on outside changes, autosave.
+- Branch `files`: reload on outside changes, autosave.
   - `TRACKED_FILES`: what KiCad last read or wrote of each file, its bytes. Everything that writes a document asks it whether the
     file on disk is still that one. A load uses exactly the bytes that were checked, never the file a second time.
   - `LIVE_FILES`, one per editor frame (rules in `include/live_files.h`): polls the files, reloads, saves about a second after an
@@ -21,16 +22,16 @@
     leaves the old project's files as they were.
   - Without a window there is no poll and no autosave: `SaveDocument` is refused if a file has changed or a commit is open.
   - `CloseEditor` with `force` drops the unsaved edits, also with autosave on (`DISCARD_UNSAVED_CHANGES`).
-- `kicad-openeditor/`: likewise, branch `openeditor` from `next`: `OpenEditor` loads the board or schematic itself, with
+- Branch `openeditor`: `OpenEditor` loads the board or schematic itself, with
   `KICTL_UNATTENDED` (`openUnattended`, `common/api/api_handler_common.cpp`), and has the project manager's action only raise the
   window. What would have been a dialog is the refusal, or a warning in the editor's status or info bar if it opened. A person's
   click still asks. An editor without the project's document (untitled, after a failed load) gets it, unless it holds edits;
   while the person's own is closing the answer is "busy". A window whose load failed is deleted, not closed: closing saves settings.
   Nor does an untitled schematic replace the project's list of top-level sheets (`SyncProject`, `eeschema/sch_live_files.cpp`).
-- `kicad-route/`, `kicad-schedit/`, `kicad-live/`: likewise, on top of `agent`, for the gaps in
+- Branches `route`, `schedit`, `live`, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
   editor's do; jobs, checks, showing and undo in an open KiCad.
-- `kicad-next/`: likewise, branch `next`: all finished branches merged, and `fixes-tested` of the bug-fix project (remote `bugfix`).
+- `kicad-next/`: branch `next`: all finished branches merged, and `fixes-tested` of the bug-fix project (remote `bugfix`).
   What is built from it is the KiCad to use. Merged into it only, nothing is written there directly.
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
 - `build/`: container and scripts that build KiCad into `dist/` (ignored).
