@@ -1,16 +1,15 @@
 # Transactions instead of open commits
 
-Design, nothing built. Based on `next` b97515f374 and on `files` (auto-reload, autosave), which goes into `next` first.
+Design. Step 1 is built in branch `transact`; `editor_commands.proto` there has the messages as they became. Based on `next` b97515f374 and on `files` (auto-reload, autosave), which goes into `next` first.
 
 Today a client's commit stays open over many requests, and a person's edits, undo, saving and reloads get in between.
 Instead:
 
 1. **Edits are one request**, applied in one turn of KiCad's event loop. The skill uses nothing else.
-2. **A lock** with a banner, for clients that still leave a commit open (stock `kipy` plugins).
+2. **No lock**: nothing is open between two requests. What the person did there is told to the client.
 3. **Long work happens on a copy** without a window; its result comes back by 1.
 
-"The person wins" then has nothing left to decide, and its code goes. Build in this order: the lock must be there before
-that code goes.
+"The person wins" then has nothing left to decide, and its code goes.
 
 ## 1. One request
 
@@ -43,10 +42,19 @@ calls the handler of each edit, then pushes or drops it. No second set of handle
 - **Naming what an earlier edit made.** Items keep the ids the client gives them; only pins of new symbols get new ones.
   So `ConnectPins` learns to take "pin 3 of symbol X" beside a pin's id. Nothing more general is needed.
 - **Repeated requests.** nng sends an unanswered request again after 60 s, and KiCad would run it twice. KiCad remembers
-  the last ids and answers `ALREADY_APPLIED`. This also ends "not known whether the edit was made".
-- **Busy** (drag, routing, modal dialog, another client's lock): refused as now, the client waits and sends it again.
+  the last ids and answers `ALREADY_APPLIED`, also after an undo. This also ends "not known whether the edit was made".
+  A reload forgets the ids: the edit may be gone with it.
+- **Nothing to change.** Updates to what the items are already make no undo step: it would cost the person their redo list.
+- **Sheets.** A new sheet is there for the edits after it, by its path; a deleted one isn't any more.
+- **Tuning patterns** are laid by the router, which takes the copper from the board's lists. While it works, these are as
+  they will be after the push: several patterns in one request come out as if they were sent one after another. One limit: a
+  pattern that an edit has changed can't be deleted by a later edit of the same request.
+- **Busy** (drag, routing, modal dialog): refused as now, the client waits and sends it again.
 - **Zones** are refilled after the push and join its undo step, as now. A long fill shows its progress window, which
-  handles events, so the fill is outside the "one turn". The edit itself is already complete then.
+  handles events, so the fill is outside the "one turn". The edit itself is already complete then. If the person cancels
+  the fill, the answer says `zones_stale`, and KiCad still knows which zones to fill the next time.
+- **An error in the middle of the push** can't be taken back. The document counts as modified, and the answer says that a part
+  of the changes may be in it.
 
 ### Has it changed since I read it?
 
@@ -71,10 +79,21 @@ empties that list. It fails as the test for refusing:
   another program refuses the next transaction, or contents are compared after all. Ids do survive: they are in the file.
 - *False alarms.* A change that was undone, or a cancelled drag, counts as a change. Compared, it is equal.
 
-It would cost next to nothing, and could later answer "what changed since N, and by whom" as a hint for what to read again.
-Nothing here needs it.
+**As an additional, stricter condition it is there, for boards**: `unchanged_since`. Comparing items can't tell that something
+*new* is in the way, and a batch of routed tracks depends on everything near its paths. So:
 
-**Not caught**, as today: something new the person put in the way. Rule checks afterwards find it.
+- The client asks for `GetDocumentModifiedStateResponse.revision`, then reads the board, lays its tracks, and sends the
+  revision along. Another one by now: refused as `DOCUMENT_CHANGED`, and the client reads and lays again.
+- `BOARD` counts: items added, removed or changed (also by undo), nets, classes and rules set, and every `OnModify()`. Not
+  through a listener: those aren't told when only the clearance of a class changes. The board's id is part of the revision,
+  so one that was opened again is another.
+- It errs on the safe side: a zone refill, a rule check or an edit at the other end of the board count, too. That is right for a
+  batch that can be laid again, wrong for an agent's edit: `as_read` stays the test there.
+- An area and layers "in which nothing may be new" would give fewer false alarms, but needs a second notion of what is in the way
+  (nets, rules and zones have no place). Later, if the false alarms hurt.
+- Missed: rules that another program writes to the `.kicad_dru` file, until KiCad reads it.
+
+**Not caught** without that, as today: something new the person put in the way. Rule checks afterwards find it.
 
 ### How long the window stands still
 
@@ -96,52 +115,13 @@ The comparison costs about one read: 12 ms for 20 footprints, 145 ms for 7932 tr
 So under half a second for ordinary edits, and about one for thousands of items. I'd accept 1 s, and set no limit in KiCad:
 the skill splits larger edits where the parts make sense alone. Only zone filling takes longer.
 
-## 2. The lock
+## 2. No lock
 
-`BeginCommit` takes it, the end of the commit releases it. There is no separate request.
+A lock with a banner and "Take over" was planned for the time a client's commit is open. It is dropped: the skill uses nothing
+but single requests, each of which is one moment, so there is nothing to lock. What a person does *between* two of them is
+told to the client instead (to be designed).
 
-- **Banner**: "*name* is editing" with **Take over**; Esc does the same. The name is a new optional field, else the client's
-  name. It needs an infobar of its own, because messages replace each other in the shared one.
-- **Take over** drops the commit. The client is told at its next request, as it is now for a dropped commit.
-- **One holder.** Everyone else's edits, `ApplyEdits` included, are answered busy.
-- **It ends** with the commit, when the connection closes, after 60 s of silence, or when the document is closed or loaded
-  again (which is a take over first).
-
-**The gate** is in `TOOL_MANAGER::dispatchInternal()`, where a tool is started. While locked, a tool starts only if it just
-looks, or if the client's own request starts it; one already running goes on (a client's interactive move). Whether a tool
-just looks is one virtual function in `TOOL_BASE`, overridden by the few that do: view, zoom, selection, navigation,
-inspection, `/ide`. A tool nobody thought of is held back, which is the safe side. Pan and zoom by mouse don't pass here.
-
-This gate covers what must be decided *before* a tool starts, when it hasn't yet filtered the selection or copied anything.
-At lock start the point editors are cancelled, as they are armed already; afterwards the selection is announced again.
-
-What doesn't pass it:
-
-| Way in | Answer |
-|---|---|
-| Menus, toolbars | greyed by the list of editing actions that `files` made for read-only documents (`LimitActions`) |
-| Side panels, open modeless dialogs | disabled during the lock, by one function per frame |
-| Mail from other windows (update board, assign footprints, import) | held back in `KiwayMailIn` |
-| Autosave, reload | `LIVE_FILES` already waits while a commit is open; KiCad's own backup must too (now forced after 60 s) |
-| Save by the person | waits, like undo and redo |
-| Whatever still gets through | `COMMIT::makeEntry()`: someone else's commit under a lock is a take over first, and is logged so that tests find the leak |
-
-The last row also holds before anything frees items outside a commit (Board Setup removing layers, reloading a footprint).
-Read-only's own last resort, taking an edit back by loading the files again, isn't usable: it would lose the client's work.
-
-**Editors.** Schematic, board, symbol and footprint editor all pass the same gate. The library editors have no
-`LimitActions` list yet, only conditions per action.
-
-**`/ide`**: selecting goes on, so the selection is still reported. Requests that need a selection set and restore it within
-one turn.
-
-**Zones after a drop** are filled when the editor is idle, without an undo step; otherwise the redo list is emptied.
-
-**Stock `kipy` plugins.** Single requests and "begin, change, push" work as before. Affected are those that:
-
-- compute for more than 60 s inside a commit without a request: dropped;
-- wait inside a commit for the person to edit something: they can't. Selecting still works;
-- begin while another client holds the lock: a new error, busy.
+Clients that keep a commit open (stock `kipy` plugins) get KiCad's plain behaviour.
 
 ## 3. Work on a copy, boards only
 
@@ -159,7 +139,8 @@ All merging happens in a copy, never in the window. The person's changes stay, b
 applied. New tracks keep the ids they had in the copy.
 
 - **Nets**: a track with an unknown net name *creates* that net. If the person renamed one meanwhile, the old one would come
-  back. `ApplyEdits` must refuse unknown nets, unless a field says that new ones are meant.
+  back. `ApplyEdits` refuses unknown nets, unless a field says that new ones are meant. Unknown is also a net that no item
+  is on: undoing an edit takes back its items, but leaves the net they made.
 - **Zones**: compared without fills, and filled again in the window.
 - **Schematics** are left out: they have no long work, and `SaveCopyOfDocument` writes only the root sheet's file.
 - Project library tables aren't copied, so nothing is placed from a library in the copy.
@@ -174,8 +155,7 @@ In KiCad:
 - `RequestSelectionToEdit()` and its 25 or so calls in six tool files, back to `RequestSelection()`;
 - saving while a commit is open: `noteSavedEdit()`, `onEditSavedEarly()`, `GetTimesUnmodified()` and what they feed;
 - one commit per client becomes one commit;
-- the board's half of the rule, which won't be merged. Its 200 ms redraw timer is worth taking if a client's open commit
-  should be visible behind the lock.
+- the board's half of the rule, which won't be merged.
 
 In the skill: rounds, beginning again after a dropped commit, reading items again before a push, looking up new pins.
 
@@ -196,10 +176,7 @@ In the tests: most of `qa/schedit/test_person.py`, and the open commit part of `
    - the same id twice; busy during a drag; one undo step.
    - The random test on nested groups, with transactions in place of open commits, checking the document after each step.
      Group membership is stored in member and group, and a missing undo entry crashes only much later.
-2. **The lock.** Tests:
-   - every action of all four editors is run under a lock, and the document must not change;
-   - Take over at any moment, also by Cut and with a filtered selection; silence; a killed client; closing and reloading;
-   - some stock `kipy` examples.
+2. **What others changed meanwhile**, told to the client. To be designed.
 3. **Remove** the old rule. A step of its own, so that it can be reviewed as pure deletion.
 4. **The copy**, in the skill. Tests: the person moves, deletes and renames a net meanwhile.
 
@@ -209,13 +186,12 @@ In the tests: most of `qa/schedit/test_person.py`, and the open commit part of `
 - *Something differs without an edit*, and a client is refused for ever. Known cases are above; the test loads each demo twice
   and compares.
 - *Several edits to one item in one commit*, such as delete after change: undo must bring back the original.
-- *A way around the gate.* The check in `makeEntry()` turns it into a take over: the client loses, the document doesn't.
 - *Agents hold results longer* before sending them, so refusals become more visible. They must name items and be easy to redo.
 
 ## What I would not do
 
 - Variables or placeholders between edits, or a dry run: the copy is the dry run.
-- Hooks for the lock in single tools.
+- A lock, or a banner.
 - Merging in the live window.
 - Settings in transactions, as long as KiCad has no undo for them.
-- Revisions as the test for "changed".
+- Revisions as the only test for "changed".

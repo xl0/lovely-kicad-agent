@@ -49,6 +49,7 @@ ignored; it comes back by itself, also if the agent's program dies.
     agent-loop/kicad/check.py --build dist/NAME --only drops zones
     agent-loop/kicad/check.py --project ~/some/board         # any project, on a scratch copy; --project again for more
     agent-loop/kicad/check.py --list
+    agent-loop/kicad/transactions.py                         # ApplyEdits, without a window, 5 minutes; `windows`: beside a person, 6 minutes
 
 Run it after every merge, rebase or change to commits, undo or saving. It uses KiCad's demos, ends with 1 if something
 failed, and opens no window on your display.

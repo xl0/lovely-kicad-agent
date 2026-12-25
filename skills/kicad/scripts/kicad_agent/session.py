@@ -2,12 +2,12 @@
 
 Every connection to KiCad is made here. The rules this file enforces:
 - an open project is edited through the KiCad that has it, never through its files (`connect`, `start`);
-- edits are collected first and sent in one go, one undo step, dropped whole if any fails (`Edit`);
+- edits are collected first and sent as one request, one undo step, all or none (`Edit`);
 - what the person changed since we read it is not overwritten (`Edit`);
 - only `save` writes a project's files, the person's only when they said so (`may_save`);
 - every change of ours is an undo step that `undo` takes back, unless something else changed since (`Steps`).
 """
-import copy
+import functools
 import glob
 import hashlib
 import json
@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 from google.protobuf.empty_pb2 import Empty
 from kipy import KiCad
@@ -31,7 +32,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
-if not (hasattr(editor_commands_pb2, 'RenderArea') and hasattr(editor_commands_pb2, 'ConvertDocument')):
+if not hasattr(editor_commands_pb2, 'ApplyEdits'):
     sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `next`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
@@ -341,22 +342,6 @@ class Document:
 
     def __init__(self, session, api):
         self.session, self.api = session, api
-        self._read = {}  # id: {use: the item as KiCad last gave it to us}. A part on a sheet used twice has one id, and two uses
-
-    def seen(self, items):
-        """Remembers items as read, so that an edit can tell whether the person changed them since."""
-        for i in items:
-            self._read.setdefault(i.id.value, {})[self._use(i.proto)] = copy.deepcopy(i.proto)
-        return items
-
-    @staticmethod
-    def _use(proto):
-        return proto.path.SerializeToString() if 'path' in proto.DESCRIPTOR.fields_by_name else b''
-
-    def changed_since(self, proto):
-        """Whether an item, as it is now, is another than when it was last read."""
-        before = self._read.get(proto.id.value, {}).get(self._use(proto))
-        return before is not None and before != proto
 
     def modified(self):
         return self.api.is_document_modified()
@@ -476,16 +461,18 @@ class Steps:
 
 
 class Edit:
-    """A block of edits: one undo step, or nothing. Changes are collected and sent when the block ends, so KiCad is
-    never left with a commit open, whatever happens in the block. Subclassed by the schematic's and the board's."""
+    """A block of edits: one undo step, or nothing. They are collected and sent as one request when the block ends (ApplyEdits):
+    nothing can come in between. With them goes how the items were when they were read: if one is another now, nothing is done.
+    Subclassed by the schematic's and the board's."""
 
     def __init__(self, document, message):
         document.writable()
         self.document, self.message = document, message
         self.created, self.updated, self.removed = [], {}, {}  # [(scope, item)], id: (scope, item), id: (scope, item)
-        self.before = []  # [(created, updated, removed, request)]: earlier ones of these, and what to ask KiCad after them (`then`)
-        self.asked = {}  # id: (scope, item) that those requests change
-        self.made = {}  # id: the created item as KiCad has it, for those requests: a symbol's pins get other ids
+        self.edits = []  # [(request, what to call with its response or None)]: those before these, in order
+        self.touched = {}  # id() of an item: (scope, item) that the edits change
+        self.new = {}  # the same: those they make
+        self.relied = {}  # the same: those they only rely on
         self.changes = []  # what happened, in words, after the block
         self._open = False
 
@@ -497,6 +484,17 @@ class Edit:
         if not self._open:
             raise Problem('an edit is a block: `with sch.edit(\'...\') as e:` (or pcb.edit), its calls inside. Nothing was done')
 
+    def _usable(self, item, scope=None):
+        """An object that a block has used shows what that block made of it, not what is there now: with it a second block would silently
+        put back what the person did in between. So would the second of two objects of one item in a block, with what the first did."""
+        if getattr(item, '_used', False):
+            raise Problem(f'{describe(item)} was used in an earlier block of this script and is out of date: nothing done. Read it again '
+                          '(`sch.part()`, `pcb.part()`), or name it by its reference')
+        for s, i in [*self.updated.values(), *self.touched.values()] if scope else ():
+            if i is not item and i.id.value == item.id.value and s is scope:
+                raise Problem(f'two objects of {describe(item)} in one block, the second doesn\'t know what the first one did: nothing done. '
+                              'Use one of them')
+
     def create(self, item, scope=None):
         self._check()
         self.created.append((scope or self.document.api, item))
@@ -506,7 +504,9 @@ class Edit:
         """An item read from KiCad and changed. Again for the same item is fine: it is sent once, as it is at the end."""
         self._check()
         if not any(item is i for _, i in self.created):
-            self.updated[item.id.value] = (scope or self.document.api, item)
+            scope = scope or self.document.api
+            self._usable(item, scope)
+            self.updated[item.id.value] = (scope, item)
         return item
 
     def delete(self, item, scope=None):
@@ -514,20 +514,41 @@ class Edit:
         if any(item is i for _, i in self.created):
             self.created = [(s, i) for s, i in self.created if i is not item]
             return
+        self._usable(item)
         self.updated.pop(item.id.value, None)
         self.removed[item.id.value] = (scope or self.document.api, item)
 
-    def then(self, request, items, scope):
-        """A change to `items` that KiCad works out itself: `request()` is called when all collected so far is sent, as it is now, and
-        before what follows."""
+    def relies_on(self, *what):
+        """Parts, pins, pads or items read before in the same script, which the edit doesn't change but was thought out for: if the person
+        has changed or deleted one since, nothing is done. Not needed for what the edit changes and for points it names."""
         self._check()
-        self.before.append(([(s, copy.deepcopy(i)) for s, i in self.created], {k: (s, copy.deepcopy(i)) for k, (s, i) in self.updated.items()},
-                            self.removed, request))
-        self.asked.update({i.id.value: (scope, i) for i in items})
-        self.created, self.updated, self.removed = [], {}, {}
+        for w in what:
+            part = getattr(w, 'part', w)  # that of a pin or pad
+            item = getattr(part, 'item', part)
+            self._usable(item)
+            self.relied[id(item)] = self._scope_of(part), item
 
-    def empty(self):
-        return not (self.created or self.updated or self.removed or self.before)
+    def _scope_of(self, part):
+        return self.document.api
+
+    def then(self, request, items=(), scope=None, told=None):
+        """Sends `request` (what kicad-python's `..._command` methods return) after all collected so far, as that is now, and before what
+        follows. It changes `items`. `told` gets its response; if KiCad refused the edit it may raise a Problem that says more."""
+        self._check()
+        self._collect()
+        self.edits.append((request, told))
+        for i in items:
+            self._usable(i)
+            self.touched[id(i)] = scope or self.document.api, i
+
+    def _collect(self):
+        for request, todo in ((lambda scope, items: scope.remove_command([i.id for i in items]), self.removed.values()),
+                              (lambda scope, items: scope.update_command(items), self.updated.values()),
+                              (lambda scope, items: scope.create_command(items), self.created)):
+            for scope in {id(s): s for s, _ in todo}.values():
+                self.edits.append((request(scope, [i for s, i in todo if s is scope]), None))
+            (self.new if todo is self.created else self.touched).update({id(i): (s, i) for s, i in todo})
+        self.created, self.updated, self.removed = [], {}, {}
 
     def finish(self):
         """Last additions before sending."""
@@ -536,67 +557,72 @@ class Edit:
         """Fills `changes` after sending."""
 
     def __exit__(self, kind, value, traceback):
-        if kind:
+        try:
+            return self._end(kind)
+        finally:
             self._open = False
+            for _, item in [*self.touched.values(), *self.new.values(), *self.created, *self.updated.values(), *self.removed.values()]:
+                item._used = True
+
+    def _end(self, kind):
+        if kind:
             return False
         self.finish()
+        self._collect()
         self._open = False
-        if self.empty():
+        if not self.edits:
             return False
-        api = self.document.api
-        rounds = [*self.before, (self.created, self.updated, self.removed, self.within)]
-        ours = {i.id.value for created, *_ in rounds for _, i in created}
-        touched = {**self.asked, **{k: v for _, updated, removed, _ in rounds for k, v in {**updated, **removed}.items()}}
-        touched = {k: v for k, v in touched.items() if k not in ours}
-        now = {}
-        commit = self._begin(api)  # may wait for another agent, who may change the same
-        try:
-            for scope in {id(s): s for s, _ in touched.values()}.values():
-                mine = [i.id for s, i in touched.values() if s is scope]
-                now.update({i.id.value: i.proto for i in scope.get_items_by_id(mine)})
-            for key, (_, item) in touched.items():
-                if key not in now or self.document.changed_since(now[key]):
-                    raise Problem(f'{describe(item)} was changed in the editor since it was read: nothing done, read again')
-            for created, updated, removed, request in rounds:
-                for call, todo in ('remove_items', removed.values()), ('update_items', updated.values()), ('create_items', created):
-                    for scope in {id(s): s for s, _ in todo}.values():
-                        answer = getattr(scope, call)([i for s, i in todo if s is scope])
-                        if todo is created:
-                            self.made.update({i.id.value: i for i in answer})
-                request()
-            api.push_commit(commit, self.message, refill_zones=self.document.kind == PCB)
-        except ConnectionError as e:  # that drops the commit, unless it was through already
-            raise Problem(f'{e}. Whether the edit was made is not known: look (`kc status`) before anything else') from None
-        except BaseException as e:
-            for _ in range(60):  # left open it would block the person's saving
-                try:
-                    api.drop_commit(commit)
-                    break
-                except Busy:
-                    pass
-                except ApiError:  # KiCad ended it before, for the person's sake: `e` says why, and whether anything of it stayed
-                    raise Problem(f'{e}. Read again before you repeat the edit') from None
-            raise
-        self.document.session.steps.add(self.document, commit.id.value, self.message)
-        for key in touched:
-            self.document._read.pop(key, None)
+        answer, step = self._send()
+        responses = list(answer.responses)
+        if answer.status not in (editor_commands_pb2.AES_OK, editor_commands_pb2.AES_ALREADY_APPLIED):
+            told = self.edits[answer.failed_edit][1] if answer.status == editor_commands_pb2.AES_EDIT_FAILED else None
+            if told and len(responses) > answer.failed_edit:
+                told(responses[-1])
+            raise Problem(self._changed(answer) or f'nothing done: {answer.message}')
+        if answer.changed:
+            self.document.session.steps.add(self.document, step.value, self.message)
+        for (_, told), response in zip(self.edits, responses):
+            if told:
+                told(response)
         self.report()
-        print(f'{self.document.name}: {self.message}' + ''.join(f'\n  {c}' for c in self.changes))
+        if answer.zones_stale:
+            self.changes.append('the zones are not filled again: the person has cancelled that. `pcb.refill()` does it')
+        print(f'{self.document.name}: {self.message}' + ('' if answer.changed else ' (nothing was different, so no undo step)') +
+              ''.join(f'\n  {c}' for c in self.changes))
         return False
 
-    def within(self):
-        """Requests that must run inside the commit, after the rest."""
+    def _send(self):
+        """(ApplyEditsResponse, the undo step's id)"""
+        scopes = {}
+        for key, (scope, item) in {**self.relied, **self.touched}.items():
+            if key in self.new:
+                continue
+            if item._as_read is None:
+                raise Problem(f'{describe(item)} is a part of another item, or was made by hand: nothing done. Name the item it was read with')
+            scopes.setdefault(id(scope), (scope, []))[1].append(item)
+        self.sent = list(scopes.values())
+        step = KIID(value=str(uuid.uuid4()))
+        send = functools.partial(self.document.api.apply_edits, [request for request, _ in self.edits], self.message, id=step,
+                                 as_read=[scope.as_read(items) for scope, items in self.sent], refill_zones=self.document.kind == PCB)
+        try:
+            return send(), step
+        except ConnectionError:
+            pass
+        try:  # KiCad knows the id: what it has done it doesn't do again, but tells
+            return send(), step
+        except (ConnectionError, Busy) as e:
+            raise Problem(f'{e}. Whether the edit was made is not known: look (`kc status`) before anything else') from None
 
-    @staticmethod
-    def _begin(api):
-        for _ in range(100):
-            try:
-                return api.begin_commit()
-            except ApiError as e:
-                if 'already has a commit' not in str(e):
-                    raise
-            time.sleep(0.1)
-        raise Busy('another agent is in the middle of an edit of this document. Nothing was changed; try later')
+    def _changed(self, answer):
+        """Which items are others now, and what about them, in words."""
+        told = []
+        for c in answer.changed_items:
+            scope, items = self.sent[c.as_read]  # by the sheet, too: a symbol on a sheet used twice has one id and two references
+            item = next(i for i in items if i.id.value == c.item.value)
+            name = describe(scope._item_from_message(item._as_read))  # by the name it had then
+            told.append(f'{name} was deleted in the editor since it was read' if c.deleted else f'{name} was changed in the editor since it was read (' +
+                        '; '.join(f'{f.field}: {f.as_read or "nothing"} -> {f.now or "nothing"}' for f in c.fields) + ')')
+        return told and '. '.join(told) + ': nothing done, read again'
 
 
 def describe(item):

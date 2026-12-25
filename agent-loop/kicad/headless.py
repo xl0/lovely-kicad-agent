@@ -473,7 +473,7 @@ def drops(project):
 
 def generators(project):
     """A tuning pattern and an area of stitching vias, updated and deleted in one commit: dropped without a trace, pushed
-    without copper too many. The second change of a pattern is refused: the router doesn't see the tracks of the first."""
+    without copper too many. A pattern can't be deleted by the commit that changed it."""
     for name, kind in ('tuning_generators_load_save', bt.TuningPattern), ('issue25303', bt.ViaStitchArea):
         def prepare(h):
             shutil.copy(f'{REPO}/kicad/qa/data/pcbnew/{name}.kicad_pcb', h.board)
@@ -495,7 +495,7 @@ def generators(project):
                 def run():
                     steps[0]()
                     for step in steps[1:]:
-                        if kind is bt.TuningPattern:
+                        if kind is bt.TuningPattern and step == delete:
                             refused(f'{what}: {step.__name__}', step)
                         else:
                             step()
@@ -524,7 +524,8 @@ def generators(project):
                 # The neighbors, too: a tuning pattern takes them along
                 same(f'{kind.DESCRIPTOR.name}: every track widened, then {step.__name__}, dropped', before, contents(b))
             if kind is bt.TuningPattern:
-                ok('the refused changes left the copper of the first', left[(update, update, delete)] == left[(update, update)] == left[(update,)])
+                ok('the second update was taken', left[(update, update)] != left[(update,)])
+                ok('the refused deletion left the copper of the updates', left[(update, delete)] == left[(update,)] and left[(update, update, delete)] == left[(update, update)])
             else:
                 ok('updated and then deleted leaves what deleted alone does', left[(update, delete)] == left[(update, update, delete)] == left[(delete,)])
             update()

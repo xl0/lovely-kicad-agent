@@ -2,6 +2,7 @@
 degrees, counterclockwise."""
 import collections
 import contextlib
+import functools
 import math
 import os
 import signal
@@ -14,6 +15,8 @@ import uuid
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.board_types import ArcTrack, BoardLayer, Field, Net, Pad, Track, Via, Zone, to_concrete_board_shape
 from kipy.geometry import Angle
+from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
+from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .schematic import match_net, meet, mm, natural, vec
@@ -135,7 +138,7 @@ class Board(Document):
     name = 'board'
 
     def parts(self):
-        return sorted(map(Footprint, self.seen(self.api.get_footprints())), key=lambda p: natural(p.ref))
+        return sorted(map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
 
     def part(self, ref):
         for p in self.parts():
@@ -279,6 +282,7 @@ class BoardEdit(Edit):
         ref, _, number = name.partition('.')
         for p in self._part(ref).pads:
             if p.number == number:
+                self.relies_on(p)
                 return p
         raise Problem(f'{ref} has no pad {number!r}')
 
@@ -503,9 +507,6 @@ class BoardEdit(Edit):
                 found += [(i, ref, stubs) for t in runs if not broken or t not in through for i in t]
         return found
 
-    def empty(self):
-        return super().empty() and not self._flips
-
     def finish(self):
         told = {}
         for item, ref, stubs in self._hanging() if self._left else ():
@@ -515,10 +516,13 @@ class BoardEdit(Edit):
         for (ref, stubs, net), items in told.items():
             self.changes.append(f'  removed with {ref}: {counted(items)} of {net}' if stubs else
                                 f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
-
-    def within(self):
         for part in self._flips:
-            part.item, = self.document.api.flip_items(part.item)
+            self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
+
+    def _flipped(self, part, response):
+        result, = FlipItemsResponse.FromString(response.value).flipped_items
+        if result.status.code == ItemStatusCode.ISC_OK:
+            part.item = self.document.api._item_from_message(result.item)
             self.changes.append(f'{part.ref} to the {part.side}, now {part.angle:g}°')
 
 

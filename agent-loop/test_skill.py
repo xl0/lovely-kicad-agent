@@ -41,8 +41,8 @@ with sch.edit('Text of C9') as e: e.text('C9', 'value', by=(0, 1.27))
 SLOW = '''
 import time
 with sch.edit('Slow') as e:
-    e.set('R1', value='1')
-    e.then(lambda: time.sleep(18), [], None)
+    e.set('C9', value='1')
+    time.sleep(10)
     e.set('R2', value='2')
 '''
 CAPACITOR = '''
@@ -165,6 +165,39 @@ with sch.edit('Mine') as e:
     i, = scope.get_items_by_id([sch.part('REF').item.id])
     i.value = 'THEIRS'
     scope.update_items([i])
+'''
+# Part objects outlive the block that used them, and another hand changes the part in between
+KEPT = '''
+r5, older = pcb.part('R5'), pcb.part('R5')
+with pcb.edit('Mine') as e: e.move(r5, by=(1, 0))
+other = pcb.api.get_items_by_id([r5.item.id])[0]
+other.value_field.text.value = 'THEIRS'
+pcb.api.update_items([other])
+for name, part in ('used', r5), ('older', older):
+    try:
+        with pcb.edit('Again') as e: e.move(part, by=(1, 0))
+    except Exception as x:
+        print(name, type(x).__name__, x)
+print('now', pcb.part('R5').value)
+with pcb.edit('Again') as e: e.move(pcb.part('R5'), by=(-1, 0))
+print('then', pcb.part('R5').value)
+'''
+# Both uses of one symbol are relied on, and another hand renames one of them
+NAMED = '''
+one, two = sch.part('R201'), sch.part('R301')
+scope = sch.api.for_sheet(two.sheet)
+i, = scope.get_items_by_id([two.item.id])
+i.reference = 'R399'
+scope.update_items([i])
+for order in (one, two), (two, one):
+    try:
+        with sch.edit('Mine') as e:
+            e.relies_on(*order)
+            e.set('C101', value='1n')
+    except Exception as x:
+        print(x)
+i.reference = 'R301'
+scope.update_items([i])
 '''
 # U2 has four units
 UNITS = '''
@@ -468,10 +501,10 @@ def gui(out, film):
         told = []
         slow = threading.Thread(target=lambda: told.append(run.kc('py', code=1, stdin=SLOW)))
         slow.start()
-        time.sleep(14)
-        bed.key('ctrl+z', 'Schematic')  # KiCad drops an edit that keeps the person waiting, and does what they want
+        time.sleep(7)
+        bed.key('ctrl+z', 'Schematic')  # nothing holds them up: they take back the move of C9
         slow.join()
-        run.says('an edit that KiCad ended says so', told[0], 'kc: stdin, line', 'the commit was dropped', 'Read again')
+        run.says('an edit of what the person changed meanwhile says so', told[0], 'C9 was changed in the editor since it was read (position: ', 'read again')
         run.check('and nothing of it is there', before == (r := run.kc('py', stdin=STATE)), f'{before}\nbut\n{r}')
         run.says('rename', run.kc('rename', 'CLOCK-RB6', 'SCLK'), '9 labels and sheet pins', '34 tracks, vias and zones')
         r = run.kc('undo')
@@ -560,6 +593,8 @@ def sheet_twice(out):
         for ref, theirs in ('R201', '7K'), ('R301', '8K'):
             r = run.kc('py', code=1, stdin=MEANWHILE.replace('REF', ref).replace('THEIRS', theirs)) + run.kc('parts', 'R201', 'R301')
             run.says(f'what another changed meanwhile stays, {ref}', r, f'{ref} was changed in the editor', f'R201  {theirs}', f'R301  {theirs}')
+        r = run.kc('py', stdin=NAMED)
+        run.check('of two uses of a symbol the changed one is named', r.count('R301 was changed in the editor') == 2 and 'R201' not in r, r)
         run.says('a net named by a power symbol keeps its name', run.kc('rename', 'GND', 'EARTH', code=1), 'no label spells')
     finally:
         run.kc('stop', '--discard', code=None)
@@ -586,6 +621,8 @@ def headless(out):
         run.check('so it is another now', before[1] != text(files[1]))
         run.says('no undo here, and what instead', run.kc('undo', code=1), 'reverse edit')
         run.kc('py', stdin=MOVE.replace('-0.05', '-5'))
+        run.says('a part object is good for one block', run.kc('py', stdin=KEPT), 'used Problem R5 was used in an earlier block',
+                 'older Problem R5 was changed in the editor', 'now THEIRS', 'then THEIRS')
         run.kc('py', stdin=LOOSE + RENAME)
         r = run.kc('sync')
         run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net', 'Reconnected 35 tracks')

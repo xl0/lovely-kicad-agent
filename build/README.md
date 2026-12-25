@@ -6,6 +6,7 @@ Containerised, incremental build of a KiCad source tree. The result runs on this
 ```
 build/build.sh [--host <ssh host>|local] [--jobs N] <source tree> <name>   # -> dist/<name>/
 build/build.sh [--host ...] --test qa_api,qa_common <source tree> <name>  # build + run QA tests
+build/build.sh ... --python <tree> <source tree> <name>              # with the bindings of another tree than kicad-python
 build/build.sh [--host ...] --shell <name> [command]                 # shell (gdb, ninja ...) in the build container
 build/build.sh [--host ...] --remove <name>                          # delete all of <name> on the build host, not dist/<name>
 build/smoke.sh dist/<name> [project.kicad_pro] [shot.png]            # kicad + pcbnew on a private Xvfb

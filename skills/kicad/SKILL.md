@@ -60,6 +60,10 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 Python on standard input. `sch` and `pcb` are the open documents. One `with` block is one undo step: it is sent whole when
 the block ends, or not at all if anything in it fails. It prints what changed, for the schematic every pin whose net is
 another than before: read that, it shows shorts and lost connections. A line with `!` says what a thing you placed lies on.
+"R3 was changed in the editor since it was read (what: old -> new)": the person was at it meanwhile and nothing was done. Read
+again and decide anew. That is noticed for what the block changes and for the parts whose pins or pads it names. If it was thought
+out for other things too, read earlier in the same script (`u = sch.part('U7')`), name them: `e.relies_on(u)`. A part object is good for
+one block; for the next one read it again or give its reference.
 
     kc py <<'EOF'
     with sch.edit('Decouple U2.1') as e:                # a 100n beside the supply pin: joined to the pin, and to ground

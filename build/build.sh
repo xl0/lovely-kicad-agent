@@ -4,14 +4,15 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(dirname "$HERE")
 
-HOST=$(cat "$HERE/host" 2>/dev/null || echo local) JOBS= TESTS= SHELL_ONLY=0 REMOVE=0
+HOST=$(cat "$HERE/host" 2>/dev/null || echo local) JOBS= TESTS= PYTHON=$ROOT/kicad-python SHELL_ONLY=0 REMOVE=0
 # The one setting for the stock symbol/footprint/3D/template libraries (baked into the build).
 LIB_DATA=${KICAD_LIBRARY_DATA:-/usr/share/kicad-nightly}
-usage() { echo "usage: build.sh [--host <ssh host>|local] [--jobs N] [--test t1,t2] <source tree> <name> | --shell <name> [command] | --remove <name>" >&2; exit 2; }
+usage() { echo "usage: build.sh [--host <ssh host>|local] [--jobs N] [--test t1,t2] [--python <bindings>] <source tree> <name> | --shell <name> [command] | --remove <name>" >&2; exit 2; }
 while [ $# -gt 0 ]; do case $1 in
   --host) HOST=$2; shift 2;;
   --jobs) JOBS=$2; shift 2;;
   --test) TESTS=$2; shift 2;;
+  --python) PYTHON=$(realpath "$2"); shift 2;;
   --shell) SHELL_ONLY=1; shift;;
   --remove) REMOVE=1; shift;;
   -h|--help) usage;;
@@ -63,9 +64,9 @@ if [ $SHELL_ONLY = 0 ]; then
   # By content, and a changed file gets the time of the copy: with its own time, a file edited while a build ran would look
   # older than what that build compiled from its previous state, and ninja would skip it.
   sync --checksum --no-times --delete --exclude=.git "$SRC/" "$RP/src/$NAME/"
-  # The Python bindings; the build adds this KiCad's messages (ctl/bindings.py).
+  # The Python bindings, or those of a branch (--python); the build adds this KiCad's messages (ctl/bindings.py).
   [ -n "$TESTS" ] || { on "mkdir -p $B/python/$NAME"
-    sync --delete --exclude='*_pb2*' --exclude=__pycache__ "$ROOT/kicad-python/"{kipy,tools} "$RP/python/$NAME/"
+    sync --delete --exclude='*_pb2*' --exclude=__pycache__ "$PYTHON/"{kipy,tools} "$RP/python/$NAME/"
     PYMNT="-v $B/python/$NAME:/work/python:ro"; }
 fi
 SRCMNT=$B/src/$NAME

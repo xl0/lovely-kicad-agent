@@ -2,8 +2,9 @@
 
 `sch`, `pcb` and `session` hide these. They matter once you use `sch.api`, `pcb.api` or `session.client`
 (kicad-python's objects) for something not wrapped. Even then send changes through a block (`e.create(item)`,
-`e.update(item)`, `e.delete(item)`): it makes the undo step, drops everything on failure, refuses what the person changed
-since it was read, and lets `kc undo` know.
+`e.update(item)`, `e.delete(item)`): it makes the undo step, does all or nothing, refuses what the person changed
+since it was read, and lets `kc undo` know. `e.then(sch.api.move_command(...), items)` sends another request with them.
+An object that one block has used is refused by the next: it doesn't show what is there now. Read again, or give the reference.
 
 **The person**
 - "KiCad is busy": a dialog is open, a check runs, or something hangs on the person's pointer. Nothing was changed. Ask them

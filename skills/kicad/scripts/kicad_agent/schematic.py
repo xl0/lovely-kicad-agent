@@ -141,7 +141,7 @@ class Schematic(Document):
         """Every placed Part, power symbols and flags only on request."""
         found = []
         for s in [self.sheet(sheet)] if sheet is not None else [s[3] for s in self.sheets()]:
-            found += [Part(self, s, i) for i in self.seen(self.api.for_sheet(s).get_symbols())]
+            found += [Part(self, s, i) for i in self.api.for_sheet(s).get_symbols()]
         return sorted((p for p in found if power or not p.power), key=lambda p: natural(p.ref) + [p.unit])
 
     def part(self, ref):
@@ -289,6 +289,11 @@ class SchematicEdit(Edit):
             self._scope = self.document.api.for_sheet(self.sheet)
         return self._scope
 
+    def _scope_of(self, part):
+        if isinstance(part, Part) and (self.sheet is None or sheet_key(part.sheet) != sheet_key(self.sheet)):
+            return self.document.api.for_sheet(part.sheet)
+        return self.scope
+
     def _pin(self, name):
         if isinstance(name, Pin):
             return name
@@ -311,8 +316,10 @@ class SchematicEdit(Edit):
         if isinstance(p, (str, Pin)):
             pin = self._pin(p)
             self._on(pin.sheet)
+            self.relies_on(pin)
             return pin.at, pin.out
         if hasattr(p, 'position'):  # a label, or a sheet's pin
+            self.relies_on(p)
             return mm(p.position), None
         if any(abs(v / GRID - round(v / GRID)) > 1e-3 for v in p):
             near = sorted(itertools.product(*({math.floor(v / GRID + 1e-3), math.ceil(v / GRID - 1e-3)} for v in p)),
@@ -406,17 +413,21 @@ class SchematicEdit(Edit):
                             f'no wire needed: {" and ".join(map(str, points))} touch at {line[0][0]:g},{line[0][1]:g}')
 
     def _connect(self):
-        from kipy.proto.schematic.schematic_editing_pb2 import CS_ALREADY_CONNECTED, CS_OK, CS_USE_LABELS
-
+        """The request for the wires that KiCad is to draw."""
         def ident(end):
             if not isinstance(end, Pin):
                 return end.id
-            made = self.made.get(end.part.item.id.value)
-            return KIID(value=Part(self.document, end.sheet, made).pin(end.number).id if made else end.id)
+            if sum(p.number == end.number for p in end.part.pins) > 1:  # the number doesn't tell which
+                return KIID(value=end.id)
+            return end.part.item.id, end.number  # the ids of the pins are others once KiCad has made the symbol
+
+        return self.scope.connect_command([(ident(a), ident(b)) for a, b in self._pairs])
+
+    def _connected(self, response):
+        from kipy.proto.schematic.schematic_editing_pb2 import CS_ALREADY_CONNECTED, CS_OK, CS_USE_LABELS, ConnectPinsResponse
 
         refused = []
-        result = self._scope.connect_pins([(ident(a), ident(b)) for a, b in self._pairs])
-        for ends, r in zip(self._pairs, result.pairs):
+        for ends, r in zip(self._pairs, ConnectPinsResponse.FromString(response.value).pairs):
             a, b = (str(p) if isinstance(p, Pin) else p.text.value for p in ends)
             if r.status == CS_OK:
                 self.changes.append(f'+ wire {a} to {b}: ' + ' - '.join(f'{p.x_nm / 1e6:g},{p.y_nm / 1e6:g}' for p in r.path) +
@@ -555,9 +566,8 @@ class SchematicEdit(Edit):
         count, kept, done = 0, set(), set()
         for *_, sheet in document.sheets():
             scope, key = document.api.for_sheet(sheet), sheet_key(sheet)
-            mine = [i for i in document.seen(scope.get_labels()) if nets.get((key, i.id.value)) == full]
-            boxes = [i for i in scope.get_items() if isinstance(i, SheetSymbol)]
-            for box in document.seen(boxes):
+            mine = [i for i in scope.get_labels() if nets.get((key, i.id.value)) == full]
+            for box in [i for i in scope.get_items() if isinstance(i, SheetSymbol)]:
                 pins = list(box.pins)
                 hit = [p for p in pins if nets.get((key, p.id.value)) == full and p.text.value.replace('/', '{slash}') == base]
                 if hit and box.id.value not in done:
@@ -589,7 +599,7 @@ class SchematicEdit(Edit):
         """Moves a part, or a list of them, by (dx, dy), or the first one's origin to a point. Wires follow and labels stay on them, as when
         the person drags. Would that connect or part any pins, the edit is refused and says which; `nets=True` moves all the same, as
         to put a part into a wire. `wires=False` leaves the wires where they are."""
-        from kipy.proto.schematic.schematic_editing_pb2 import MS_NETS_WOULD_CHANGE  # not in every KiCad's bindings
+        from kipy.proto.schematic.schematic_editing_pb2 import MS_NETS_WOULD_CHANGE, MoveItemsResponse  # not in every KiCad's bindings
         parts = [self._part(r) for r in ([refs] if isinstance(refs, (str, Part)) else refs)]
         for p in parts:
             self._on(p.sheet)
@@ -599,14 +609,14 @@ class SchematicEdit(Edit):
         dx, dy = (x, y) if by else (x - parts[0].at[0], y - parts[0].at[1])
         scope, items, d = self.scope, [p.item for p in parts], vec((dx, dy))
 
-        def request():
-            result = scope.move_items(items, d, drag=wires, allow_net_changes=nets)
+        def told(response):
+            result = MoveItemsResponse.FromString(response.value)
             if result.status == MS_NETS_WOULD_CHANGE:
                 raise Problem('nothing done: the move would change what is connected: ' + '; '.join(
                     f'{c.description}: {c.old_net or "no net"} -> {c.new_net or "no net"}' for c in result.net_changes) +
                     '. Another place, or `nets=True` if that is meant')
 
-        self.then(request, items, scope)
+        self.then(scope.move_command(items, d, drag=wires, allow_net_changes=nets), items, scope, told)
         self._placed |= {i.id.value for i in items}
         self._moved = True
         for s in items:  # as KiCad will do, for what follows in the block
@@ -622,7 +632,7 @@ class SchematicEdit(Edit):
         for r in refs:
             self._on(self._part(r).sheet)
         scope = self.scope
-        self.then(lambda: scope.autoplace_fields(items), items, scope)
+        self.then(scope.autoplace_command(items), items, scope)
         self._placed |= {i.id.value for i in items}
         self.changes.append(f'texts of {" ".join(map(describe, items))} placed anew')
 
@@ -695,7 +705,7 @@ class SchematicEdit(Edit):
                 self.delete(i, self.scope)
                 self.changes.append('- the no-connect at {:g},{:g}'.format(*mm(i.position)))
         if self._pairs:
-            self.then(self._connect, [], self.scope)
+            self.then(self._connect(), told=self._connected)
 
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""
