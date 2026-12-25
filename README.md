@@ -113,6 +113,7 @@ kc describe U1 SCL         # facts about a part or a net
 kc show U1                 # zoom to it in your editors
 kc look --all              # a picture of the board
 kc drc
+kc route 'SPI_*'           # plans tracks on a copy: picture and rule check; --apply N puts the plan on the board
 kc undo                    # takes back the agent's last edit
 ```
 
@@ -122,11 +123,13 @@ It lives in `skills/kicad/scripts/kc`. The full list is in [`SKILL.md`](skills/k
 
 This is an experiment that works, not a product. Keep your projects in git.
 
-- **Schematics**: looking, editing, undo and checks work, also while you edit yourself.
-- **Boards**: the same, with one reservation: let the agent finish an edit before you make yours, or press Ctrl+Z. An edit that
-  arrives as a single step ([design](docs/transactions.md)) will do away with that.
-- **Being worked on**: KiCad loading files again that were changed by another program, and saving by itself; routing by the agent, with
-  differential pairs and matched lengths.
+- **Schematics and boards**: looking, editing, undo and checks work, also while you edit yourself. An edit of the agent arrives as a
+  single step, or not at all if you have changed the same thing meanwhile ([design](docs/transactions.md)). It hears what you did
+  between its edits.
+- **Files**: KiCad saves by itself, and loads files again that another program has changed. If you have unsaved edits then, it asks.
+- **Routing**: the agent plans on a copy, shows a picture with the result of the rule check, and puts the plan on your board when you agree.
+  Single nets and small groups come out well. Differential pairs and equal lengths work, but not always. Many nets laid anew at once can come
+  out legal and ugly: look at the picture.
 - **What the agent sees goes to its model.** With a hosted model, that includes your design.
 
 None of this is part of the KiCad project, nor endorsed by it. Please report faults of this version here, not to KiCad.
