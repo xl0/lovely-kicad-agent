@@ -117,6 +117,12 @@ def find_project(given=None):
         d = os.path.dirname(d)
 
 
+def listens(path):
+    """Whether a KiCad takes requests at a socket. The file alone does not say so: it is there a moment before, and after a crash."""
+    with socket_module.socket(socket_module.AF_UNIX) as s:
+        return not s.connect_ex(path)
+
+
 def running(patience=10):
     """[(socket, client, {project: {SCH and PCB, if open}})] of every KiCad that answers."""
     found = []
@@ -124,9 +130,8 @@ def running(patience=10):
     if os.environ.get('KICAD_API_SOCKET'):
         paths = [os.environ['KICAD_API_SOCKET'].removeprefix('ipc://')]
     for path in sorted(paths):
-        with socket_module.socket(socket_module.AF_UNIX) as s:
-            if s.connect_ex(path):  # left by a KiCad that is gone
-                continue
+        if not listens(path):  # left by a KiCad that is gone
+            continue
         client = client_at(path, patience)
         projects = {}
         for kind in (DocumentType.DOCTYPE_PROJECT, SCH, PCB):

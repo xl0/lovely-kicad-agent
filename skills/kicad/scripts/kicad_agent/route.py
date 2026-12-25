@@ -164,7 +164,7 @@ def opened(project, d):
     with open(f'{d}/kicad.log', 'w') as log:
         process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', socket], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
-        while not os.path.exists(socket):
+        while not sessions.listens(socket):
             if process.poll() is not None:
                 with open(f'{d}/kicad.log') as log:
                     raise Problem(f'the KiCad for the copy did not start: {log.read()[-500:]}')

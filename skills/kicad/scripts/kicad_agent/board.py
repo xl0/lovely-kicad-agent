@@ -21,7 +21,7 @@ from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .schematic import match_net, meet, mm, natural, vec
-from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe
+from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
 LONG = 1800  # seconds that a fill may take
@@ -121,7 +121,7 @@ def opened_aside(path, d):
         process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', f'{d}/sock'], env=env, stdin=subprocess.DEVNULL,
                                    stdout=log, stderr=log)
     try:
-        while not os.path.exists(f'{d}/sock'):
+        while not listens(f'{d}/sock'):
             if process.poll() is not None:
                 with open(f'{d}/log') as log:
                     raise Problem(f'the KiCad to try the fill in did not start: {log.read()[-500:]}')
