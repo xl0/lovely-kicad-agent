@@ -26,6 +26,16 @@ Decisions (user, 2026-12-23):
   No scripts that redraw a whole schematic over the user's edits.
 - The layout harness and benchmark is a separate project, later a test case for this one.
 
+## Finish line (user, 25 Dec: "at some point, it's good enough to use")
+
+What is installed can be used. One more version, then only what use of it shows:
+1. The agent hears what the person did meanwhile.
+2. `kc route --apply`: KiCad's router, pairs, equal lengths, the whole-board router on the open board.
+3. The whole job tried once on a copy of a real board.
+
+Put off until the next rebase: the old rule out, `next` onto the shortened fixes. All other open points below: only if they turn up in use.
+Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, heat, signal integrity.
+
 ## TODO
 
 - [x] Build: container, runs remotely or here, result runs on this machine
