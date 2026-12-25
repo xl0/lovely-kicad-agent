@@ -5,6 +5,7 @@
   review-z     cases of an independent review of kp impedance, with its expected values (open-region FEM of its own)
   review-drop  likewise for kp drop (finite differences of its own, closed forms)
   use          what the command says to nonsense, to missing things, to doubtful input
+  calc         kp calc and kp drop --dt against worked examples, tables and measurements of others (references/calc.md)
   demo         both commands through kc on a copy of KiCad's cm5_minima (only with --demo, or --part demo)
 
     skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py [--demo] [--part NAME] [--jobs N]
@@ -24,7 +25,7 @@ from scipy.special import ellipk
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, 'skills', 'kicad-physics')
 sys.path.insert(0, os.path.join(SKILL, 'scripts'))
-from kicad_physics import board as kboard, drop, field2d as f2, impedance, report  # noqa: E402
+from kicad_physics import board as kboard, calc as kcalc, drop, field2d as f2, impedance, report  # noqa: E402
 
 failed = []
 JOBS = int(os.environ.get('KP_JOBS', 2))
@@ -130,6 +131,17 @@ def direct(pour):
         sec.grounds = [(x, 1.5, H, H + T), (-1.5, -x, H, H + T)]
         sec.dielectrics += [(x - MT, 1.5, H, H + T + MT, MER), (-1.5, -x + MT, H, H + T + MT, MER)]
     return f2.value([f2.z_diff(c, c0) for c, c0 in f2.levels(sec, 3)])
+
+
+def pair_gap():
+    # a pair 0.292 mm wide, 0.1 mm apart, on 1.51 mm: the gap is finer than the cells a sixth of the width gave (independent FEM
+    # extrapolated: 95.84 Ω; it read 94.48 ±0.93 on three grids)
+    w, g, h = 0.292, 0.1, 1.51
+    W = 2 * max(2.0, 10 * h + 2 * (w + g / 2))
+    s = f2.Section(W, h + T + W / 2, [(-W / 2, W / 2, 0, h, 4.3)], [(-g / 2 - w, -g / 2, h, h + T), (g / 2, g / 2 + w, h, h + T)])
+    for n in (2, 3):
+        z = f2.value([f2.z_diff(c, c0) for c, c0 in f2.levels(s, n)])
+        within(f'a pair whose gap is finer than its width ({n} grids)', z.v, z.err, 95.84)
 
 
 def boards():
@@ -502,7 +514,8 @@ def use():
                         (('impedance', '--rise', '0'), 'above 0'), (('impedance', 'NOPE'), 'no net matches NOPE'),
                         (('impedance', '--target', 'USB=90d'), 'matches no net class and no net'),
                         (('drop', 'N', '--source', 'TP1', '--load', 'TP2=0'), 'above 0'), (('drop', 'N', '--source', 'TP1', '--load', 'TP2=abc'), 'above 0'),
-                        (('drop', 'N', '--source', 'TP1', '--load=TP2=-0.5'), 'above 0')):
+                        (('drop', 'N', '--source', 'TP1', '--load=TP2=-0.5'), 'above 0'),
+                        (('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--dt', '0'), 'between 2 and 100'), (('drop', 'GND', '--source', 'NOPE', '--load', 'TP2=1'), 'no pad NOPE')):
         code, out = run(*args)
         check(f"kp {' '.join(args)}", code == 1 and words in out and 'Traceback' not in out and len(out.splitlines()) == 1, out[:120])
     helped = subprocess.run(kp + ['drop', '-h'], capture_output=True, text=True, env=env, cwd=tmp).stdout
@@ -675,15 +688,162 @@ def review2_drop():
           f"{time.time() - t0:.0f} s: {r['note']}")
 
 
-PARTS = {'solver': solver, 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
+# ---- kp calc: expected values from the sources in references/calc.md, never from the command itself ----
+
+def calc():
+    mil, near = 0.0254, lambda name, v, want, rel, unit='': check(name, abs(v - want) <= rel * want, f'{v:.4g}{unit}, source {want:g}: {100 * (v - want) / want:+.1f} %')
+    # current: the fits' own examples, simulations and measurements by Brooks and Adam, examples of IPC-2221
+    near('2152, universal chart: 10 A, 20 K (smps.us)', kcalc.area_2152(10, 20) / mil ** 2, 513.1, 0.001, ' sq mil')
+    near('and back', kcalc.amps_2152(513.1 * mil ** 2, 20), 10, 0.001, ' A')
+    for w, th, amps, dt in ((200, 2.7, 12, 24.9), (5, 1.35, 1, 25), (5, 1.35, 2, 100)):
+        near(f'2152, Brooks-Adam: {w} mil, {th} mil thick, +{dt} K (their simulation)', kcalc.amps_brooks(w * mil, dt, th * mil), amps, 0.03, ' A')
+        near('and back', kcalc.width_brooks(kcalc.amps_brooks(w * mil, dt, th * mil), dt, th * mil), w * mil, 1e-6, ' mm')
+    near('2221 outer: 2 A, 10 K (Circuit Digest)', kcalc.area_2221(2, 10, False) / mil ** 2, 42.2, 0.01, ' sq mil')
+    near('2221 inner: 5 A, 10 K (Jouppi)', kcalc.area_2221(5, 10, True) / mil ** 2, 390, 0.005, ' sq mil')
+    near('2221 there and back', kcalc.amps_2221(kcalc.area_2221(5, 10, True), 10, True), 5, 1e-6, ' A')
+    near('a contact at 0.4 V (Falcon): 1320 K from 290 K', kcalc.own_heat(0.4, 290) + 290, 1320, 0.01, ' K')
+    # vias: Johnson's measurements of a 0.010 in via, planes 0.040 in apart, return via at s; LaMeres' simulated capacitances
+    for s, nh in ((0.017, 0.46), (0.02, 0.54), (0.03, 0.76), (0.06, 1.07), (0.09, 1.25), (0.12, 1.41)):
+        near(f'via inductance, return {s} in away (measured)', kcalc.via_nh(0.040 * 25.4, 0.010 * 25.4, s * 25.4), nh, 0.11, ' nH')
+    parts = [c / kcalc.via_pf(44 * mil, 2 * pad * mil, 2 * gnd * mil, 4.3) for gnd, pad, c in
+             ((23, 10, 0.233), (23, 15, 0.265), (23, 20, 0.311), (18, 10, 0.212), (18, 14, 0.243), (14, 10, 0.193))]
+    lo, hi = kcalc.C_RANGE
+    check('via capacitance: six simulated ones in the range told', all(lo <= x <= hi for x in parts) and lo > 0.8 * min(parts) and hi < 1.1 * max(parts),
+          ', '.join(f'{x:.2f}' for x in parts) + f' of the formula, told {lo}-{hi}')
+    near('via resistance: 0.3 mm, 25 µm, 1.6 mm (by hand: 1.72e-8 x 1.6e-3 / 2.5525e-8, +1.97 % at 25 °C)',
+         kcalc.RHO_25 * 1.6 / kcalc.barrel(0.3, 0.025) * 1000, 1.0994, 0.001, ' mΩ')
+    # spacing: the whole table, row by row as the sources print it (B: Altair, Altium; C: Altium, KiCad)
+    volts = (15, 30, 50, 100, 150, 170, 250, 300, 500)
+    old = '''0.05 0.1 0.1 0.05 0.13 0.13 0.13 | 0.05 0.1 0.1 0.05 0.13 0.25 0.13 | 0.1 0.6 0.6 0.13 0.13 0.4 0.13 | 0.1 0.6 1.5 0.13 0.13 0.5 0.13
+        | 0.2 0.6 3.2 0.4 0.4 0.8 0.4 | 0.2 1.25 3.2 0.4 0.4 0.8 0.4 | 0.2 1.25 6.4 0.4 0.4 0.8 0.4 | 0.2 1.25 12.5 0.4 0.4 0.8 0.8 | 0.25 2.5 12.5 0.8 0.8 1.5 0.8'''
+    new = '''0.05 0.1 0.1 0.075 0.075 0.13 0.13 0.13 | 0.05 0.1 0.1 0.075 0.075 0.13 0.25 0.25 | 0.1 0.64 0.64 0.3 0.13 0.13 0.4 0.8
+        | 0.1 0.64 1.5 0.3 0.13 0.13 0.5 1 | 0.2 0.64 3.2 0.8 0.4 0.4 0.8 1.6 | 0.2 1.25 3.2 0.8 0.4 0.4 0.8 1.6 | 0.2 1.25 6.4 0.8 0.4 0.4 0.8 1.6
+        | 0.2 1.25 12.5 0.8 0.4 0.4 0.8 1.6 | 0.25 2.5 12.5 1.6 0.8 0.8 1.5 3'''
+    for name, table, text, per in (('B', kcalc.TABLE_B, old, (0.0025, 0.005, 0.025, 0.00305, 0.00305, 0.00305, 0.00305)),
+                                   ('C', kcalc.TABLE_C, new, (0.0025, 0.005, 0.025, 0.00305, 0.00305, 0.00305, 0.00305, 0.0061))):
+        cols = sorted(table, key=lambda k: table[k][0][1])
+        rows = [[float(x) for x in row.split()] for row in text.split('|')]
+        wrong = [(table[k][0], v) for v, row in zip(volts, rows) for k, want in zip(cols, row) for x in (v, v - 0.5) if kcalc.spacing_mm(table, k, x) != want]
+        wrong += [(table[k][0], 1500) for k, last, p in zip(cols, rows[-1], per) if abs(kcalc.spacing_mm(table, k, 1500) - last - 1000 * p) > 1e-9]
+        check(f'IPC-2221{name}, table 6-1', len(cols) == len(per) and not wrong, f'{len(cols)} columns; differing: {wrong}')
+    near('2221C: 580 V inner (Altium)', kcalc.spacing_mm(kcalc.TABLE_C, kcalc.INNER, 580), 0.45, 1e-6, ' mm')
+    # impedance: a review's open-region FEM; Cohn's exact striplines; delays
+    copper, lam = lambda n, t: {'kind': 'copper', 'layer': n, 't': t}, lambda t, er: {'kind': 'dielectric', 't': t, 'sub': [{'t': t, 'er': er}]}
+    w, _ = kcalc.width_for(([copper('F', 0.035), lam(1.6, 4.5), copper('B', 0.035)], 'F', ['B'], None, 50))
+    near('50 Ω on 1.6 mm (FEM)', w, 2.944, 0.01, ' mm')
+    thin = [copper('A', 0.035), lam(0.5, 4.0), copper('S', 1e-6), lam(0.5, 4.0), copper('B', 0.035)]
+    w, _ = kcalc.width_for((thin, 'S', ['A', 'B'], 0.2, 2 * cohn(0.3, 0.2, 1.0, 4.0)[1]))
+    near('width of a stripline pair (Cohn, exact)', w, 0.3, 0.01, ' mm')
+    near('its delay (exact: √εr / c)', kcalc.solved(thin, 'S', ['A', 'B'], 0.3, 0.2)[1], 6.6713, 0.001, ' ps/mm')
+    # Hammerstad and Jensen's effective permittivity of a thin microstrip, u = 2, εr 4.45
+    u, er = 2.0, 4.45
+    a = 1 + np.log((u ** 4 + (u / 52) ** 2) / (u ** 4 + 0.432)) / 49 + np.log(1 + (u / 18.1) ** 3) / 18.7
+    ee = (er + 1) / 2 + (er - 1) / 2 * (1 + 10 / u) ** (-a * 0.564 * ((er - 0.9) / (er + 3)) ** 0.053)
+    near('delay of a microstrip (Hammerstad-Jensen)', kcalc.solved([copper('S', 1e-6), lam(0.2, er), copper('B', 0.035)], 'S', ['B'], 0.4, None)[1],
+         float(np.sqrt(ee)) / 0.299792458, 0.003, ' ps/mm')
+    a0, a1 = kcalc.lengths(1.0, 165 / 25.4)
+    near('a sixth of 1 ns at 165 ps/inch', a0, 25.4 * 1000 / 165 / 6, 1e-6, ' mm')
+    near('its whole mismatch: as kp impedance has it', a1, report.short_below([{'rise': (1000, '', True), 'delay': 165 / 25.4}])[0], 1e-6, ' mm')
+    # kp drop --dt: a strip 1 mm wide and 30 mm long between two plates; a short one; layers joined by one via
+    def plates(w, long, amps, turn=0.0):
+        ring = [[0, -5], [10, -5], [10, -w / 2], [10 + long, -w / 2], [10 + long, -5], [20 + long, -5], [20 + long, 5], [10 + long, 5], [10 + long, w / 2], [10, w / 2], [10, 5], [0, 5]]
+        c, s = np.cos(turn), np.sin(turn)
+        move = lambda x, y: [c * x - s * y, s * x + c * y]
+        d = dboard()
+        d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': [move(*q) for q in ring], 'holes': []}]
+        d['pads'] = [dpad('S', *move(3, 0), 2.0), dpad('L', *move(17 + long, 0), 2.0)]
+        return d, drop.solve(d, 'N', ['S'], [('L', ['L'], amps)])
+    def own(long, w, amps, feed):
+        """The hottest of a bar whose resistance grows with its heat, over ends at `feed`: k y'' = -J² ρ (1 + a y), solved by hand;
+        k = L T / ρ by Wiedemann and Franz"""
+        rho, a = 1.754e-8, 0.00393 / 1.01965
+        m = amps / (w * T * 1e-6) * np.sqrt(rho * a / (2.45e-8 * 298 / rho))
+        return (1 / a + feed) / np.cos(m * long * 1e-3 / 2) - 1 / a - feed
+
+    for turn in (0.0, np.pi / 4, 0.3):
+        d, r = plates(1.0, 30, 4.0, turn)
+        f = kcalc.narrow(r, d, 'N', 20)
+        x = f['narrow'][0] if f['narrow'] else {'w': 0, 'amps': 0, 'length': 0, 'heat': 0}
+        by_hand = own(30, 1.0, 4.0, x.get('feed', 0))
+        check(f'a strip 1 x 30 mm, 4 A, turned {np.degrees(turn):.0f}°', len(f['narrow']) == 1 and abs(x['w'] - 1) < 0.02 and abs(x['amps'] - 4) < 0.12 and
+              abs(x['length'] - 30) < 1.5 and abs(x['heat'] - by_hand) < 0.06 * by_hand,
+              f"{len(f['narrow'])} place: {x['w']:.3f} mm, {x['amps']:.2f} A, {x['length']:.1f} mm long, {x['heat']:.1f} K by itself (by hand {by_hand:.1f})")
+    d, r = plates(1.0, 30, 2.0)      # 2152 lets 1 mm carry 2.8 A at 20 K
+    f = kcalc.narrow(r, d, 'N', 20)
+    check('the same at 2 A: enough', not f['narrow'] and not f['short'] and abs(f['tightest']['w'] - 1) < 0.02, f"{100 * f['tightest']['load']:.0f} % of its limit")
+    d, r = plates(1.0, 2, 4.0)
+    f = kcalc.narrow(r, d, 'N', 20)
+    check('a neck 2 mm long: no fault', not f['narrow'] and len(f['short']) == 1 and abs(f['short'][0]['length'] - 2) < 0.4 and
+          abs(f['short'][0]['heat'] - own(2, 1.0, 4.0, 0)) < 0.05, ', '.join(f"{x['length']:.1f} mm, {x['heat']:.2f} K by itself (by hand 0.27)" for x in f['short'])[:160])
+    # a neck 0.3 x 6 mm behind a track of 2.2 mm (its own rise at 3 A by the chart 9.5 K): under 20 K by itself, over with what feeds it;
+    # behind 1.9 mm: only the neck is too narrow, not the track; behind 1.0 mm (3 A want 1.13): both
+    def behind(w, neck=0.3, long=6, amps=3.0, layer2=False):
+        d = dboard()
+        d['zones'] = [{'net': 'N', 'layer': 'F.Cu', 'outline': q, 'holes': []} for q in
+                      (rect(0, -w / 2, 40, w / 2), rect(40, -neck / 2, 40 + long, neck / 2), rect(40 + long, -4, 52 + long, 4))]
+        d['pads'] = [dpad('S', 1, 0, 0.8 * w), dpad('L', 48 + long, 0, 2.0)]
+        if layer2:       # the neck fed through a via from the track on the other layer
+            d['zones'][0].update(layer='B.Cu', outline=rect(0, -w / 2, 40.6, w / 2))
+            d['zones'].append({'net': 'N', 'layer': 'F.Cu', 'outline': rect(39.4, -3, 40, 3), 'holes': []})
+            d['vias'] = [{'net': 'N', 'at': [39.8, 0], 'd': 0.7, 'drill': 0.4, 'layers': ['F.Cu', 'B.Cu']}]
+            d['pads'][0] = dpad('S', 1, 0, 0.8 * w, layer='B.Cu')
+        f = kcalc.narrow(r := drop.solve(d, 'N', ['S'], [('L', ['L'], amps)]), d, 'N', 20, amps)
+        return f, kcalc.narrow_text(r, d, 'N', 20, amps)
+    for layer2 in (False, True):
+        f, text = behind(2.2, layer2=layer2)
+        x = (f['narrow'] or f['short'])[0]
+        check(f"a neck fed by a warm track{' through a via' if layer2 else ''}", len(f['narrow']) == 1 and abs(x['feed'] - 9.5) < 0.8 and abs(x['heat'] - own(6, 0.3, 3.0, 9.5)) < 1.5
+              and abs(x['length'] - 6) < 0.6 and 'at its ends +' in text, f"{x['feed']:.1f} K (source 9.5) + {x['heat']:.1f} K (by hand {own(6, 0.3, 3.0, 9.5):.1f})")
+    f, text = behind(8.0)
+    check('the same neck between wide copper: no fault', not f['narrow'] and len(f['short']) == 1 and f['short'][0]['feed'] < 3.5, text.splitlines()[1][:200])
+    f, text = behind(1.9)
+    check('behind a track within its limit: only the neck', len(f['narrow']) == 1 and abs(f['narrow'][0]['length'] - 6) < 0.6, text.splitlines()[1][:200])
+    f, text = behind(1.0)
+    check('behind a track over its limit: both, no neck', len(f['narrow']) == 1 and f['narrow'][0]['length'] > 40 and not f['narrow'][0]['enough'] and 'make it 1.13 mm' in text,
+          text.splitlines()[1][:200])
+    # what a short neck needs: 0.5 x 8 mm at 5 A; the width told, put in the closed form, gives the rise asked
+    f, text = behind(12.0, neck=0.5, long=8, amps=5.0)
+    x = f['narrow'][0]
+    got = x['feed'] + own(8, x['enough'], 5.0, x['feed'])
+    check('the width a short neck needs', abs(got - 20) < 1.2 and x['enough'] < 0.3 * x['want'][1] and 'will do' in text,
+          f"{x['enough']:.2f} mm: {got:.1f} K by hand, 20 asked; a long track {x['want'][1]:.2f}")
+    d = dboard()
+    d['tracks'] = [{'net': 'N', 'layer': 'F.Cu', 'w': 3.0, 'a': [0, 0], 'b': [15, 0]}, {'net': 'N', 'layer': 'B.Cu', 'w': 3.0, 'a': [15, 0], 'b': [30, 0]}]
+    d['vias'] = [{'net': 'N', 'at': [15, 0], 'd': 0.6, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu']}]
+    d['pads'] = [dpad('S', 0, 0, 2.0), dpad('L', 30, 0, 2.0, layer='B.Cu')]
+    f = [kcalc.narrow(drop.solve(d, 'N', ['S'], [('L', ['L'], i)]), d, 'N', 20) for i in (4.0, 1.5)]
+    check('one via at 4 A over the cautious limit, at 1.5 A not', len(f[0]['vias']) == 1 and abs(f[0]['vias'][0][0] - 4) < 0.01 and not f[0]['narrow'] and not f[1]['vias'],
+          str(f[0]['vias']))
+    # what it refuses, each in one line; and that an answer names its assumptions
+    kp = [sys.executable, '-P', '-m', 'kicad_physics', 'calc']
+    env = dict(os.environ, PYTHONPATH=os.path.join(SKILL, 'scripts'), OMP_NUM_THREADS='1')
+    for args, words in (('current 40', 'charts end there'), ('current 3 --dt 200', 'between 2 and 100'), ('current', 'give amperes'), ('via --drill 300', 'between 0.05 and 6'),
+                        ('via --drill 0.3 --return 0.2', 'more than the via'), ('impedance 200 --h 0.1', 'at 0.075 mm it is'), ('impedance 50 --er 4.2', '--h MM too'),
+                        ('impedance 50 --width 0.2 --h 0.1', 'leave out'), ('spacing 9000', 'and 5000'), ('current --width -1', 'between 0.02'), ('current 0', 'A between'), ('current 3 --dt 0', 'between 2'),
+                        ('current 3 --cu 0', 'between 0.009'), ('via --drill 0.3 --plating 0', '--plating 0'), ('via --drill 0.3 --length 0', '--length 0'),
+                        ('via --drill 0.3 --return 0', '--return 0'), ('via --drill 0.3 --pad 0.6 --clear 0.9 --er 0', '--er 0'), ('via --drill 0.3 --count 0', '--count 0'),
+                        ('via --drill 0.3 --pad 0.6', 'go together'), ('impedance 50 --h 0.2 --er 0', '--er 0'), ('impedance 50 --h 0', '--h 0'), ('impedance 0 --h 0.2', '0: Ω'),
+                        ('impedance 50 --h 0.2 --h2 0', '--h2 0'), ('impedance 50 --h 0.2 --rise 0', '--rise 0'), ('impedance 90 --pair --gap 0 --h 0.2', '--gap 0'),
+                        ('impedance 50 --h 0.2 --h2 0.2 --mask 0.02', 'outer layer'), ('spacing 48 --altitude -50', '--altitude -50'), ('spacing 0', 'V between'),
+                        ('impedance 50 --board /no/such.json', 'No such file')):
+        r = subprocess.run(kp + args.split(), capture_output=True, text=True, env=env)
+        out = (r.stdout + r.stderr).strip()
+        check(f'kp calc {args}', r.returncode == 1 and words in out and len(out.splitlines()) == 1, out[:140])
+    for args, words in (('current 3', ('ASSUMED', '20 K', '35 µm', 'IPC-2221', 'not read', 'polyimide')), ('spacing 230 --rms', ('325.3 V', 'NO SAFETY STANDARD', '62368')),
+                        ('current 25', ('EXTRAPOLATED',)), ('via --drill 0.3 --pad 0.9 --clear 0.8', ('no formula',))):
+        out = subprocess.run(kp + args.split(), capture_output=True, text=True, env=env).stdout
+        check(f'kp calc {args}: says', all(x in out for x in words) and len(out.splitlines()) <= 7, out.splitlines()[0][:140])
+
+
+PARTS = {'solver': lambda: (solver(), pair_gap()), 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
          'review-z': review_z, 'review-drop-slots': review_drop_slots, 'review-drop-necks': review_drop_necks,
          'review-drop-tracks': review_drop_tracks, 'review-drop-relief': review_drop_relief, 'use': use, 'demo': demo,
-         'review2-z': review2_z, 'review2-drop': review2_drop}
+         'review2-z': review2_z, 'review2-drop': review2_drop, 'calc': calc}
 
 # The parts as they run side by side, the longest first (agent-loop/all.sh reads this list)
 SIDE_BY_SIDE = ['review-drop-relief:0', 'review-drop-relief:1', 'review-drop-necks:2', 'review-drop-necks:1', 'review-drop-necks:0',
                 'review2-z', 'review2-drop', 'review-drop-slots', 'drop-via', 'drop-shapes', 'review-drop-tracks', 'drop-strip',
-                'review-z', 'use', 'board', 'solver']
+                'review-z', 'calc', 'use', 'board', 'solver']
 
 if __name__ == '__main__':
     t0 = time.time()

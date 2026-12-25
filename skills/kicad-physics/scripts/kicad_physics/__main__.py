@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import drop, impedance, picture, report
+from . import calc, drop, impedance, picture, report
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KC = os.environ.get('KICAD_KC') or os.path.join(HERE, '..', '..', '..', 'kicad', 'scripts', 'kc')
@@ -45,8 +45,10 @@ c.add_argument('--cell', type=float, metavar='MM', help='the finest cells, if it
                '(then less exact; the error says how much)')
 c.add_argument('--drill', type=float, metavar='MM', help="the vias' drill where KiCad gives none a fab drills; default 0.1 (assumed)")
 c.add_argument('--long', action='store_true', help='go on with finer cells even if it takes more than two minutes')
+c.add_argument('--dt', type=float, metavar='K', help='where are its tracks, necks and vias too narrow for this temperature rise?')
 c.add_argument('-o', '--out', help='PNG; default in $TMPDIR/kicad-physics')
 c.add_argument('--board', help=argparse.SUPPRESS)
+calc.arguments(commands)
 
 
 def checked(a):
@@ -67,6 +69,8 @@ def checked(a):
             pads, _, amps = spec.rpartition('=')
             if not pads or not re.fullmatch(r'\d+(\.\d*)?|\.\d+', amps) or float(amps) <= 0:
                 bad.append(f"--load {spec}: PAD=AMPS with amperes above 0, as J701=2.5")
+        if a.dt is not None and not 2 <= a.dt <= 100:
+            bad.append(f'--dt {a.dt:g}: K between 2 and 100, where the fits to IPC-2152 hold')
         if a.temp is not None and not -60 <= a.temp <= 200:
             bad.append(f'--temp {a.temp:g}: °C between -60 and 200')
         if a.plating is not None and not 0.001 <= a.plating <= 0.2:
@@ -95,21 +99,12 @@ def taken(a, cwd):
 
 def main():
     a = p.parse_args()
-    checked(a)
     work = os.path.join(tempfile.gettempdir(), 'kicad-physics')
     os.makedirs(work, exist_ok=True)
-    path = a.board
-    if not path:
-        path = os.path.join(work, f'board-{os.getpid()}.json')
-        r = subprocess.run([KC] + (['-p', a.project] if a.project else []) + ['py', os.path.join(HERE, 'dump.py'), path],
-                           capture_output=True, text=True)
-        if r.returncode:
-            sys.exit(f'kc could not read the board:\n{r.stderr.strip() or r.stdout.strip()}')
-    d = json.load(open(path))
-    if not a.board:
-        os.remove(path)
-    if taken(a, os.getcwd()):
-        print(f"Project: {d['project']} (the only one open in KiCad: none in this folder or above it; -p names another)", flush=True)
+    if a.command == 'calc':
+        return calc.command(a, lambda: read(a, work))
+    checked(a)
+    d = read(a, work)
     if a.command == 'drop':
         return drop_command(a, d, work)
     try:
@@ -124,6 +119,26 @@ def main():
     print(text)
 
 
+def read(a, work):
+    """The board as dump.py has it: the open one, or a file (--board)"""
+    path = a.board
+    if not path:
+        path = os.path.join(work, f'board-{os.getpid()}.json')
+        r = subprocess.run([KC] + (['-p', a.project] if a.project else []) + ['py', os.path.join(HERE, 'dump.py'), path],
+                           capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f'kc could not read the board:\n{r.stderr.strip() or r.stdout.strip()}')
+    try:
+        d = json.load(open(path))
+    except (OSError, ValueError) as e:
+        sys.exit(f'kp {a.command}: --board {path}: {e}')
+    if not a.board:
+        os.remove(path)
+    if taken(a, os.getcwd()):
+        print(f"Project: {d['project']} (the only one open in KiCad: none in this folder or above it; -p names another)", flush=True)
+    return d
+
+
 def drop_command(a, d, work):
     spell = lambda n: {n, n.replace('{slash}', '/'), impedance.short(n)}
     net = next((n for n in d['nets'] if a.net in spell(n)), None)
@@ -134,14 +149,16 @@ def drop_command(a, d, work):
         pads, _, amps = spec.rpartition('=')
         loads.append((pads, pads.split(','), float(amps)))
     given = {k for k in ('temp', 'plating') if getattr(a, k) is not None}
-    warn = source_doubts(d, net, a.source)
-    if warn:
-        print(warn, flush=True)     # before the answer, and also when there is none
     try:
+        warn = source_doubts(d, net, a.source)
+        if warn:
+            print(warn, flush=True)     # before the answer, and also when there is none
         r = drop.solve(d, net, a.source, loads, a.sense, a.temp, a.plating, a.cell, a.drill, a.long)
     except drop.Problem as e:
         sys.exit(f'kp drop: {e}')
     text, marks = drop.text(r, d, net, a.source, loads, a.sense, given)
+    if a.dt:
+        text += '\n' + calc.narrow_text(r, d, net, a.dt, sum(x for _, _, x in loads))
     out = a.out or os.path.join(work, f"drop-{net.strip('/').replace('/', '_')}.png")
     picture.draw_drop(r, text.splitlines(), marks, out)
     print(text + f'\nPicture: {out} (numbers: the places of the most current density, then of the '
