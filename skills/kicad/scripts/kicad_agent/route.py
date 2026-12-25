@@ -652,6 +652,14 @@ def lay_open(c, a, d):
         by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
     if tracks:
         lines.append('by layer: ' + ', '.join(f'{x}.Cu {by_layer[x]:.0f} mm' for x in costs if by_layer[x]))
+    asked_, thin = dict(widths), collections.defaultdict(list)
+    for t in tracks:
+        if t.width / MM < asked_.get(t.net.name, 0) - 0.0005:
+            thin[t.net.name].append(t)
+    if thin:
+        lines.append('NARROWER than --width, near pads that such a track does not reach: ' + some(
+            [f'{n} {"/".join(f"{w:g}" for w in sorted({t.width / MM for t in ts}))} mm for {sum(t.length() for t in ts) / MM:.1f} of {sum(t.length() for t in tracks if t.net.name == n) / MM:.1f} mm'
+             for n, ts in sorted(thin.items())], 8))
     if of_power:
         lines.append(f'no tracks on {", ".join(x + ".Cu" for x in of_power)}: declared as power planes. --planes none allows them')
     if dear:

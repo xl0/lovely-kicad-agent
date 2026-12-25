@@ -31,7 +31,7 @@ hundred lines: a board with thousands does not get finished, lay it part by part
 What KiCad's rules say is kept to anyway: widths, distances, via sizes, keep-outs, rule areas. A few kinds are not, such as creepage
 or assertions: the answer names those rules, and the rule check on the copy finds what breaks them. On top of that:
 
-    --width '+5V=0.8'                     # mm; refused if a rule forbids it
+    --width '+5V=0.8'                     # mm; refused if a rule forbids it. Near tight pads down to half of it: the answer says how much
     --apart 'SW_*,ADC_*=1.0'              # mm between tracks of these, where there is room; the answer says where there was none
     --match 'DQ*,DQS=0.5'                 # nets of one length within 0.5 mm: laid first and apart, then drawn out by meanders
     --cost In2.Cu=3 via=2                 # so many times dearer than usual

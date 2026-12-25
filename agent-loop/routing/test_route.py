@@ -215,6 +215,14 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
     check('--planes none allows them', not code and plan and re.search(r'by layer:.*In\d', out), out)
     air.kc('stop', '--discard')
 
+    fire = Project('kit-dev-coldfire-xilinx_5213')
+    fire.kc('start', '--convert')
+    net = '/CLKIN{slash}EXTAL'
+    code, out, plan, _ = fire.route(net, '--again', '--width', f'{net}=0.524')
+    check('--width: says where it is narrower, near a pad', not code and plan and (told := re.search(r'NARROWER.* 0\.262 mm for ([\d.]+) of ([\d.]+) mm', out)) and
+          float(told[1]) < 5 < float(told[2]), out)
+    fire.kc('stop', '--discard')
+
 
 try:
     main()
