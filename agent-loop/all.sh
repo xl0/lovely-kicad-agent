@@ -22,8 +22,8 @@ suite() {   # NAME COMMAND...
 rm -f "$logs/failed"; cd "$tests"; export KICAD_AGENT_PREFIX=$copy
 { suite check agent-loop/kicad/check.py --build "$copy" --jobs 2
   suite skill agent-loop/test_skill.py --out "$logs/skill"; } &
-{ suite edits $python agent-loop/kicad/transactions.py
-  suite edits-window $python agent-loop/kicad/transactions.py windows; } &
+{ suite edits agent-loop/kicad/transactions.py
+  suite edits-window agent-loop/kicad/transactions.py windows; } &
 { suite ide $python agent-loop/ide_client_test.py "$copy" "$source/demos/pic_programmer/pic_programmer.kicad_pro" --source "$source"
   suite live $python agent-loop/live_test.py "$copy" --source "$source"
   # The short ones and those that lost something once; README.md has the whole
