@@ -1,19 +1,26 @@
 """The open board: parts, pads and nets, and edits. Millimetres on the page, y down, as KiCad shows them; angles in
 degrees, counterclockwise."""
 import collections
+import contextlib
 import math
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.board_types import ArcTrack, BoardLayer, Field, Net, Pad, Track, Via, Zone, to_concrete_board_shape
-from kipy.errors import KiCadError
 from kipy.geometry import Angle
 from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .schematic import match_net, meet, mm, natural, vec
-from .session import Document, Edit, Problem, describe
+from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
+LONG = 1800  # seconds that a fill may take
 
 
 def layer_name(layer):
@@ -99,6 +106,31 @@ def reach(pad):
     return max(sizes, default=0) / 2
 
 
+@contextlib.contextmanager
+def opened_aside(path, d):
+    """kicad-python's Board of a file, in a KiCad without a window that ends with the block. Its settings are in the
+    directory `d`; the fonts are the person's, as text in copper has its place in the fill."""
+    env = {k: v for k, v in os.environ.items() if k != 'KICAD_API_SOCKET'} | {
+        'KICAD_CONFIG_HOME': f'{d}/settings', 'KICAD_DOCUMENTS_HOME': f'{d}/data', 'KICAD_CACHE_HOME': f'{d}/cache'}
+    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that it ends with us
+    with open(f'{d}/log', 'w') as log:
+        process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', f'{d}/sock'], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=log)
+    try:
+        while not os.path.exists(f'{d}/sock'):
+            if process.poll() is not None:
+                with open(f'{d}/log') as log:
+                    raise Problem(f'the KiCad to try the fill in did not start: {log.read()[-500:]}')
+            time.sleep(0.05)
+        client = client_at(f'{d}/sock')
+        client.open_document(path, PCB)
+        yield client.get_board()
+    finally:
+        process.kill()
+        process.wait()
+        signal.signal(signal.SIGTERM, before)
+
+
 class Board(Document):
     name = 'board'
 
@@ -156,12 +188,42 @@ class Board(Document):
         """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit."""
         return BoardEdit(self, message)
 
-    def refill(self):
-        """Fills all zones anew. An edit does that for those it touches: this is for after `sync` and for what the person left to do."""
+    def outdated(self):
+        """Whether filling the zones would change anything. KiCad does not know: its marks miss a fill that was cancelled and a footprint
+        that was moved. So a copy is filled, not the open board, where a fill makes an undo step, ends the redo list and counts as
+        a change even if all stays as it was. KiCad fills alike what is alike, to the byte."""
+        if all(z.is_rule_area() for z in self.api.get_zones()):
+            return False
+        with tempfile.TemporaryDirectory(prefix='kc-') as d:
+            path = f'{d}/copy.kicad_pcb'
+            self.api.save_as(path)
+            with opened_aside(path, d) as board:
+                before = board.get_as_string()
+                board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
+                return board.get_as_string() != before
+
+    def refill(self, join=False):
+        """Fills all zones anew if that changes anything, and tells whether it did. An edit does that for those it touches: this is for
+        after `sync` and for what the person left to do. `join`: `undo` takes it back together with what `kc` did before."""
+        if not self.outdated():
+            return False
         self.writable()
         step = str(uuid.uuid4())
-        self.api.refill_zones(poll_interval_seconds=0.1, commit_id=KIID(value=step))
-        self.session.steps.add(self, step, 'Fill Zone(s)')
+        self.api.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG, commit_id=KIID(value=step))
+        if not self.session.headless and step not in [c.id.value for c in self.api.get_unsaved_changes().changes]:
+            raise Busy('the person cancelled the fill')
+        self.session.steps.add(self, step, 'Fill Zone(s)', join)
+        return True
+
+    def fill_first(self):
+        """For what judges or draws the copper: fills the zones if they are out of date, as KiCad's own dialogs do. Returns lines to tell."""
+        try:
+            if self.read_only():
+                return ['WARNING: zones are not as this KiCad fills them, and the board is read-only: what is said or drawn of them can be '
+                        'wrong'] if self.outdated() else []
+            return ['(zones were out of date: filled anew)'] if self.refill(join=True) else []
+        except Busy as e:
+            return [f'WARNING: zones may be out of date, so this can be wrong about them: {e}']
 
     def no_net(self):
         """Tracks, vias and copper zones without a net."""
@@ -169,14 +231,9 @@ class Board(Document):
                 if not (i.net and i.net.name)]
 
     def drc(self, parity=False):
-        """The markers of KiCad's rule check of the board as it stands, and whether the zones' fills are up to date: if not, the check
-        judged them as they are."""
-        try:
-            return self.api.run_drc(test_schematic_parity=parity, require_zones_filled=True), True
-        except KiCadError as e:
-            if 'zone fills are not up to date' not in str(e):
-                raise
-        return self.api.run_drc(test_schematic_parity=parity), False
+        """The markers of KiCad's rule check of the board as it stands, its zones filled up to date, and lines to tell about that."""
+        told = self.fill_first()
+        return self.api.run_drc(test_schematic_parity=parity), told
 
     def sync(self, dry_run=False, by_reference=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new

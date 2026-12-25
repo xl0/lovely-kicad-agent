@@ -21,8 +21,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 - `near` looks at courtyards only, not at tracks: look at the result.
 - `track` draws straight lines where told and checks nothing: `kc drc` does. There is no router. For more than short hops
   ask the person to route, after showing them the net (`kc show NET`).
-- Zones that an edit touches are filled anew in the same undo step. After `kc sync`, or where the person left it undone, they
-  may be out of date: `kc drc` says so, `kc refill` fills all.
+- Zones that an edit touches are filled anew in the same undo step. What else is out of date `kc drc` and `kc export gerbers`
+  fill, and say so; `kc undo` takes it back with your last edit. Before a picture of the copper: `kc refill`.
 
 ## From the schematic
 

@@ -43,8 +43,11 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
 
 ## 5. Zones
 
-- **Whether fills are out of date**, readable without a check. [DRC with `require_zones_filled`, then one without if it fails.]
-- `refill_zones` for `UpdateBoardFromSchematic`, as for a commit. [`kc drc` says that they are out of date, `kc refill`.]
+- **Whether fills are out of date**, by comparing them, as `ZONE_FILLER::Fill( aCheck )` can: the marks that `require_zones_filled`
+  reads miss a cancelled fill and a moved footprint. [`Board.outdated` fills a copy in a KiCad of its own: all that a fill costs.]
+- **A `RefillZones` that leaves no undo step if it changes nothing**, and says whether it was cancelled. [Asked for only if the copy
+  differs; cancelled is when the step is not among the unsaved changes.]
+- `refill_zones` for `UpdateBoardFromSchematic`, as for a commit. [`kc drc` and `kc export gerbers` fill first.]
 
 ## 6. Running KiCad
 
@@ -60,4 +63,12 @@ Ordered by how much it would help. Seen with `dist/next` of 24 December. What th
   crossings each. [`wire` tells the crossings, references/schematic.md says when to take labels.]
 - `RefillZones` while another connection has a commit open on the board fills with that one's changes in place. If it is dropped, the
   fills are out of date. (DRC says so; refill again.)
+- A cancelled "Fill All Zones" leaves `zone_layer_connections` of vias changed, with no undo step and the board not marked as
+  changed (vme-wren).
+- DRC, coupling of pairs (`drc_provider_diff_pair_coupling.cpp`):
+  - Gaps are errors though the uncoupled length is within its rule, as items are filed once without that rule. (Mended on `pairs`.)
+  - A track that starts right on the edge of its pad, or runs along it, counts as uncoupled. (`RouteDiffPair` starts elsewhere.)
+- KiCad's own router, pairs (`pns_diff_pair_placer.cpp`), why `RouteDiffPair` has a search of its own:
+  - A move that found no way reports success, with the tracks of the move before.
+  - In `tryWalkDp`, `bestScore > 0.0` is always true, so a walk that failed is taken for one.
 - kicad-python: `flip_items` leaves the passed object's children stale; `bounding_box()` of a turned shape has negative sizes.

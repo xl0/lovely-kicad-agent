@@ -42,6 +42,8 @@
   as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.
+  `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
+  shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
   (`schematic.sheet_key`): a sheet used twice has the same ids twice. A part's own values are those of the
   default design variant, whichever is shown; jobs always get a variant's name, as KiCad's do not agree on what none means

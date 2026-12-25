@@ -54,7 +54,7 @@ command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG,
 command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help': 'warnings in full too'}),
         ('--parity', {**FLAG, 'help': 'compare with the schematic too'}))
 command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}))
-command('refill', 'fill all zones anew: after `sync`, or when `drc` says that they are out of date')
+command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do it themselves')
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}))
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
@@ -160,17 +160,15 @@ def run(a):
         print('\n'.join(found[:60]) + (f'\n... {len(found)} in all' if len(found) > 60 else '') if found else 'none')
     elif a.command in ('erc', 'drc'):
         document = s.sch if a.command == 'erc' else s.pcb
-        markers, filled = (document.erc(), True) if a.command == 'erc' else document.drc(a.parity)
+        markers, told = (document.erc(), []) if a.command == 'erc' else document.drc(a.parity)
         lines, errors = facts.violations(document, markers, a.all)
-        if not filled:
-            print('WARNING: the zones are not filled up to date, so this can be wrong about them: `kc refill`, then again')
-        print('\n'.join([f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] + lines))
+        print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] + lines))
         return 1 if errors else 0
     elif a.command == 'overlaps':
         for sheet in [a.sheet] if a.sheet else [n for n, *_ in s.sch.sheets()]:
             print(f'sheet {sheet}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet)) or ' nothing'))
     elif a.command == 'refill':
-        s.pcb.refill()
+        print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
         changes, new = s.pcb.sync(a.dry, a.by_reference)
         print('\n'.join(changes) or 'the board has it all already')

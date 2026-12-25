@@ -140,6 +140,7 @@ def export(session, kinds, out, fields=('Reference', 'Value', 'Footprint', '${QU
             settings.variant = variant
             done(session.pcb.api.export_3d(f'{out}/{name}.step', settings), f'{out}/{name}.step')
         elif kind == 'gerbers':
+            told += session.pcb.fill_first()
             d = f'{out}/gerbers{suffix}'
             if os.path.exists(d):  # a layer that is gone must not stay in the zip
                 shutil.rmtree(d)

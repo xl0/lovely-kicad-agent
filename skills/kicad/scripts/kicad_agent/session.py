@@ -176,24 +176,29 @@ def refusal(project):
             'If no KiCad runs (it crashed), they can delete the lock files.')
 
 
+def version():
+    """'11.0', as in the path of the settings"""
+    with tempfile.TemporaryDirectory() as d:  # a KiCad that never ran would make its directory in the person's settings
+        told = subprocess.run([f'{PREFIX}/bin/kicad-cli', 'version'], capture_output=True, text=True, check=True,
+                              env=dict(os.environ, KICAD_CONFIG_HOME=d, XDG_DATA_HOME=d)).stdout
+    return '.'.join(told.split('.')[:2])
+
+
 def configuration():
     """The environment for a KiCad without a window. One that finds no library tables in the person's settings gets settings of its
     own with the stock libraries; the person's stay as they are, for KiCad to ask them about."""
-    with tempfile.TemporaryDirectory() as d:  # a KiCad that never ran would make its directory in the person's settings
-        version = subprocess.run([f'{PREFIX}/bin/kicad-cli', 'version'], capture_output=True, text=True, check=True,
-                                 env=dict(os.environ, KICAD_CONFIG_HOME=d, XDG_DATA_HOME=d)).stdout
-    version = '.'.join(version.split('.')[:2])
+    here = version()
     home = os.environ.get('KICAD_CONFIG_HOME') or os.path.join(os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config'), 'kicad')
-    if os.path.exists(f'{home}/{version}/sym-lib-table'):
+    if os.path.exists(f'{home}/{here}/sym-lib-table'):
         return dict(os.environ)
     own = f'{SOCKETS}/agent-settings'
-    os.makedirs(f'{own}/{version}', exist_ok=True)
+    os.makedirs(f'{own}/{here}', exist_ok=True)
     for table in ('sym-lib-table', 'fp-lib-table'):
         if not os.path.exists(f'{STOCK}/template/{table}'):
-            raise Problem(f'no library tables in {home}/{version}, and no stock ones in {STOCK}/template: '
+            raise Problem(f'no library tables in {home}/{here}, and no stock ones in {STOCK}/template: '
                           'set KICAD_LIBRARY_DATA to where KiCad\'s libraries are')
-        shutil.copyfile(f'{STOCK}/template/{table}', f'{own}/{version}/{table}')
-    print(f'(no library tables in {home}/{version}: this KiCad gets the stock ones, in {own})', file=sys.stderr)
+        shutil.copyfile(f'{STOCK}/template/{table}', f'{own}/{here}/{table}')
+    print(f'(no library tables in {home}/{here}: this KiCad gets the stock ones, in {own})', file=sys.stderr)
     return dict(os.environ, KICAD_CONFIG_HOME=own)
 
 
@@ -427,10 +432,11 @@ class Steps:
             json.dump([self.done[-100:], self.undone], f)
         os.replace(f.name, self.path)
 
-    def add(self, document, commit, message):
+    def add(self, document, commit, message, join=False):
+        """`join`: to the last group, whoever made it."""
         if document.session.headless:  # has no undo
             return
-        if not self.done or self.done[-1][0] != os.getpid():
+        if not self.done or self.done[-1][0] != os.getpid() and not join:
             self.done.append([os.getpid(), []])
         self.done[-1][1].append([document.kind, commit, message])
         self.undone = []

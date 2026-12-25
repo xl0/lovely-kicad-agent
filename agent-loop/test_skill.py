@@ -29,6 +29,10 @@ for d in session.documents():
     text = re.sub(r'\n\t\(property .*', '', d.api.get_as_string())  # the project's text variables: a plot renews them
     print(d.name, hashlib.sha1(text.encode()).hexdigest())
 '''
+CANCELLED = '''
+pcb.api.refill_zones = lambda **_: None  # what a cancelled fill comes to: no step
+print(*pcb.fill_first(), 'steps:', sum(len(steps) for _, steps in session.steps.done))
+'''
 MOVE = "with pcb.edit('Move R8') as e: e.move('R8', by=(-0.05, 0))"
 TEXT = '''
 sch.api.clear_selection(), sch.api.add_to_selection([sch.part('C9').item])
@@ -443,6 +447,18 @@ def gui(out, film):
         bed.key('ctrl+z', 'PCB')
         time.sleep(1)
         run.says('and goes alone', run.kc('undo'), 'undone: Fill Zone(s) (board)')
+        run.says('a fill that the person cancels is not told as done', run.kc('py', stdin=CANCELLED), 'WARNING: zones may be out of date',
+                 'the person cancelled the fill', 'steps: 1')
+        run.says('a check fills zones that are out of date', run.kc('drc'), 'zones were out of date: filled anew', 'DRC: 0 errors')
+        run.says('and undo takes that back with the last edit', run.kc('undo'), 'undone: Fill Zone(s) (board)', 'undone: Update Netlist (board)')
+        run.says('redo brings both', run.kc('redo'), 'redone: Update Netlist (board)', 'redone: Fill Zone(s) (board)')
+        before = run.kc('py', stdin=STATE)
+        run.kc('py', stdin=MOVE)
+        run.kc('undo')
+        r = run.kc('drc') + run.kc('refill')
+        run.check('what is up to date is left alone', 'filled anew' not in r and before == run.kc('py', stdin=STATE), r)
+        run.says('and the redo list with it', run.kc('redo'), 'redone: Move R8 (board)')
+        run.kc('undo')
         run.kc('py', stdin=TEXT)
         run.kc('undo')
         r = run.kc('selection')
@@ -485,6 +501,8 @@ def gui(out, film):
         run.says('design rules', run.kc('drc'), 'DRC: 0 errors')
         run.says('saved once they said so', run.kc('save', '--asked'), 'board: saved')
         run.check('so it is another now', files != [text(f) for f in run.files])
+        run.kc('drc')
+        run.says('a check with nothing to fill changes nothing', run.kc('status'), 'board: saved')
         variants(run)
         run.says('selection names the variant', run.kc('selection'), "schematic, showing design variant 'Lite':", "board, showing design variant 'Lite':")
     finally:
@@ -589,14 +607,21 @@ def headless(out):
             old = re.sub(r'\(version \d+\)', f'(version {version})', text(path), count=1)
             with open(path, 'w') as f:
                 f.write(old)
+        with open(files[1], 'w') as f:  # a rule changed, and nobody filled the zone
+            f.write(re.sub(r'(\(connect_pads\s+\(clearance )[\d.]+', r'\g<1>0.7', old))
         before = [text(f) for f in files]
         run.says('a project in an older format is read-only', run.kc('start'), 'schematic: read-only', 'board: read-only')
         run.says('no edit', run.kc('py', stdin=MOVE, code=1), 'Ask the person')
         run.kc('export', 'bom', '-o', f'{out}/fab')
-        run.kc('drc', code=None)
+        run.says('its zones cannot be filled, which is said', run.kc('drc', code=None), 'WARNING: zones are not as this KiCad fills them', 'read-only')
+        run.says('for a plot too', run.kc('export', 'gerbers', '-o', f'{out}/stale'), 'WARNING: zones', '-gerbers.zip')
         run.kc('stop')
         run.check('its files are as they were', before == [text(f) for f in files])
         run.says('converted when asked to', run.kc('start', '--convert'), 'schematic: converted', 'board: converted')
+        run.says('a plot fills the zones first', run.kc('export', 'gerbers', '-o', f'{out}/filled'), 'zones were out of date: filled anew')
+        copper = [text(f'{out}/{d}/gerbers/pic_programmer-bottom_layer.gbl') for d in ('stale', 'filled')]
+        run.check('so it is another copper', len(copper[0].splitlines()) != len(copper[1].splitlines()))
+        run.check('once', 'filled anew' not in (r := run.kc('drc', code=None)), r)
         run.says('then edits work', run.kc('py', stdin=MOVE), 'R8 to')
         plain = run.kc('look', '--sch', 'R1')
         variants(run)
