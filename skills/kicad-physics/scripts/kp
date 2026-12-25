@@ -1,0 +1,11 @@
+#!/bin/sh
+# kp: physics of a KiCad board for an agent. Runs kicad_physics with this skill's Python environment; the board comes from the
+# kicad skill's `kc`, beside this skill.
+here=$(dirname "$(readlink -f "$0")")
+python=${KICAD_PHYSICS_PYTHON:-$here/../.venv/bin/python}
+if [ ! -x "$python" ]; then
+    echo "no Python at $python: run 'uv sync --locked --project $(readlink -f "$here/..")', or set KICAD_PHYSICS_PYTHON" >&2
+    exit 1
+fi
+# one thread each: the work is spread over processes
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH="$here" exec "$python" -P -m kicad_physics "$@"

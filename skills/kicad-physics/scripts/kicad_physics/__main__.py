@@ -1,0 +1,166 @@
+"""kp: do the tracks have the impedance they should, and where not. Reads the open board through the kicad skill's `kc`; changes
+nothing. Millimetres, coordinates as KiCad shows them."""
+import argparse
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+from . import drop, impedance, picture, report
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KC = os.environ.get('KICAD_KC') or os.path.join(HERE, '..', '..', '..', 'kicad', 'scripts', 'kc')
+
+p = argparse.ArgumentParser(prog='kp', description=__doc__)
+p.add_argument('-p', '--project', help="as kc's: any file of the project or its directory")
+commands = p.add_subparsers(dest='command', required=True, metavar='COMMAND')
+c = commands.add_parser('impedance', help='impedance of tracks and pairs, the planes under them, return vias, crosstalk',
+                        description='impedance of tracks and pairs against their targets, the planes under them, return vias at '
+                                    'layer changes, widths and gaps as the rules ask, crosstalk from neighbours; worst first')
+c.add_argument('nets', nargs='*', help="only these nets ('*USB*'), measured even without a target")
+c.add_argument('--target', action='append', default=[], metavar='CLASS=OHMS',
+               help="what the person said: '100ohm=100d' (class or net pattern; d: differential, s: single-ended)")
+c.add_argument('--tol', type=float, default=10.0, help='percent; default 10, as fabs promise (assumed unless said)')
+c.add_argument('--rise', type=float, help='rise time in ns, if the person knows it: far-end crosstalk in percent')
+c.add_argument('--fab-stackup', action='store_true', help="the person said the board's stackup is the fab's")
+c.add_argument('--all', action='store_true', help='every problem, and the impedance of every checked net')
+c.add_argument('-o', '--out', help='PNG; default in $TMPDIR/kicad-physics')
+c.add_argument('--board', help=argparse.SUPPRESS)        # a dump.py file instead of the open board: for tests
+c.add_argument('--jobs', type=int, help=argparse.SUPPRESS)
+c.add_argument('--long', action='store_true', help='go on even if it takes more than two minutes')
+c = commands.add_parser('drop', help='DC voltage drop and current density on one net, from a source to loads the person names',
+                        description='DC voltage drop on one net from the source to each load, current density per layer, current '
+                                    'per via. Source, loads and their currents come from the person.')
+c.add_argument('net', help="'+3V3'")
+c.add_argument('--source', nargs='+', required=True, metavar='PAD', help='the pads the current comes from: L701.2, or a part: U5')
+c.add_argument('--load', nargs='+', required=True, metavar='PAD=AMPS', help="J701=2.5 'U3.VDD,U3.AVDD=0.2': pads of one load "
+               "with a comma; a part name takes all its pads on the net")
+c.add_argument('--sense', nargs='+', default=[], metavar='PAD', help="where the regulator senses (its feedback's top)")
+c.add_argument('--temp', type=float, help='°C of the copper; default 25 (assumed)')
+c.add_argument('--plating', type=float, help='mm of copper in the vias; default 0.025 (assumed)')
+c.add_argument('--cell', type=float, metavar='MM', help='the finest cells, if it refuses for a feature finer than it can afford '
+               '(then less exact; the error says how much)')
+c.add_argument('--drill', type=float, metavar='MM', help="the vias' drill where KiCad gives none a fab drills; default 0.1 (assumed)")
+c.add_argument('--long', action='store_true', help='go on with finer cells even if it takes more than two minutes')
+c.add_argument('-o', '--out', help='PNG; default in $TMPDIR/kicad-physics')
+c.add_argument('--board', help=argparse.SUPPRESS)
+
+
+def checked(a):
+    """One line for each argument that makes no sense, before anything is read"""
+    bad = []
+    if a.command == 'impedance':
+        for t in a.target:
+            if not re.fullmatch(r'[^=]+=\d+(\.\d+)?[ds]?', t):
+                bad.append(f"--target {t}: CLASS_OR_NET=OHMS with d or s, as 100ohm=100d")
+            elif not 10 <= float(t.rsplit('=', 1)[1].rstrip('ds')) <= 500:
+                bad.append(f"--target {t}: between 10 and 500 Ω")
+        if not 0 < a.tol < 100:
+            bad.append(f'--tol {a.tol:g}: a percentage above 0 and below 100')
+        if a.rise is not None and not a.rise > 0:
+            bad.append(f'--rise {a.rise:g}: nanoseconds, above 0')
+    else:
+        for spec in a.load:
+            pads, _, amps = spec.rpartition('=')
+            if not pads or not re.fullmatch(r'\d+(\.\d*)?|\.\d+', amps) or float(amps) <= 0:
+                bad.append(f"--load {spec}: PAD=AMPS with amperes above 0, as J701=2.5")
+        if a.temp is not None and not -60 <= a.temp <= 200:
+            bad.append(f'--temp {a.temp:g}: °C between -60 and 200')
+        if a.plating is not None and not 0.001 <= a.plating <= 0.2:
+            bad.append(f'--plating {a.plating:g}: mm between 0.001 and 0.2')
+        if a.cell is not None and not 0.001 <= a.cell <= 1:
+            bad.append(f'--cell {a.cell:g}: mm between 0.001 and 1')
+        if a.drill is not None and not 0.05 <= a.drill <= 1:
+            bad.append(f'--drill {a.drill:g}: mm between 0.05 and 1')
+    if bad:
+        sys.exit('\n'.join(f'kp {a.command}: {b}' for b in bad))
+
+
+def taken(a, cwd):
+    """Whether kc will take the only project open in KiCad, as it does when -p, $KICAD_PROJECT and a project in this folder or
+    one above are all missing: then the answer names the project first, as it may not be the one meant"""
+    if a.project or a.board or os.environ.get('KICAD_PROJECT'):
+        return False
+    d = os.path.abspath(cwd)
+    while True:
+        if glob.glob(os.path.join(glob.escape(d), '*.kicad_pro')):
+            return False
+        if os.path.dirname(d) == d:
+            return True
+        d = os.path.dirname(d)
+
+
+def main():
+    a = p.parse_args()
+    checked(a)
+    work = os.path.join(tempfile.gettempdir(), 'kicad-physics')
+    os.makedirs(work, exist_ok=True)
+    path = a.board
+    if not path:
+        path = os.path.join(work, f'board-{os.getpid()}.json')
+        r = subprocess.run([KC] + (['-p', a.project] if a.project else []) + ['py', os.path.join(HERE, 'dump.py'), path],
+                           capture_output=True, text=True)
+        if r.returncode:
+            sys.exit(f'kc could not read the board:\n{r.stderr.strip() or r.stdout.strip()}')
+    d = json.load(open(path))
+    if not a.board:
+        os.remove(path)
+    if taken(a, os.getcwd()):
+        print(f"Project: {d['project']} (the only one open in KiCad: none in this folder or above it; -p names another)", flush=True)
+    if a.command == 'drop':
+        return drop_command(a, d, work)
+    try:
+        r = impedance.check(d, a.target, a.nets, a.tol, a.jobs, a.rise, a.long)
+    except impedance.Problem as e:
+        sys.exit(f'kp impedance: {e}')
+    out = a.out or os.path.join(work, f"impedance-{d['board'].rsplit('.', 1)[0]}.png")
+    text = report.text(r, d, a.tol, a.fab_stackup, a.all, out if r['targets'] else None)
+    if r['targets']:
+        head = [text.splitlines()[0]] + [l for l in text.splitlines() if l.startswith(('ASSUMED', 'Target', 'On target'))]
+        picture.draw(r, d, a.tol, head, r['shown'], out)
+    print(text)
+
+
+def drop_command(a, d, work):
+    spell = lambda n: {n, n.replace('{slash}', '/'), impedance.short(n)}
+    net = next((n for n in d['nets'] if a.net in spell(n)), None)
+    if net is None:
+        sys.exit(f'no net {a.net} on the board')
+    loads = []
+    for spec in a.load:
+        pads, _, amps = spec.rpartition('=')
+        loads.append((pads, pads.split(','), float(amps)))
+    given = {k for k in ('temp', 'plating') if getattr(a, k) is not None}
+    warn = source_doubts(d, net, a.source)
+    if warn:
+        print(warn, flush=True)     # before the answer, and also when there is none
+    try:
+        r = drop.solve(d, net, a.source, loads, a.sense, a.temp, a.plating, a.cell, a.drill, a.long)
+    except drop.Problem as e:
+        sys.exit(f'kp drop: {e}')
+    text, marks = drop.text(r, d, net, a.source, loads, a.sense, given)
+    out = a.out or os.path.join(work, f"drop-{net.strip('/').replace('/', '_')}.png")
+    picture.draw_drop(r, text.splitlines(), marks, out)
+    print(text + f'\nPicture: {out} (numbers: the places of the most current density, then of the '
+          'via with the most current)')
+
+
+def source_doubts(d, net, names):
+    """A line if a source pad's pin takes current in (an input or power input): which pads look more like the source"""
+    INPUTS = {1: 'an input', 8: 'a power input'}
+    takers = [f"{p['ref']}.{p['num']} ({p['pin'][1] or '?'}, {INPUTS[p['pin'][0]]})" for p in drop.contacts_of(d, net, names)
+              if p.get('pin') and p['pin'][0] in INPUTS]
+    if not takers:
+        return None
+    outs = [f"{p['ref']}.{p['num']} ({p['pin'][1]})" for p in d['pads'] if p['net'] == net and p.get('pin') and p['pin'][0] == 9]
+    coils = [f"{p['ref']}.{p['num']}" for p in d['pads'] if p['net'] == net and re.match(r'L\d', p['ref'])]
+    return (f"QUESTION for the person: the source {', '.join(takers)} takes current in, by its symbol's pin; is it the source? "
+            "The current comes from a regulator's output, or a buck's inductor" + (f"; power outputs on {net}: {', '.join(outs)}" if outs else '')
+            + (f"; inductors on it: {', '.join(coils)}" if coils else '') + '. Going on as asked.')
+
+
+if __name__ == '__main__':
+    main()

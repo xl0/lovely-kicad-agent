@@ -71,6 +71,16 @@
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
     then, it is tried on a fresh copy first. Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
+- `skills/kicad-physics/`: `kp impedance` and `kp drop`, reading the board through `kc py scripts/kicad_physics/dump.py` (one JSON:
+  stackup, nets, tracks, vias, pads with shapes and pin types, zones, Edge.Cuts lines). numpy, scipy, pyamg only; `uv.lock` there.
+  - `field2d.py`: 2D quasi-static finite volumes on graded grids; values on 2-3 grids, Richardson. `board.py` cuts across tracks
+    (exact edge crossings) into sections, laminate only inside the outline; the window grows with plane distance and span
+    (25 mm where no plane spans), and a 2× window measures what is left.
+    `impedance.py` decides what is checked and solves in a Pool; mends too, in the pool's forked processes (`BOARD`), each
+    checked at the net's own sections. `report.py` words it; `picture.py` writes PDF by hand (no matplotlib).
+  - `drop.py`: sparse square cells, only where copper is; links from the copper crossing each face; cells holding a gap narrower
+    than themselves are refined, else solved joined and cut (bounds); 4h, 2h, h, then h moved (½, ¼) cell, for the value and
+    its error. Direct solve up to 1.5 M unknowns; beyond, and past two minutes, it stops unless `--long` (seeded pyamg).
 - `agent-loop/`: test beds and tests, with a README. `test_skill.py` is the skill's end-to-end test, on KiCad's demos.
 - `docs/api-wishlist.md`: what the skill lacks in KiCad's API, by how much it would help.
 

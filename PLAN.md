@@ -32,7 +32,12 @@ Reached: `next` has it all. The agent hears what the person did meanwhile, `kc r
 the open board, and whole jobs were tried on copies of two real boards. From here on only what use of it shows.
 
 Put off until the next rebase: the old rule out, `next` onto the shortened fixes. All other open points below: only if they turn up in use.
-Ideas after it, none begun: impedance and voltage drop, a mechanical CAD skill, heat, signal integrity.
+Beyond KiCad itself, one repository with several skills (user, 25 Dec), each published after the user has seen it:
+- [x] `skills/kicad-physics`: impedance, crosstalk, voltage drop; reviewed twice with independent solvers
+- [ ] `kp calc`: the few sums agents get wrong from memory (width for a current, width for an impedance before layout, spacing, vias), no
+      collection of everything; then the same on the board ("can +5V carry 3 A, and where not")
+- [ ] A mechanical CAD skill (cases around boards)
+- [ ] A design review before a board is ordered; heat later
 
 ## TODO
 
