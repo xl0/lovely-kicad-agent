@@ -27,6 +27,13 @@
 //   apart CLASS CLASS MM           more than clr between tracks, not to pads
 //   laid NET N X Y LAYER ...       corners, in cells, of a path of an earlier result: stays if it still fits
 //   guide NET LAYER WIDTH N X Y ...         stay within WIDTH of this line, on LAYER (-1: any); more lines of a net add up
+//
+// Result, a line each; NET as in the snapshot, names with _ for a space, mm:
+//   track NET LAYER WIDTH X Y X Y     via NET DIAMETER DRILL X Y
+//   laid ...                          for the next snapshot
+//   open NET LINES no-way|no-room X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
+//   clash X Y NAME NAME ...           there the first had no room, as the others wanted it too
+//   vias NET HAS LEAST MM             with the others as they lie the net could do with LEAST vias, and MM more of track
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -76,7 +83,7 @@ vector<Class> classes; int C;   // the first C have maps, the others tell what t
 array<vector<vector<double>>, 4> clr, apart; double H2H = 0.25;   // apart: clr, or more between what is laid here
 vector<Net> nets; map<int, int> netIndex;
 map<string, double> P = { { "via", 4 }, { "iters", 300 }, { "pres", 0.1 }, { "grow", 1.5 }, { "hist", 2 }, { "bend", 0.15 }, { "against", 1.25 },
-    { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 } };
+    { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 }, { "neat", 4 }, { "calm", 4 } };
 
 inline double cx( int x ) { return X0 + x * STEP; }
 inline double cy( int y ) { return Y0 + y * STEP; }
@@ -432,7 +439,8 @@ int route( Net& n, double pres, bool hard )
         for( size_t k = 0; k < f.pieces.size(); k++ )
         {
             int g = f.find( PIECE + k ); if( f.pieces[k].size() > best ) { best = f.pieces[k].size(); home = g; }
-            if( members.count( g ) || home == g ) { auto& v = members[g]; v.insert( v.end(), f.pieces[k].begin(), f.pieces[k].end() ); }
+            if( members.count( g ) || home == g )   // a fill is thinner than a track: one begins only where it fits
+                for( Cell s : f.pieces[k] ) if( const int o = layerRoutable[s / NXY] ? own[s / NXY][s % NXY] : 0; !o || o == n.id ) members[g].push_back( s );
         }
         erase_if( members, [&]( auto& m ) { return m.first >= PIECE && m.first != home; } );
     }
@@ -966,9 +974,12 @@ int main( int argc, char** argv )
     auto starved = [&] { int s = 0; for( int i : poured ) s += fill( nets[i] ).starved; return s; };
     int vias, thin = starved(); double len = lengthOf( vias );
     if( talk ) cerr << "legal: " << out.size() << " nets laid again, " << openNow() << " open, " << thin << " starved, " << len << " mm, " << vias << " vias, " << now() << " s\n";
+    // From here on a via and a bend cost more: in the rounds that only keeps the nets from getting out of each other's way
+    P["via"] *= P["neat"]; P["bend"] *= P["calm"];
     // Each net once more, now that all others are there: shorter, fewer bends
     // A few at a time: if that cuts a zone worse than before, they go back
-    for( int k = 0; k < P["polish"]; k++ )
+    auto polish = [&]
+    {
         for( size_t from = 0, step = poured.empty() ? order.size() : 6; from < order.size(); from += step )
         {
             vector<int> some( order.begin() + from, order.begin() + min( from + step, order.size() ) );
@@ -988,6 +999,8 @@ int main( int argc, char** argv )
                 for( auto& [i, o] : old ) { nets[i].paths = o.first; nets[i].open = o.second; mark( nets[i] ); }
             }
         }
+    };
+    for( int k = 0; k < P["polish"]; k++ ) polish();
     // Then, for as long as there is time: a net takes a better way across others, these are laid anew, and that stands if all
     // together it is an improvement. The same finds room for what is still open
     if( P["tidy"] > 0 )
@@ -1070,9 +1083,30 @@ int main( int argc, char** argv )
             if( better == before && openNow() == 0 ) break;
         }
         if( cuts ) pourAgain();
+        for( int k = 0; k < P["polish"]; k++ ) polish();   // those others made way for
     }
     len = lengthOf( vias );
     if( talk ) cerr << "polished: " << openNow() << " open, " << starved() << " starved, " << len << " mm, " << vias << " vias, " << now() << " s, " << expanded / 1000000 << " M cells\n";
+
+    // What the vias are for: the same net with as few as can be, past all the others as they lie
+    ostringstream reasons; const double viaCost = P["via"];
+    auto measure = [&]( const Net& n )
+    {
+        pair<int, double> m;   // vias, mm
+        for( auto& p : n.paths ) for( size_t k = 1; k < p.states.size(); k++ )
+        {
+            const Cell a = p.states[k], b = p.states[k - 1];
+            if( a / NXY != b / NXY ) m.first++; else m.second += STEP * ( a % NXY % NX != b % NXY % NX && a % NXY / NX != b % NXY / NX ? 1.41421 : 1 );
+        }
+        return m;
+    };
+    for( int i : order )
+    {
+        Net& n = nets[i]; const auto has = measure( n ); if( !n.touched || !n.pours.empty() || n.open || !has.first ) continue;
+        const auto old = n.paths; unmark( n ); P["via"] = 1000; route( n, 0, true ); P["via"] = viaCost;
+        const auto least = measure( n ); reasons << "vias " << n.id << " " << has.first << " " << ( n.open ? has.first : least.first ) << " " << ( n.open ? 0 : least.second - has.second ) << "\n";
+        n.paths = old; n.open = 0; mark( n );
+    }
 
     auto fits = [&]( const Net& n, int l, int place, double ax, double ay, double bx, double by )
     {
@@ -1088,7 +1122,7 @@ int main( int argc, char** argv )
         return true;
     };
     ofstream o( argv[2] ); o.precision( 10 );
-    o << clashes.str() << necks.str();
+    o << clashes.str() << necks.str() << reasons.str();
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
     for( int i : order )
     {
