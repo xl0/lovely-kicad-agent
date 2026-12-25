@@ -114,7 +114,8 @@ After an edit: `kc look` at it, and take it back if it came out badly. A drawing
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.
 They leave KiCad's markers in the person's editor, as their own check would; the API can't clear them, they can (Inspect >
-Design Rules Checker > Delete Markers). Pictures of that editor then come from a plot, without the markers.
+Design Rules Checker > Delete Markers). Pictures of that editor then come from a plot, without the markers: of the
+front, or the layer they work on; `--side back` or `--layers` for others.
 
 `export` tells what the files are: `gerbers` also gives drill files (Excellon, millimetres, page coordinates like the gerbers), `pos` is in
 millimetres from the board's drill/place origin if the person set one, `pdf` is the schematic (all sheets), not the board. The BOM has

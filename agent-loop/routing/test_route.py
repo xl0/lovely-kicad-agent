@@ -129,6 +129,8 @@ def main():
     check('no KiCad of a plan is left', not servers())
     code, out, plan, _ = pic.route('VCC', '--again', '--width', 'VCC=0.9')
     check('--again takes up tracks but not the locked one', not code and plan['removed'] and locked not in plan['removed'], out)
+    now, vias, was, old = map(int, re.search(r'0 open\. (\d+) mm, (\d+) vias[\s\S]*takes up \d+ tracks, (\d+) mm, and (\d+) vias', out).groups())
+    check('  and says if that is longer than what was there', ('MORE THAN WAS THERE' in out) == (now - was >= 1 or vias > old) or abs(now - was) <= 1, out)
     code, out, plan, _ = pic.route('CLOCK-RB6', 'DATA-RB7', '--may-move', '*')
     check('--may-move: the locked net is not moved', not code and plan and locked not in plan['removed'] and re.search(r'could not be moved.*VCC', out), out)
     code, out, plan, _ = pic.route('CLOCK-RB6', '--width', 'CLOCK-RB6=0.01')

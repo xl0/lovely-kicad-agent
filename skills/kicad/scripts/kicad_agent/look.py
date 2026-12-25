@@ -78,11 +78,15 @@ def sheet_area(schematic, targets, sheet):
 
 def view(document, out=None):
     """What the person sees of a document, as `look` returns it. Not as KiCad draws it if a rule check of ours left its markers there:
-    they would hide the copper. Then a plot of what is visible, of the same area."""
+    they would hide the copper. Then a plot of the same area: of the side they work on, or of the inner layer."""
     if document.left_markers():
-        x1, x2, y1, y2 = map(float, re.search(r'Visible area: x ([-\d.]+) to ([-\d.]+) mm, y ([-\d.]+) to ([-\d.]+) mm',
-                                              document.api.get_view().text).groups())
-        return look(document, area=(x1, y1, x2, y2), out=out)
+        text = document.api.get_view().text
+        x1, x2, y1, y2 = map(float, re.search(r'Visible area: x ([-\d.]+) to ([-\d.]+) mm, y ([-\d.]+) to ([-\d.]+) mm', text).groups())
+        layers = None
+        if document.name == 'board':
+            active = layer_name(document.api.get_active_layer())
+            layers = SIDES['back' if active.startswith('B.') else 'front'] if active[:2] in ('F.', 'B.') or not active.endswith('.Cu') else [active, 'Edge.Cuts']
+        return look(document, area=(x1, y1, x2, y2), layers=layers, out=out)
     return taken(document, document.api.capture_view(), out, f"the person's view of the {document.name}")
 
 
@@ -121,8 +125,7 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     with tempfile.TemporaryDirectory() as tmp:
         pdf = f'{tmp}/plot.pdf'
         if document.name == 'board':
-            named = bool(layers)
-            layers = layers or ([layer_name(l) for l in document.api.get_visible_layers()] if marked and side == 'front' else SIDES[side])
+            layers = layers or SIDES[side]
             settings = PlotSettings()
             settings.layers = [document.layer(l) for l in layers]
             settings.scale = 1
@@ -130,7 +133,7 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             settings.proto.drill_marks = PlotDrillMarks.PDM_FULL
             settings.variant = document.variant()
             result = document.api.export_pdf(pdf, settings, single_document=False)  # True: a page for each layer
-            what += ', the layers the person has visible' if marked and side == 'front' and not named else ', ' + ' '.join(layers)
+            what += ', ' + ' '.join(layers)
         else:
             settings = SheetPlotSettings()
             settings.variant = document.variant()

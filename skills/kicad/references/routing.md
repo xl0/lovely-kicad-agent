@@ -53,7 +53,7 @@ The answer says which, and how much went there all the same.
   and N, or + and -, only: others, such as `X_H` and `X_L`, are laid as single tracks, and the answer says so.
 - A net with a zone is joined by it; it gets a via or a short track only where the zone does not reach.
 - Vias: how many of them the nets could do without as the other lines lie, and for how much more track.
-- `takes up`: tracks and vias on the board that the plan replaces.
+- `takes up`: tracks and vias on the board that the plan replaces. `MORE THAN WAS THERE`: the old way was shorter or had fewer vias.
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.
 - "rules that ... were kept to everywhere": KiCad can't tell where they hold, so nothing was laid nearer anywhere.
 - "rules that the router does not go by": errors by these are to be expected. Look at each: move a part, or lay that line by hand.

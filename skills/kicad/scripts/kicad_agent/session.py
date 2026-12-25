@@ -532,8 +532,8 @@ class Steps:
                         continue  # the person did this one already
                     for again, c, _ in reversed(calls):
                         again(c)
-                    raise Problem(f'nothing {word}ne: {message!r} in the {documents[kind].name}: {e}. If the change after it is the '
-                                  "person's, ask them; or make the reverse edit") from None
+                    raise Problem(f'nothing {word}ne: {message!r} in the {documents[kind].name}: {e}. If the person has undone it '
+                                  "already, there is nothing left to do; if the change after it is theirs, ask them, or make the reverse edit") from None
                 calls.append((back, Commit(KIID(value=commit)), f'{word}ne: {message} ({documents[kind].name})'))
             target.append(source.pop())
             self._write()

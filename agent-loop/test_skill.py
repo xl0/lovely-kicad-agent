@@ -579,8 +579,9 @@ def gui(out, film):
         r = run.kc('drc', code=1)
         run.says('their markers stay in their editor, and that is said', r, 'DRC: 1 errors', "the markers stay in the person's board editor", 'Delete Markers')
         r = run.kc('look') + '\n' + run.kc('look', '--all', '-o', f'{out}/marked.png')
-        run.check('so a picture of the board is a plot, without them', 'board, the layers the person has visible (a plot, as the markers of the rule '
-                  "check are in the person's editor)" in r and "the person's view of the board" not in r and len(pictures(r)) == 3, r)
+        # not of all layers: a plane inside would hide the front
+        run.check('so a picture of the board is a plot, without them', r.count("board, F.Cu F.Mask F.SilkS F.CrtYd Edge.Cuts (a plot, as the markers of the "
+                  "rule check are in the person's editor)") == 2 and "the person's view of the board" not in r and len(pictures(r)) == 3, r)
         run.kc('undo')
         r = run.kc('drc')
         run.check('a check that finds nothing clears them, so it is their view again', 'markers stay' not in r and

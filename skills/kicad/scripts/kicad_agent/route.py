@@ -632,7 +632,10 @@ def lay_open(c, a, d):
         if lines_left or apart_:
             lines += ['what was tried with the pairs, step by step:', *(f'  {s.strip()}' for s in steps[-FEW:])]
     if removed:
-        lines.append(f'takes up {sum(not isinstance(x, Via) for x in removed)} tracks and {sum(isinstance(x, Via) for x in removed)} vias that are there, of {some(sorted({x.net.name for x in removed}))}')
+        old = sum(x.length() for x in removed if not isinstance(x, Via)) / MM, sum(isinstance(x, Via) for x in removed)
+        lines.append(f'takes up {sum(not isinstance(x, Via) for x in removed)} tracks, {old[0]:.0f} mm, and {old[1]} vias that are there, of {some(sorted({x.net.name for x in removed}))}')
+        if not wanted and (more := [f'{x - y:.0f} {what}' for x, y, what in ((sum(t.length() for t in tracks) / MM, old[0], 'mm'), (len(vias), old[1], 'vias')) if x - y >= 1]):
+            lines.append(f'MORE THAN WAS THERE: {" and ".join(more)}. Joins no more than that did, so apply it only if it is better in another way')
     if moved := sorted({x.net.name for x in removed} & give):
         lines.append(f'moved to make room: {some(moved)}')
     if a.may_move and (fixed := sorted(matching(a.may_move, every) - names - give - {n for n in every if n not in {x.net.name for x in before.values()}})):
