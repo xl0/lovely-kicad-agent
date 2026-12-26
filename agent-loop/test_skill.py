@@ -1303,12 +1303,20 @@ for name, size, windows in (('EP', 4, []), ('EP_PASTE', 3, [-0.75, 0.75])):
         for y in windows:
             f.add_item(pad('', x, y, 1, [L.BL_F_Paste]))
     session.client.save_library_footprint(f)
+from kicad_agent.session import STOCK
+from kipy.common_types import LibraryTableEntry
+from kipy.proto.common.types.library_types_pb2 import LibraryTableScope
+row = LibraryTableEntry()
+row.nickname, row.uri, row.type = 'qfn', f'{STOCK}/footprints/Package_DFN_QFN.pretty', T.LT_FOOTPRINT
+session.client.add_library_table_entry(row, LibraryTableScope.LTS_PROJECT)
 session.client.load_all_libraries(T.LT_FOOTPRINT)
-for ref, name, where in (('U98', 'EP', (105, 129.5)), ('U99', 'EP_PASTE', (199.5, 102.7))):
-    fi = pcb.api.place_footprint_from_library(f'mine:{name}', at(*where))
+session.client.wait_for_libraries(T.LT_FOOTPRINT, timeout_s=300)
+for ref, name, where in (('U97', 'qfn:QFN-20-1EP_4x4mm_P0.5mm_EP2.5x2.5mm', (148, 108.7)), ('U98', 'mine:EP', (105, 129.5)),
+                         ('U99', 'mine:EP_PASTE', (199.5, 102.7))):
+    fi = pcb.api.place_footprint_from_library(name, at(*where))
     fi.reference_field.text.value = ref
     for p in fi.definition.pads:
-        if p.number:
+        if p.number == ('21' if ref == 'U97' else '1'):
             net = p.net
             net.name = 'GND'
             p.net = net
@@ -1329,6 +1337,16 @@ for ref in ('U98', 'U99'):
     at = pcb.part(ref).at
     print(ref, sorted((round(v.position.x / 1e6 - at[0], 2), round(v.position.y / 1e6 - at[1], 2))
                       for v in pcb.api.get_vias() if abs(v.position.x / 1e6 - at[0]) < 2 and abs(v.position.y / 1e6 - at[1]) < 2))
+"""
+
+
+QFN = """
+for kw in (dict(), dict(pitch=0.7), dict(in_paste=True)):
+    try:
+        with pcb.edit('Vias under the QFN') as e: e.vias_in('U97.21', diameter=0.6, drill=0.3, **kw)
+    except Problem as x: print('refused:', x)
+    else:
+        with pcb.edit('Away again') as e: e.remove([v for v in pcb.api.get_vias() if abs(v.position.x / 1e6 - 148) < 2 and abs(v.position.y / 1e6 - 108.7) < 2])
 """
 
 
@@ -1423,13 +1441,18 @@ def headless(out):
         r = run.kc('drc', code=None)
         run.says('a pad that nothing joins is named', r, 'cut off from the rest of their net:', 'U98.1 [GND] is joined to nothing', 'U99.1 [GND] is joined to nothing')
         run.says('and copper that no pad is on', r, '[VCC] a piece of zone without a pad, 1.98 mm2, with 1 track')
+        r = run.kc('py', stdin=QFN)
+        run.says('a small QFN has no room between its paste windows, and the way out is named', r, 'refused: no room',
+                 '4 places: on a paste window. in_paste=True (holes under the paste too)')
+        run.says('so it is where only the centre fits', r, '+ 1 via GND in U97.21; none at 8 places: on a paste window: in_paste=True (holes under the paste too) has room for more')
+        run.says('under the paste when asked to, and what that costs', r, '+ 4 vias GND in U97.21; solder runs into open holes under paste')
         r = run.kc('py', stdin=VIAS)
         run.says('vias in an exposed pad, in a grid', r, '+ 9 vias GND in U98.1\n', 'is wider than U99.1', 'say pitch= or count=, not both')
         run.check('clear of the track on the other side', 'U98 [(-0.' in r and '(-1.2,' not in r.split('U99 [')[0].split('U98 [')[1], r)
         run.says('off the paste windows', r, '+ 4 vias GND in U99.1', 'U99 [(-0.75, 0.0), (0.0, -0.75), (0.0, 0.75), (0.75, 0.0)]')
         r = run.kc('drc', code=None)
         run.check('which joins the pads', not re.search(r'U9[89]\.1 \[GND\] is joined|unconnected_items: .*U9[89]', r), r)
-        run.kc('py', stdin="with pcb.edit('Away') as e: e.remove(['U98', 'U99'], stubs=True); e.unroute('VCC'); e.remove([z for z in pcb.api.get_zones() if z.net and z.net.name == 'VCC'])")
+        run.kc('py', stdin="with pcb.edit('Away') as e: e.remove(['U97', 'U98', 'U99'], stubs=True); e.unroute('VCC'); e.remove([z for z in pcb.api.get_zones() if z.net and z.net.name == 'VCC'])")
         run.says('two layers to four, with their thicknesses', run.kc('py', stdin=LAYERS), 'layers 4 [210000, 1020000, 210000]')
         run.kc('save')
         run.check('which the saved file has', '"In1.Cu"' in text(run.files[1]) and '(thickness 1.02)' in text(run.files[1]))
