@@ -36,7 +36,8 @@ command('status', 'which projects are open where, whose changes are unsaved, and
 command('start', 'connect to the KiCad that has the project, opening its editors; if none has, start one without a window',
         ('--window', {**FLAG, 'help': "start it with a window, on the person's display"}),
         ('--convert', {**FLAG, 'help': "the person said yes: save a project of an older format in this KiCad's, for good"}))
-command('stop', 'end a KiCad without a window', ('--discard', {**FLAG, 'help': 'even with unsaved edits'}))
+command('stop', 'end a KiCad without a window; the person\'s, with one, only with --asked', ('--discard', {**FLAG, 'help': 'even with unsaved edits'}),
+        ('--asked', {**FLAG, 'help': "the person said to end their KiCad: its editors are closed, then it is ended"}))
 command('selection', 'what the person has selected and highlighted, and what they see')
 command('show', 'zoom to things in the person\'s editors, select parts and highlight nets',
         ('targets', {'nargs': '+', 'help': 'U1, U1.3, /SCL'}), ('--no-zoom', FLAG))
@@ -108,7 +109,7 @@ def run(a):
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
         return 0
     if a.command == 'stop':
-        sessions.stop(a.project, a.discard)
+        sessions.stop(a.project, a.discard, a.asked)
         return 0
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
     bindings_for([s.socket])

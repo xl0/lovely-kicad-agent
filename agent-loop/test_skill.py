@@ -463,6 +463,18 @@ print('ref', r.ref)
 ORDER_NUMBER = "with sch.edit('An order number', sheet=1) as e: e.set('R1', LCSC='C25804')"
 
 
+# A KiCad with a window, ended after the person said so. Other KiCads of this user may run on this machine (a test beside others): only those this test
+# started count
+STOP_ASKED = '''
+import os
+import kicad_agent.session as S
+project = session.project
+S.kicads_of_this_user = lambda: []
+S.stop(project, discard=True, asked=True)
+print('locks', S.locks(project))
+'''
+
+
 class Run:
     def __init__(self, env, project, out):
         self.env, self.project, self.out, self.failed = env, project, out, 0
@@ -871,6 +883,10 @@ def gui(out, film):
             json.dump(project, f, indent=2)
         run.says('a net class is', run.kc('parts', 'R201'), 'meanwhile, a rules file changed on disk', '.kicad_pro (net classes and rule settings)')
         run.check('and nothing of ours is', 'meanwhile' not in (r := run.kc('status') + run.kc('drc', code=None) + run.kc('parts')), r)
+        # the person agreed: the editors are closed as a click would, the KiCad ended, no lock stays
+        run.says("the person's KiCad is not ended without their word", run.kc('stop', code=1), 'kc stop --asked')
+        r = run.kc('py', stdin=STOP_ASKED)
+        run.says('ended, with its editors closed and no lock left', r, 'locks []')
     finally:
         bed.down()
     return run
@@ -897,6 +913,61 @@ def text(path):
 def pictures(told):
     """The files that `kc look` told, if there is something in them."""
     return [f for f in re.findall(r'^/.*\.png$', told, re.M) if os.path.getsize(f)]
+
+
+def with_text(path, wanted):
+    try:
+        return wanted in open(path).read().replace('\0', ' ')
+    except OSError:  # gone
+        return False
+
+
+def lock_rules(out):
+    """Lock files: what a KiCad that was killed leaves is taken away by `start` if it is certain that no KiCad can own it, else it is refused with
+    the reason. The package is called itself, with the processes of this user limited to what this test started (others run here)."""
+    run, directory = scratch(PROJECT, out, False)
+    python, scripts = f'{beds.REPO}/skills/kicad/.venv/bin/python', f'{beds.REPO}/skills/kicad/scripts'
+    sleeper = subprocess.Popen(['sleep', '600'])  # started before the lock: a KiCad that cannot be asked, as far as the rule knows
+    time.sleep(1.2)
+
+    def package(code, patch='[]', ns=False):
+        prelude = f"import os, json\nfrom kicad_agent import session as S\nS.kicads_of_this_user = lambda: {patch}\nproject = {run.project[:-len('.kicad_pro')]!r}\n"
+        command = ['unshare', '-Upf', f'--map-user={os.getuid()}', f'--map-group={os.getgid()}', '--mount-proc'] if ns else []
+        r = subprocess.run([*command, python, '-c', prelude + code], env=dict(run.env, PYTHONPATH=f'{beds.PREFIX}/python:{scripts}'), capture_output=True, text=True)
+        return r.stdout + r.stderr
+
+    clear = "try:\n    print(S.clear_locks(project))\nexcept S.Problem as e:\n    print('REFUSED', e)\nprint('locks', len(S.locks(project)))\n"
+    try:
+        run.says('starts', run.kc('start'), 'without a window')
+        pid = next(int(d) for d in os.listdir('/proc') if d.isdigit() and with_text(f'/proc/{d}/cmdline', f'api-server --socket {directory}/tmp'))
+        lock = f'{os.path.dirname(run.project)}/' + next(f for f in os.listdir(os.path.dirname(run.project)) if f.endswith('.lck'))
+        r = package(clear, patch=f'[{pid}]')
+        run.says('a running KiCad that has the project is not its lock to take', r, 'REFUSED', f'process {pid}', 'has the project open', 'locks 1')
+        os.kill(pid, 9)
+        end = time.time() + 10
+        while os.path.exists(f'/proc/{pid}') and time.time() < end:
+            time.sleep(0.1)
+        run.check('a killed KiCad leaves its lock', os.path.exists(lock))
+        r = package(clear, patch=f'[{sleeper.pid}]')
+        run.says('one that may be running and cannot be asked: refused, with its number', r, 'REFUSED', f'process {sleeper.pid} (sleep)', 'does not answer', 'locks 1')
+        owner = json.load(open(lock))
+        with open(lock, 'w') as f:
+            json.dump(dict(owner, hostname='elsewhere'), f)
+        run.says('another host: refused', package(clear), 'REFUSED', f"is of {owner['username']}@elsewhere", 'locks 1')
+        with open(lock, 'w') as f:
+            json.dump(owner, f)
+        run.says('a network drive: refused', package("S.filesystem = lambda path: 'nfs4'\n" + clear), 'REFUSED', 'nfs4 file system', 'locks 1')
+        if shutil.which('unshare') and subprocess.run(['unshare', '-Upf', '--mount-proc', 'true'], capture_output=True).returncode == 0:
+            run.says('a PID namespace of its own: refused', package(clear, ns=True), 'REFUSED', 'container or sandbox', 'locks 1')
+        else:
+            run.check('a PID namespace of its own: refused (no unshare here: not tried)', True)
+        run.says('all certain: removed, and said so', package(clear), 'removed ~', 'left by a KiCad that is gone', 'locks 0')
+        run.says('and `start` goes on', run.kc('start'), 'without a window')
+    finally:
+        sleeper.kill()
+        run.kc('stop', '--discard', code=None)
+        shutil.rmtree(directory)
+    return run
 
 
 def sheet_twice(out):
@@ -1030,6 +1101,7 @@ def headless(out):
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--gui', action='store_true')
 p.add_argument('--headless', action='store_true')
+p.add_argument('--locks', action='store_true', help='only the rule about lock files')
 p.add_argument('--film', action='store_true')
 p.add_argument('--out', default=f'{tempfile.gettempdir()}/kicad-skill-test')
 a = p.parse_args()
@@ -1041,14 +1113,14 @@ def one(kind):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     try:
-        runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else sheet_twice(out)).failed)
+        runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else lock_rules(out) if kind == 'locks' else sheet_twice(out)).failed)
     except BaseException:
         runs.append(1)
         raise
 
 
-kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless)]
-threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice'] * ('headless' in kinds)]
+kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless or a.locks)]
+threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks'] * ('headless' in kinds) + ['locks'] * a.locks]
 for t in threads:
     t.start()
 for t in threads:

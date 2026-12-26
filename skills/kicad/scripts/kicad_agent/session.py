@@ -9,12 +9,14 @@ Every connection to KiCad is made here. The rules this file enforces:
 """
 import contextlib
 import functools
+import getpass
 import glob
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import socket as socket_module
 import struct
 import subprocess
@@ -146,11 +148,16 @@ def running(patience=10):
     return found
 
 
-def install_of(path):
-    """The install directory of the KiCad that listens at a socket, if it has bindings; else None."""
+def peer_pid(path):
+    """The process that listens at a socket."""
     with socket_module.socket(socket_module.AF_UNIX) as s:
         s.connect(path)
-        pid, _, _ = struct.unpack('3i', s.getsockopt(socket_module.SOL_SOCKET, socket_module.SO_PEERCRED, 12))
+        return struct.unpack('3i', s.getsockopt(socket_module.SOL_SOCKET, socket_module.SO_PEERCRED, 12))[0]
+
+
+def install_of(path):
+    """The install directory of the KiCad that listens at a socket, if it has bindings; else None."""
+    pid = peer_pid(path)
     try:
         program = os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')  # built anew since it was started
     except OSError:  # out of sight of an agent in a container
@@ -202,7 +209,8 @@ def kicads_of_this_user():
     found = []
     for d in glob.glob('/proc/[0-9]*'):
         try:
-            if os.stat(d).st_uid == os.getuid() and os.path.basename(os.readlink(f'{d}/exe')).removesuffix(' (deleted)') in ('kicad', 'pcbnew', 'eeschema'):
+            program = os.path.basename(os.readlink(f'{d}/exe')).removesuffix(' (deleted)')
+            if os.stat(d).st_uid == os.getuid() and (program in ('kicad', 'pcbnew', 'eeschema') or program == 'kicad-cli' and b'api-server' in open(f'{d}/cmdline', 'rb').read()):
                 found.append(int(d.rpartition('/')[2]))
         except OSError:  # gone, or not ours to look at
             continue
@@ -219,7 +227,80 @@ def maybe_other_tmpdir():
 def refusal(project):
     return (f'{project} is locked ({", ".join(map(os.path.basename, locks(project)))}): a KiCad this cannot reach has it, '
             'and two on the same files overwrite each other.' + maybe_other_tmpdir() + ' Ask the person to turn on Preferences > Plugins > KiCad API '
-            '(and where their KiCad runs, which TMPDIR it has: references/setup.md). If no KiCad runs (it crashed), they can delete the lock files.')
+            '(and where their KiCad runs, which TMPDIR it has: references/setup.md). If no KiCad runs (it crashed), `kc start` removes the lock files itself when that is certain, else they can delete them.')
+
+
+LOCAL_FILESYSTEMS = {'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'tmpfs', 'overlay', 'zfs', 'f2fs', 'vfat', 'exfat', 'ntfs3', 'jfs', 'reiserfs'}
+
+
+def filesystem(path):
+    """The type of the file system that has `path` ('nfs4', 'ext4', ...)."""
+    best = ('', '?')
+    with open('/proc/self/mountinfo') as f:
+        for line in f:
+            fields = line.split()
+            at, kind = fields[4].replace('\\040', ' '), fields[fields.index('-') + 1]
+            if (path == at or path.startswith(at.rstrip('/') + '/')) and len(at) >= len(best[0]):
+                best = at, kind
+    return best[1]
+
+
+def unclear(project, files):
+    """Why it is not certain that no KiCad owns the lock files of `project`, or None if it is. Certain is: the lock is of this user on this host,
+    on a local disk; all processes can be seen; and none of this user's KiCads can be the owner: each either started after the lock was
+    written, or answers on a socket here and has not this project open."""
+    me = f'{getpass.getuser()}@{socket_module.gethostname()}'
+    for f in files:
+        try:
+            with open(f) as lock:
+                owner = json.load(lock)
+            who = f'{owner["username"]}@{owner["hostname"]}'
+        except (OSError, ValueError, KeyError):
+            return f'{os.path.basename(f)} cannot be read as a lock'
+        if who != me:
+            return f'{os.path.basename(f)} is of {who}, this is {me}'
+    if (kind := filesystem(os.path.realpath(os.path.dirname(project)))) not in LOCAL_FILESYSTEMS:
+        return f'the project is on a {kind} file system, perhaps a network drive: another computer may have it'
+    try:
+        init = open('/proc/1/comm').read().strip()
+    except OSError:
+        return 'the processes are not visible (/proc/1)'
+    if init not in ('systemd', 'init', 'launchd') or os.path.exists('/.dockerenv') or os.path.exists('/run/.containerenv'):
+        return f'this seems to run in a container or sandbox (process 1 is {init!r}), where not all processes are visible'
+    written = max(os.stat(f).st_mtime for f in files)
+    ticks, boot = os.sysconf('SC_CLK_TCK'), next(float(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime'))
+    owners = {}  # process: where it answers
+    for path in glob.glob(f'{SOCKETS}/*.sock'):
+        if listens(path):
+            owners[peer_pid(path)] = path
+    open_here = {path: projects for path, _, projects in running(2)}
+    for pid in kicads_of_this_user():
+        try:
+            with open(f'/proc/{pid}/stat') as f:
+                started = boot + int(f.read().rpartition(')')[2].split()[19]) / ticks
+            name = os.path.basename(os.readlink(f'/proc/{pid}/exe')).removesuffix(' (deleted)')
+        except OSError:
+            continue  # gone since
+        if started > written:
+            continue
+        if pid not in owners:
+            return f'process {pid} ({name}) started before the lock was written, and does not answer at a socket in {SOCKETS}'
+        if os.path.realpath(project) in open_here.get(owners[pid], {}):
+            return f'process {pid} ({name}) has the project open'
+    return None
+
+
+def clear_locks(project):
+    """Removes the lock files of `project` that a KiCad left when it ended badly, if it is certain that none is running that owns them (see
+    `unclear`). Returns the line that tells so; else raises the refusal, with what is not certain."""
+    files = locks(project)
+    if not files:
+        return None
+    if why := unclear(project, files):
+        raise Problem(f'{refusal(project)} Not cleared by itself: {why}.')
+    for f in files:
+        os.remove(f)
+    return f'removed {", ".join(map(os.path.basename, files))}: left by a KiCad that is gone (this user and host, no KiCad process of this user could own them)'
 
 
 def version():
@@ -260,8 +341,8 @@ def start(project=None, window=False):
         raise
     except Problem:
         pass
-    if locks(project):
-        raise Problem(refusal(project))
+    if told := clear_locks(project):
+        print(told)
     binary = f'{PREFIX}/bin/{"kicad" if window else "kicad-cli"}'
     if not os.path.exists(binary):
         raise Problem(f'no KiCad at {PREFIX}: set KICAD_AGENT_PREFIX to its install directory')
@@ -295,17 +376,37 @@ def start(project=None, window=False):
     return session
 
 
-def stop(project=None, discard=False):
-    """Ends a KiCad without a window that `start` started."""
+def stop(project=None, discard=False, asked=False):
+    """Ends a KiCad without a window that `start` started; the person's, with a window, only if `asked` (they agreed): its editors are closed
+    as a click would, then it is ended by the process number, which leaves its lock files (`clear_locks` takes them away)."""
     session = connect(project)
-    if not session.headless:
-        raise Problem("this is the person's KiCad: they close it")
-    unsaved = [d.name for d in session.documents() if d.modified()]
+    if not session.headless and not asked:
+        raise Problem("this is the person's KiCad, with a window: it is ended only if they agreed, `kc stop --asked`")
+    unsaved = [d.name for d in (session.documents() if session.headless else session.opened()) if d.modified()]
     if unsaved and not discard:
-        raise Problem(f'unsaved edits in {" and ".join(unsaved)}: `kc save`, or `kc stop --discard`')
-    session.client.quit_server(force=discard)
-    while os.path.exists(session.socket):
-        time.sleep(0.05)
+        raise Problem(f'unsaved edits in {" and ".join(unsaved)}: `kc save`{" (`--asked`)" if not session.headless else ""}, or `kc stop{" --asked" if asked else ""} --discard`')
+    if session.headless:
+        session.client.quit_server(force=discard)
+        while os.path.exists(session.socket):
+            time.sleep(0.05)
+        return
+    pid = peer_pid(session.socket)
+    for kind in (SCH, PCB):
+        with contextlib.suppress(ApiError):  # not open
+            session.client.get_open_documents(kind)
+            session.client.close_editor(EDITOR[kind], force=discard)
+    end = time.time() + 3
+    while os.path.exists(f'/proc/{pid}') and time.time() < end:
+        time.sleep(0.1)
+    if os.path.exists(f'/proc/{pid}'):
+        os.kill(pid, signal.SIGTERM)  # the project manager has no way to end it from outside
+        end = time.time() + 15
+        while os.path.exists(f'/proc/{pid}') and time.time() < end:
+            time.sleep(0.1)
+        if os.path.exists(f'/proc/{pid}'):
+            raise Problem(f'KiCad (process {pid}) is still there 15 s after TERM: the person closes it')
+    if told := clear_locks(session.project):
+        print(told)
 
 
 class Session:

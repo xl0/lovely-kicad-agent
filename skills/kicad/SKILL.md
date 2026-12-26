@@ -27,9 +27,11 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    open; what reads files (git, `kicad-cli`, grep) sees edits only after a save.
 3. **If the person has turned that off, saving is their decision**: `kc save` refuses then and tells whose changes are unsaved.
    Once they agreed: `kc save --asked`. The same if KiCad asks them what to do with a file that another program has changed.
-4. **"Locked" means stop.** Some KiCad that can't be reached has the project. Pass on what the message says (if the person's KiCad
-   runs on this machine it is most likely one with another `TMPDIR`, [references/setup.md](references/setup.md)); don't delete lock
-   files and don't work on the files instead.
+4. **"Locked" means: not by you.** A lock file left by a KiCad that ended badly is removed by `kc start` itself, only if it is certain that
+   no KiCad owns it (the lock is this user's, on this host and a local disk; every process is visible; no KiCad of this user could hold it), and it says
+   what it removed. Else it refuses and says what is not certain, with the process number if there is one: pass that on (a KiCad of the person's on
+   another `TMPDIR`: [references/setup.md](references/setup.md)). Never delete lock files yourself, and don't work on the files instead.
+   `kc stop --asked` ends the person's KiCad (editors closed, no lock left): only once they said so.
 5. **Never convert a project on your own.** One in an older format is read-only: you can look, check and export. Editing needs
    converting it for good: the KiCad it is from can't open it any more. Tell the person that and ask; only when they said yes:
    `kc start --convert`.
