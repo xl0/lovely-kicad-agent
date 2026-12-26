@@ -6,7 +6,7 @@
 Every tool in two states, by mouse and keys in a bed: switched on, and with something begun. In each a read and an edit are tried.
 `table` prints what KiCad answers, without a judgement. `drawn`: what the person draws after such an edit.
 `late`: what they draw while KiCad does not answer. `quick`: what they do before KiCad has got to what they did just now.
-`waits`: an edit lets the person's hand go first.
+`waits`: an edit lets the person's hand go first. `box`: what is begun by key while a box is drawn.
 """
 import argparse
 import contextlib
@@ -23,7 +23,7 @@ import uuid
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--build')
-    p.add_argument('--check', choices=['table', 'tools', 'drawn', 'chance', 'notice', 'freed', 'late', 'quick', 'waits'], default='tools')
+    p.add_argument('--check', choices=['table', 'tools', 'drawn', 'chance', 'notice', 'freed', 'late', 'quick', 'waits', 'box'], default='tools')
     p.add_argument('--only', nargs='+')
     p.add_argument('--editor', choices=['board', 'schematic'])
     arguments = p.parse_args()
@@ -383,6 +383,11 @@ KEYS = {title: {action: f'{"Ctrl+Alt+Shift" if i < 26 else "Alt+Shift"}+{chr(65 
                 for i, action in enumerate(dict.fromkeys(action for _, action, *_ in tools if action))} for title, tools in TOOLS.items()}
 
 
+PICTURE = {BOARD: DRAW + 'placeReferenceImage', SHEET: SDRAW + 'placeImage'}
+for _title, _action in PICTURE.items():
+    KEYS[_title][_action] = 'Alt+Shift+Y'
+
+
 def editor(project, title, immediate=False, **inputs):
     """window(). `immediate`: a hotkey begins at the pointer at once, as KiCad has it by default; else it only takes the tool up, as a
     click on its button does, or Escape in the dialog that it begins with. `inputs`: more of KiCad's input settings"""
@@ -551,6 +556,17 @@ class Hand:
             held()
             self.send(X.ButtonRelease, button)
         time.sleep(self.pause)
+
+    def type(self, text):
+        for c in text:
+            code = self.x.keysym_to_keycode(ord(c))
+            shifted = self.x.keycode_to_keysym(code, 0) != ord(c)
+            if shifted:
+                self.send(X.KeyPress, self.x.keysym_to_keycode(XK.XK_Shift_L))
+            self.send(X.KeyPress, code)
+            self.send(X.KeyRelease, code)
+            if shifted:
+                self.send(X.KeyRelease, self.x.keysym_to_keycode(XK.XK_Shift_L))
 
     def key(self, name):  # not w.key(): that asks KiCad for the focus
         code = self.x.keysym_to_keycode(XK.string_to_keysym(name))
@@ -816,7 +832,7 @@ def quick(project, title, only=(), **inputs):
 
 
 def waits(project, title, only=()):
-    """An edit lets the person's hand go first, a second at most, so that a click does not meet a KiCad that is at work. Reads
+    """An edit lets the person's hand go first, half a second at most, so that a click does not meet a KiCad that is at work. Reads
     don't wait, unless they come behind such an edit"""
     with editor(project, title) as w:
         p = person(w, title)
@@ -850,7 +866,7 @@ def waits(project, title, only=()):
         p.take(DRAW + 'line' if title == BOARD else WIRE + 'drawWires')
         time.sleep(1)
         ok('  and under a tool while the hand rests', (t := timed(p.edit)) < 0.7, t)
-        ok('it waits while the hand moves with a tool on, for a second', 0.9 < (t := while_moving(p.edit)) < 1.8, t)
+        ok('it waits while the hand moves with a tool on, for half a second', 0.5 < (t := while_moving(p.edit)) < 1.3, t)
         ok('  the next one does not', (t := while_moving(p.edit)) < 0.7, t)
         time.sleep(3.2)
         ok('a read does not wait', (t := while_moving(p.read)) < 0.7, t)
@@ -859,9 +875,9 @@ def waits(project, title, only=()):
         p.point(*p.free(0))
         hand.down()
         hand.by(60, 60)
-        release = threading.Timer(0.6, lambda: hand.send(X.ButtonRelease, 1))
+        release = threading.Timer(0.3, lambda: hand.send(X.ButtonRelease, 1))
         release.start()
-        ok('it waits for the button to come up', 0.4 < (t := timed(p.edit)) < 1, t)
+        ok('it waits for the button to come up', 0.3 < (t := timed(p.edit)) < 0.9, t)
         release.join()
 
 
@@ -934,6 +950,77 @@ def freed(project, title, only=()):
                 p.point(*p.free(i))
             ok(f'{name}: freed under the pointer, KiCad lives and the tool is on', made.changed and answer == 'yes' and p.tool() == action, f'{answer} {p.tool()}')
         p.rest()
+
+
+def in_a_box(project, title, only=()):
+    """What a tool makes can begin while a selection box is open: by key, by a click if the box's release was missed.
+    Given up it is freed, and must not stay selected"""
+    overwrite_freed()
+    with editor(project, title) as w:
+        p = person(w, title)
+        hand = Hand(p, 0.1)
+        Image.new('RGB', (32, 32), 'red').save(picture := f'{w.dir}/i.png')
+        picks = lambda: (w.wait(p.dialogs, 'Choose Image'), time.sleep(1), hand.type(picture), time.sleep(1), hand.key('Return'))
+        names = lambda: (w.wait(p.dialogs, 'Label'), time.sleep(0.5), hand.type('l1'), hand.key('Return'))
+
+        def box():
+            hand.go(*p.free(0))
+            hand.down()
+            hand.go(*p.free(1))
+
+        def middle():
+            """A part of the canvas in the box"""
+            time.sleep(0.5)
+            w.shot(out := f'{w.dir}/box.png')
+            (a, b), (c, d) = p.free(0), p.free(1)
+            x, y = (a + c) // 2, (b + d) // 2
+            return Image.open(out).crop((x - 8, y - 3, x + 8, y + 3)).tobytes()
+
+        def given_up(name):
+            w.wait(p.busy_with, name, 10)
+            hand.key('Escape')
+            time.sleep(0.4)
+            hand.up()
+            p.point(*p.free(4))
+            ok(f'{name}, given up: KiCad lives and has nothing selected', said(p.read) == 'yes' and not p.d.get_selection())
+            p.rest()
+            same('  nothing of it is left', base, contents(p.d))
+
+        for name, action, then in [('picture', PICTURE[title], picks)] + ([] if title == BOARD else [
+                ('wire', WIRE + 'drawWires', None), ('line', WIRE + 'drawLines', None), ('label', SDRAW + 'placeLabel', names)]):
+            if only and name not in only:
+                continue
+            p.rest()
+            p.select()
+            base = contents(p.d)
+            p.point(*p.free(6))
+            p.take(action)
+            box()
+            hand.key('Return')
+            if then:
+                then()
+            given_up(f'{name}, begun in a box by Return')
+
+        if only and 'focus' not in only:
+            return
+        p.rest()
+        p.select()
+        base = contents(p.d)
+        for name, action in (('line', DRAW + 'line'),) if title == BOARD else (('wire', WIRE + 'drawWires'), ('bus', WIRE + 'drawBuses')):
+            p.point(*p.free(6))
+            empty = middle()
+            p.take(action)
+            box()
+            w.focus('KiCad 11')  # the project manager
+            time.sleep(0.5)
+            hand.up()
+            w.focus(title)
+            time.sleep(0.5)
+            hand.go(*p.free(4))
+            hand.click()
+            ok('a click after another window took the focus from a box ends it', middle() == empty)
+            hand.go(*p.free(5))
+            given_up(f'{name}, begun by a click after another window took the focus from a box')
 
 
 def overwrite_freed():
@@ -1030,6 +1117,6 @@ def new_in(base, after, but):
 
 if __name__ == '__main__':
     project = f'{REPO}/kicad/demos/pic_programmer/pic_programmer.kicad_pro'
-    what = {'table': table, 'tools': tools, 'drawn': drawn, 'chance': chance, 'notice': notice, 'freed': freed, 'late': late, 'quick': quick, 'waits': waits}[arguments.check]
+    what = {'table': table, 'tools': tools, 'drawn': drawn, 'chance': chance, 'notice': notice, 'freed': freed, 'late': late, 'quick': quick, 'waits': waits, 'box': in_a_box}[arguments.check]
     for title in {'board': [BOARD], 'schematic': [SHEET]}.get(arguments.editor, [BOARD, SHEET]):
         what(project, title, only=arguments.only or ())

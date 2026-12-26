@@ -87,7 +87,7 @@ failed, and opens no window on your display.
   `late`: KiCad's process is stopped while the person clicks and goes on, with and without an edit, or goes on while the
   button is down again: clicks must land where they were made.
   `quick`: quick hands on a KiCad that is at work, such as a click just after `m`, or Escape in a drag: as at leisure. `waits`: an edit
-  lets the person's hand go first. `chance`: random order under heap checks. `busy.py --check table --build dist/X` only prints what KiCad answers. A new tool: a row in `TOOLS`.
+  lets the person's hand go first. `box`: what is begun while a selection box is open. `chance`: random order under heap checks. `busy.py --check table --build dist/X` only prints what KiCad answers. A new tool: a row in `TOOLS`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
   the person moves something, the point editor's handles, tools on nested groups. `chance` makes random edits of groups and
   their members from a seed, `intact` says what is wrong with a board's groups.

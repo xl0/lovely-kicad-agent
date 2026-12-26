@@ -97,6 +97,8 @@ CHECKS = {
     'window-busy-quick-schematic': ('busy', 'quick', ('Schematic Editor',), [PIC]),
     'window-busy-quick-no-warp': ('busy', 'quick_without_warp', ('PCB Editor',), [PIC]),
     'window-busy-waits': ('busy', 'waits', ('PCB Editor',), [PIC]),
+    'window-busy-box-board': ('busy', 'in_a_box', ('PCB Editor',), [PIC]),
+    'window-busy-box-schematic': ('busy', 'in_a_box', ('Schematic Editor',), [PIC]),
     'window-busy-notice': ('busy', 'notice', ('PCB Editor',), [PIC]),
     'window-busy-freed-board': ('busy', 'freed', ('PCB Editor',), [PIC]),
     'window-busy-freed-schematic': ('busy', 'freed', ('Schematic Editor',), [PIC]),
