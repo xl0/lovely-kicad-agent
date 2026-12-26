@@ -97,7 +97,8 @@
   - `check.py`: reads the design by `kc py read.py` (schematic, and the board's footprint fields, which can differ).
   - `volts.py`: volts of nets by their names or `--volts`, joined through 0 Ohm, beads, fuses; name rules copied from the
     review skill's `design.py`.
-  - Where the names don't settle a leadless package, `package.by_pads` compares pin count and size: probable at most.
+  - Where the names don't settle a leadless package, `package.by_pads` compares pin count and size (pads, Fab outline;
+    LGA by outline only): probable at most.
   - The snapshot's stock is two to three months old, and it lacks parts that are on sale. `live.py` asks jlcpcb.com's part
     page for a few picked numbers only (`check --live`: those not in the
     snapshot or short); `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs.

@@ -132,12 +132,17 @@ def parse(name, footprint=False):
     return out
 
 
-def by_pads(package, land):
-    """(probable | unsure, why) by where the footprint's pads are, against a leadless package's pin count and size in the text;
-    `land` [[number, x, y, width, height]]. None where that says nothing: another kind of package, or one without a size."""
+def by_pads(package, land, fab=None):
+    """(probable | unsure, why) by the footprint's pads and Fab outline, against a leadless package's pin count and size in the
+    text; `land` [[number, x, y, width, height]], `fab` [width, height] or None. None where that says nothing: another kind of
+    package, or one without a size."""
     a = parse(package)
-    if not land or a.get('fam') not in ('QFN', 'DFN', 'PQFN') or not a.get('n') or not a.get('body'):
+    if not land or a.get('fam') not in ('QFN', 'DFN', 'PQFN', 'LGA') or not a.get('n') or not a.get('body'):
         return None
+    bodies = a['body'], a['body'][::-1]
+    drawn = fab and any(all(abs(e - s) <= 0.15 for e, s in zip(fab, body)) for body in bodies)
+    # some libraries draw only a pin 1 mark on the Fab layer: no outline
+    outline = f', Fab outline {fab[0]:.3g}x{fab[1]:.3g} mm' if fab and min(fab) > 0.5 else ''
     pads = {}    # number: its box, of all pads that carry it
     for number, x, y, w, h in land:
         x0, y0, x1, y1 = pads.get(number, (x, y, x, y))
@@ -148,19 +153,25 @@ def by_pads(package, land):
     mid = [(min(b[i] for b in pads.values()) + max(b[i + 2] for b in pads.values())) / 2 for i in (0, 1)]
     half = [e / 2 for e in extent(pads.values())]
     middle = [n for n, b in pads.items() if all(abs((b[i] + b[i + 2]) / 2 - mid[i]) < 0.25 * half[i] for i in (0, 1))]
+    if a['fam'] == 'LGA':    # pads under the body in any arrangement: their numbers are counted, and only the outline has a size
+        text = f'{len(pads)} pad numbers{outline or ", no Fab outline"}; the part ({package}) has {a["n"]}, {a["body"][0]:g}x{a["body"][1]:g} mm'
+        if len(pads) == a['n'] and drawn:
+            return 'probable', f'by the pads: {text}: compare with the data sheet'
+        return 'unsure', f'the footprint has {text}'
     signal = [b for n, b in pads.items() if n not in middle]
     if len(signal) < 2:
         return None
     across = extent(signal)
     centres = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in signal]
     pitch = min(math.dist(p, q) for i, p in enumerate(centres) for q in centres[i + 1:])
-    text = (f'{len(signal)} pads{" and one in the middle" if middle else ""}, pitch {pitch:.3g}, {across[0]:.3g}x{across[1]:.3g} mm across; '
+    text = (f'{len(signal)} pads{" and one in the middle" if middle else ""}, pitch {pitch:.3g}, {across[0]:.3g}x{across[1]:.3g} mm across{outline}; '
             f'the part ({package}) has {a["n"]}, {a["body"][0]:g}x{a["body"][1]:g} mm')
-    # the pads end at the body's edge or a little outside, on the sides that have them
-    reach = any(all(e <= s + 1.0 for e, s in zip(across, body)) and any(e >= s - 0.1 for e, s in zip(across, body))
-                for body in (a['body'], a['body'][::-1]))
+    # the size: the pads end at the body's edge or a little outside, on the sides that have them; or the Fab outline has it
+    # (a Fab layer that says otherwise is no proof: libraries draw other things there)
+    within = [body for body in bodies if all(e <= s + 1.0 for e, s in zip(across, body))]
+    size = within and (drawn or any(any(e >= s - 0.1 for e, s in zip(across, body)) for body in within))
     count = len(signal) == a['n'] or not a['ep'] and bool(middle) and len(pads) == a['n']
-    if count and reach and not (a['ep'] and not middle) and not (a.get('pitch') and abs(a['pitch'] - pitch) > 0.02):
+    if count and size and not (a['ep'] and not middle) and not (a.get('pitch') and abs(a['pitch'] - pitch) > 0.02):
         return 'probable', f'by the pads: {text}: compare with the data sheet'
     return 'unsure', f'the footprint has {text}'
 

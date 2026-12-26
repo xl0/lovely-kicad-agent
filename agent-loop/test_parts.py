@@ -94,12 +94,26 @@ class Numbers(unittest.TestCase):
         self.assertEqual(package.by_pads('SON-8-EP(2.5x2.5)', land)[0], 'unsure')
         self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land[:-1])[0], 'unsure')    # no middle pad
         self.assertIsNone(package.by_pads('SOIC-8', land))
+        self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land, [2.5, 2.5])[0], 'probable')
+        self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land, [0.06, 0.06])[0], 'probable')    # a pin 1 mark, no outline
+        self.assertEqual(package.by_pads('SON-10-EP(3.5x3.5)', land)[0], 'unsure')    # the pads end inside
+        self.assertEqual(package.by_pads('SON-10-EP(3.5x3.5)', land, [3.5, 3.5])[0], 'probable')    # the outline has the size
+        # an LGA: four pads and a ring (one pad in the middle of them), and the outline
+        lga = [[str(n), x, y, 0.5, 0.5] for n, (x, y) in enumerate([(-1, -0.8), (-1, 0.8), (1, -0.8), (1, 0.8), (0, 0)], 1)]
+        self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga, [3.5, 2.65])[0], 'probable')
+        self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga, [2.65, 3.5])[0], 'probable')
+        self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga)[0], 'unsure')
+        self.assertEqual(package.by_pads('LGA-6(3.5x2.7)', lga, [3.5, 2.65])[0], 'unsure')
 
     def test_live_page(self):
         body = json.dumps('{"componentModelEn":"INV9","componentCode":"C9","componentName":"x","describe":"a \\"b\\" ROHS",'
-                          '"componentSpecificationEn":"0402","canPresaleNumber":7,"componentLibraryType":"expand"}')[1:-1]
+                          '"componentSpecificationEn":"0402","canPresaleNumber":7,"componentLibraryType":"expand",'
+                          '"prices":[{"componentCode":"C9","startNumber":10,"endNumber":-1,"productPrice":0.5},'
+                          '{"componentCode":"C9","startNumber":1,"endNumber":9,"productPrice":0.75},'
+                          '{"componentCode":"C8","startNumber":1,"endNumber":9,"productPrice":99}]}')[1:-1]
         got = live.read(f'<script>self.__next_f.push([1,"{body}"])</script>', 9)
         self.assertEqual((got['stock'], got['kind'], got['mfr'], got['package'], got['described']), (7, 'extended', 'INV9', '0402', 'a "b" ROHS'))
+        self.assertEqual(got['price'], '1-9:0.75,10-:0.5')
         self.assertIsNone(live.read('<html>blocked</html>', 9))
 
 
@@ -236,7 +250,8 @@ class Commands(unittest.TestCase):
                 if n == 401:
                     yield n, None, 'not answered'
                     return
-                yield n, {'stock': {105: 7000, 999: 2}[n], 'kind': 'extended', 'mfr': 'INV999', 'package': 'SOT-23-5', 'described': 'a thing'}, None
+                yield n, {'stock': {105: 7000, 999: 2}[n], 'kind': 'extended', 'mfr': 'INV999', 'package': 'SOT-23-5', 'described': 'a thing',
+                          'price': '1-9:2,10-:1' if n == 999 else ''}, None
         out, told = check.check(data.Parts(), d, 5, ask=ask)
         out = '\n'.join(out)
         self.assertEqual(asked, [999, 105, 401])    # those the snapshot lacks, then the shortest
@@ -245,8 +260,14 @@ class Commands(unittest.TestCase):
         self.assertIn('not in the snapshot; its page today: short, 5 needed, 2 in stock', out)
         self.assertIn('short by a figure', out)
         self.assertIn('without an answer: C401', out)
-        self.assertIn('$1.51 for one board, $7.55 for 5', out)
-        self.assertIn('Not in the sum, 2 parts', out)
+        self.assertIn('The page gave no price for C105', out)
+        self.assertIn('$3.51 for one board, $17.55 for 5', out)    # C999 at its page's price of 2 for 1 and for 5
+        self.assertIn('from the part page: C999', out)
+        self.assertIn('Not in the sum, 1 part ', out)
+        two = design(U2=('X', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}), U3=('Y', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}))
+        out = '\n'.join(check.check(data.Parts(), two, 5, ask=lambda numbers: ask([999]))[0])
+        self.assertEqual(out.count('a thing'), 1)
+        self.assertIn('the part as said at U2', out)
         out = '\n'.join(check.check(data.Parts(), design(U1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'})), 1)[0])
         self.assertIn('Takes more than a tenth of the stock: C401 1 of 3', out)
 

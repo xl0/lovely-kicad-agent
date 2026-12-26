@@ -38,7 +38,7 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
 - "As good by the data" (BASIC OR CHEAPER): same value and chip size; volts, tolerance, dielectric and power no worse; enough
   stock; basic or preferred, or at least 20 % and $1 cheaper.
 - `?` and "probable" mean just that: an SOIC's width, a QFN's exposed pad, a connector the footprint is only named after.
-  Say so; also "by the pads" (pin count and size only). Compare pads with the data sheet before the order where it matters.
+  Say so; also "by the pads" (pin count and size, of pads or Fab outline). Compare pads with the data sheet before the order where it matters.
 - **Stock is old**, often two to three months, and may be far off either way: say each figure's age. `--live` asks jlcpcb.com,
   one part every 3 s, 10 at most: those `find` and `show` list; in `check` the numbers short or not in the snapshot.
 - "Not in the snapshot" is no verdict. `--live` says stock and what it is: read that text, it is not compared with the design.
