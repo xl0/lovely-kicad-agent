@@ -679,7 +679,8 @@ def lay_open(c, a, d):
             crowded = {n for n, p in wrong.items() if p.status == board_routing_pb2.LMS_NO_ROOM and group & set(beside_it[n])}
             if not crowded or again == 2:
                 break
-            api.remove_items([x for i, x in copper(api).items() if i in free(api, crowded) and i not in before])
+            loose = free(api, crowded) - set(before)
+            api.remove_items([x for i, x in copper(api).items() if i in loose])
             refill(api)
         if len(wrong) > len(best[0]):  # back to the best try
             api.remove_items([x for i, x in copper(api).items() if x.net.name in group and i not in before])
@@ -691,7 +692,7 @@ def lay_open(c, a, d):
     if pairs:
         def turn(gone, laid, k, soft):
             # A zone that a pair cuts is to be joined as well
-            cut_off = {n for n in poured if any(e.net.name == n for e in ratsnest(api))}
+            cut_off = set(poured) & {e.net.name for e in ratsnest(api)}
             text, numbers, _ = job(gone, names - of_groups | cut_off, laid=laid, soft=soft)
             search(k, text, a.seconds / 4, SEEDS if cells(step) <= SMALL else 1)
             return f'{d}/result{k}', numbers
@@ -774,19 +775,20 @@ def lay_open(c, a, d):
 
     kept, cost = set(), {}
     with_twin = lambda nets: nets | {n for p in pairs if nets & set(p) for n in p}
-    if torn() and any(i not in copper(api) for i in before):
+    if torn() and set(before) - set(copper(api)):
         known = collections.Counter({key: len(ms) for key, ms in errors_before.items()}) | collections.Counter({key: len(ms) for key, ms in judged(board).items()})
         lost = collections.Counter(n for n, _ in torn())
-        more = with_twin({x.net.name for i, x in before.items() if i not in copper(api)} & set(lost))
+        up = lambda: {before[i].net.name for i in set(before) - set(copper(api))}  # nets of which something was taken up
+        more = with_twin(up() & set(lost))
         while more:
             kept |= more
             back(kept)
             found = [(n, of) for n, of in in_the_way(known) if n not in kept]
             for n, of in found:
                 cost.setdefault(n, of)
-            more = with_twin({n for n, _ in found} | {n for n, _ in torn() if any(x.net.name == n for i, x in before.items() if i not in copper(api))}) - kept
+            more = with_twin({n for n, _ in found} | {n for n, _ in torn()} & up()) - kept
         if torn() or in_the_way(known):
-            kept = {x.net.name for i, x in copper(api).items() if i not in before} | {x.net.name for i, x in before.items() if i not in copper(api)} | kept
+            kept = {x.net.name for i, x in copper(api).items() if i not in before} | up() | kept
             back()
         elif a.may_move and any(was_open[e.net.name] for e in ratsnest(api) if e.net.name in names):
             state, stay = copper(api), kept - names
@@ -798,7 +800,8 @@ def lay_open(c, a, d):
                 back(to=state)
             else:
                 heed(result, numbers)
-                cost = {n: of for n, of in cost.items() if n in {e.net.name for e in ratsnest(api)}}
+                still = {e.net.name for e in ratsnest(api)}
+                cost = {n: of for n, of in cost.items() if n in still}
                 kept -= {x.net.name for i, x in copper(api).items() if i not in before}
         told.append(f'NO BETTER WAY, so left as they were: {some(sorted(kept & (names | of_pairs | give) - {n for n in names if was_open[n]}))}. The new way left lines open that are joined now: ' +
                     some(f'{n} ({k})' for n, k in sorted(lost.items())))
