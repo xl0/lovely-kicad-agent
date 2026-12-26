@@ -6,6 +6,7 @@
 parked: a pad outside the outline, as of a part beside the board, is told as open and spoils nothing else.
 laid: a line that lies already stays as it is, also with a hop on an inner layer.
 paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
+swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
 import os
@@ -68,6 +69,35 @@ def off_the_paste():
         check(f'the hole of a via beside a pad with paste, {what}', not code and len(vias) == 1 and least <= hole[0] <= most and not any(w[0] == 'open' for w in lines), f'{[round(h, 3) for h in hole]} mm from it')
 
 
+def swapped():
+    def passes(result, pads, at, radius):
+        """Places on tracks that are too near to another of these pads than the net's own"""
+        return [(w[1], p) for w in result if w[0] == 'track' for p in pads if p != at[w[1]] for k in range(41)
+                if math.dist(p, [float(a) + (float(b) - float(a)) * k / 40 for a, b in zip(w[4:6], w[6:8])]) < radius + 0.2 + 0.1 - 0.01]
+    # Four lines to a row of pads: each takes one
+    pads = [(15, y) for y in (6, 8, 10, 12)]
+    nets = [f'net {90 + k} 0 pad{k}' for k in range(4)]
+    lines = [*head(20, 1), *nets, *(f'net {n} 0 N{n}' for n in range(1, 5)), *(f'obs {90 + k} 1 b t 0.2 1 {x} {y}' for k, (x, y) in enumerate(pads))]
+    for n in range(1, 5):
+        lines += [pad(n, 1, 3, 2 + 3 * n), f'swap {n} 90 93', *(f'term {n} 2 1 {x} {y} 0' for x, y in pads)]
+    code, _, result, _ = run(lines, 'seconds=3', 'tidy=1')
+    ends = {str(n): {p for w in result if w[0] == 'track' and w[1] == str(n) for p in pads for q in (w[4:6], w[6:8]) if math.dist(p, map(float, q)) < 0.05} for n in range(1, 5)}
+    check('nets that may choose take a pad each', not code and not any(w[0] == 'open' for w in result) and all(len(e) == 1 for e in ends.values()) and len(set.union(*ends.values())) == 4, ends)
+    # Two pads through the board and two lines, on a layer each: not both to the nearer one
+    pads = [(12, 10), (16, 10)]
+    code, _, result, _ = run([*head(20, 2), *nets, *(f'obs {90 + k} 3 b t 0.4 1 {x} {y}' for k, (x, y) in enumerate(pads)),
+                              *(x for n in (1, 2) for x in (f'net {n} 0 N{n}', pad(n, 1, 3, 10).replace(f'term {n} 1 1', f'term {n} 1 {n}'), f'swap {n} 90 91', *(f'term {n} 2 3 {x} {y} 0' for x, y in pads)))], 'seconds=2', 'tidy=1')
+    ends = [{p for w in result if w[0] == 'track' and w[1] == str(n) for p in pads for q in (w[4:6], w[6:8]) if math.dist(p, map(float, q)) < 0.05} for n in (1, 2)]
+    check('  a pad through the board is one on all layers', not code and not any(w[0] == 'open' for w in result) and sorted(map(len, ends)) == [1, 1] and ends[0] != ends[1], ends)
+    # Two pads one right behind the other, what is around them touches; walls leave no way but past the first one, 0.5 mm from its middle: 0.1 too near
+    pads, walls = [(12, 10), (12.7, 10)], [f'obs 0 1 b 0 0 4 11 {a} 20 {a} 20 {b} 11 {b}' for a, b in ((0, 9.8), (10.66, 20))]
+    two = [x for n in (1, 2) for x in (f'net {n} 0 N{n}', pad(n, 1, 3, 7 + 2 * n), f'swap {n} 90 93', *(f'term {n} 2 1 {x} {y} 0' for x, y in pads[:n]))]
+    for what, there, still in ('a way round', [], 0), ('none', walls, 1):
+        code, _, result, _ = run([*head(20, 1), *nets, *(f'obs {90 + k} 1 b t 0.3 1 {x} {y}' for k, (x, y) in enumerate(pads)), *two, *there], 'seconds=2', 'tidy=1')
+        at = {str(n): next((p for w in result if w[0] == 'track' and w[1] == str(n) for p in pads for q in (w[4:6], w[6:8]) if math.dist(p, map(float, q)) < 0.05), None) for n in (1, 2)}
+        check(f'  and none passes over another pad to its own: {what}', not code and sum(w[0] == 'open' for w in result) == still and not (near := passes(result, pads, at, 0.3)), (at, near, [w[2:] for w in result if w[0] == 'laid']))
+
+
 def laid_already():
     way = [(4, 5, 0, 8, 5, 0), (8, 5, 0, 8, 5, 3), (8, 5, 1, 8, 9, 1), (8, 9, 1, 12, 9, 1), (12, 9, 0, 12, 9, 3), (12, 9, 0, 16, 9, 0)]  # x, y, layer: not the shortest
     text = [*head(20, 4), 'net 1 0 ONE', 'net 2 0 TWO', pad(1, 1, 4, 5), pad(1, 2, 16, 9), pad(2, 1, 4, 14), pad(2, 2, 16, 14)]
@@ -99,6 +129,7 @@ def in_time():
 
 parked()
 off_the_paste()
+swapped()
 laid_already()
 in_time()
 print(f'{failed} failed')

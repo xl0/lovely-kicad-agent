@@ -45,6 +45,24 @@ On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole:
 Without `--planes` the inner layers that the board declares as power planes get no tracks, and those that zones mostly fill are dear.
 The answer says which, and how much went there all the same.
 
+## Pads that may be exchanged: an FPGA's balls, a connector's pins
+
+Lines to a dense part mostly fail by the order they arrive in, not for want of room. Where the nets may take other pads, say so:
+
+    kc route 'D*' 'CLK*' --swap U3                     # those of them that are on U3 exchange their pads among each other
+    kc route 'D*' 'CLK*' --swap 'U3:D*=A*,B*,C7'       # only D*, and among these pads: their own, and those of no net
+    kc route 'D*' 'CLK*' --swap 'U3:D*' 'U3:CLK*' --fix D5 B12     # two groups, each for itself; D5 keeps its pad, B12 its net
+    kc route 'D*' 'CLK*' --swap 'U3:D*' --series 'R6*'             # resistors between U3 and the lines: the plan puts them beside U3
+    kc route 'D*' --swap 'U3:D*' --plug GND 1V2                    # nets whose pads on U3 get their vias first; default: those with a zone
+                                                                   # on another layer. `share one`, `NO PLACE`: told
+
+Which pads can take which signal the board does not know: ask, or read the data sheet (banks and their voltage, clock inputs, pairs,
+configuration pins), and make each such set a group of its own. Pairs, `--match`, `--may-move`: not in the same plan.
+Name all lines that have to come out from under the part, and give it time (`--seconds 300` for a hundred lines).
+
+The plan has the list (`swap.csv`: pad, net, what it had) and the tracks for it. Nothing in the schematic changes: show the person the list. If they
+agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: until the board's pads have these nets it refuses and names them.
+
 ## Reading the answer
 
 - `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.
@@ -69,6 +87,7 @@ The answer says which, and how much went there all the same.
 - `the grid is ...`: tracks and vias lie on a grid of 0.1 mm, 0.05 on small boards. Between the pads of a BGA a via has some 0.03 mm of play: if the part
   is turned by 45 degrees, or has an odd pitch, the grid is made to fit it. Parts that it does not fit are named: with `only 69 of 225 places`
   most of their inner pads can't be reached. Turn or move that part (square on, its pads at multiples of 0.05 mm), or lay its lines in a plan of their own (`--at`).
+  What lies on such a grid only a plan with the same grid can move (`could not be moved ... not on the router's grid`): name a net of that part too.
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.
 - "rules that ... were kept to everywhere": KiCad can't tell where they hold, so nothing was laid nearer anywhere.
 - "rules that the router does not go by": errors by these are to be expected. Look at each: move a part, or lay that line by hand.

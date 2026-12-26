@@ -98,6 +98,9 @@
     (`shut_in`), now and as it was. On boards over `SMALL` it can't in time: there a pad without such a place before is left out.
     If the new lines closed some in, all is laid once more with these nets taking part, and their copper left away.
     Not from the start: that costs the others vias where nothing was wrong.
+    `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
+    to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
+    The copy's pads get the nets, and the rest goes on as always.
     `fitted` lays the router's grid through a BGA whose places for vias the usual one misses (45 degrees, odd pitches).
     The router keeps to its seconds (`stopAt` in `router.cpp`, looked at within each search): what is laid stays, a net whose turn did
     not come is `no-time`, tried again in the next round and told. A search that gets long looks back from its goal (`shutIn`): a pad

@@ -103,7 +103,7 @@ one block; for the next one read it again or give its reference.
   the first schematic edit
 - [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync, net classes, stackup, own footprints. Likewise for the board
 - [references/routing.md](references/routing.md): `kc route 'SPI_*'` plans tracks for open lines, with a rule check and a picture;
-  `--apply N` puts the plan on the open board as one undo step
+  `--apply N` puts the plan on the open board as one undo step; `--swap U3`: the lines choose among an FPGA's balls themselves
 - [references/placing.md](references/placing.md): `kc place --new` plans places for parts, `--at U3` for those that belong to U3: roles from the netlist,
   what repeats placed alike, routed as a proof; `--apply N` as with routes
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad

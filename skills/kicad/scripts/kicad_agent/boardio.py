@@ -193,7 +193,7 @@ def shape_lines(shape):
     raise ValueError(f'shape {kind}')
 
 
-def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None, through=(0, 0)):
+def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None, through=(0, 0), as_net=None):
     """The text the router reads, the nets by number, and how many connections are open.
 
     planes: copper layers that take no tracks. only: names of nets to lay; a net with a zone that is whole now is joined again
@@ -201,7 +201,8 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     no new copper outside. through: a place on the grid. laid: (name, corners) of an earlier result. widths: (net with *, mm), the last that fits holds. rules: Rules, if
     they were read before. soft: groups of nets, pairs mostly, whose tracks may be crossed where there is no other way: the result then has
     `crossed`, the number of the group, a place, and for which nets; it has to be taken up. window: x0, y0, x1, y1 in mm, the router sees no more of the board,
-    and of a net only the pieces that reach in there."""
+    and of a net only the pieces that reach in there. as_net: {id of a pad: the number it goes by}, one of no net of the board: `kc route --swap` tells
+    the router who may end there."""
     tracks, vias = ([x for x in items if x.id.value not in gone] for items in (board.get_tracks(), board.get_vias()))
     layers = [x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')]
     layers.sort(key=lambda x: (x == bt.BL_B_Cu, x))
@@ -419,15 +420,15 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     items = {}
     for k, pad in enumerate(pads):
         drill, key = pad.padstack.drill.diameter, key_of[k]
+        net = (as_net or {}).get(pad.id.value) or (number.get(pad.net.name, 0) if pad.proto.type != bt.PT_NPTH else 0)
         if drill.x:
             w, h, a = drill.x / MM, (drill.y or drill.x) / MM, math.radians(pad.padstack.angle.degrees)
             at, long = (pad.position.x / MM, pad.position.y / MM), abs(w - h) / 2
             u, v = (long * math.cos(a), -long * math.sin(a)) if w > h else (long * math.sin(a), long * math.cos(a))
             what = kind_of(PAD if where[key] else HOLE, pad)
             out.append(f'hole {at[0]} {at[1]} {max(w, h) / 2} {to_hole(what)}')
-            put(number.get(pad.net.name, 0) if pad.proto.type != bt.PT_NPTH else 0, range(len(layers)), 'b', what, min(w, h) / 2,
+            put(net, range(len(layers)), 'b', what, min(w, h) / 2,
                 [(at[0] - u, at[1] - v), (at[0] + u, at[1] + v)] if long else [at], hole=True)
-        net = number.get(pad.net.name, 0) if pad.proto.type != bt.PT_NPTH else 0
         shapes_ = polygons[key]
         for i, p in shapes_.items():
             core, r = exact(pad, layers[i], p)

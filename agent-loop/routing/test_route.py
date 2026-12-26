@@ -4,6 +4,7 @@
     KICAD_AGENT_PREFIX=dist/NAME test_route.py [--source KICAD_SOURCE_TREE]"""
 import argparse
 import collections
+import csv
 import glob
 import json
 import os
@@ -109,11 +110,22 @@ class Walled(Project):
         self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
 
 
+GIVE = '''
+import csv
+from kipy.board_types import Pad
+nets, new = {n.name: n for n in pcb.api.get_nets()}, {r['pad']: r['net'] for r in csv.DictReader(open(sys.argv[2]))}
+part = pcb.part(sys.argv[1]).item
+for p in part.definition.items:
+    if isinstance(p, Pad) and p.number in new: p.net = nets[new[p.number]]
+pcb.api.update_items([part])
+'''
+
+
 class Dense(Project):
     """Of synth.py: lines into a BGA"""
-    def __init__(self):
-        self.dir = f'{TMP}/synth'
-        subprocess.run([sys.executable, f'{ROOT}/agent-loop/routing/synth.py', self.dir, '--parts', '60', '--disc', '38'], check=True, capture_output=True)
+    def __init__(self, *more):
+        self.dir = f'{TMP}/synth{"".join(more)}'
+        subprocess.run([sys.executable, f'{ROOT}/agent-loop/routing/synth.py', self.dir, '--parts', '60', '--disc', '38', *more], check=True, capture_output=True)
         self.pro = f'{self.dir}/synth.kicad_pro'
         self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
 
@@ -328,6 +340,43 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
         check('  and what is laid on it breaks no rule', plan and not plan['errors'], out)
     dense.kc('stop', '--discard')
 
+    # Lines to a BGA in a random order, which may exchange their balls; four of the resistors in them stand beside the board
+    any_order = Dense('--shuffle')
+    any_order.kc('start', '--convert')
+    any_order.py("\nwith pcb.edit('Aside') as e:\n    for k in range(4): e.move(f'RD{k}', to=(230 + 3 * k, 60))")
+    lines = 'D*', 'CLK*', 'MCLK*'
+    for what, why in (('U9',), "no part 'U9'"), (('U1:GND',), 'none of the nets to lay'), (('U1:D1=T99',), 'no pad T99'), (('U1:D1,D2=T1',), '2 nets for 1 pads'), (('U1:D1=G7',), 'not to be exchanged'), \
+            (('U1:D*', '--series', 'C1'), 'not between'), (('U1:D*', '--again'), 'goes with none of'):
+        code, out = any_order.kc('route', *lines, '--swap', *what)
+        check(f'--swap {" ".join(what)}: refused', code and why in out, out)
+    # Two ground balls have their via already, D17 a piece of track
+    any_order.py('''
+from kicad_agent.route import lattice
+_, index, *_ = lattice(pcb.part('U1'))
+corners = [(p, index[i + 1, j + 1]) for (i, j), p in index.items() if p.net == 'GND' and all((q := index.get((i + a, j + b))) and q.net in ('GND', '1V2', '3V3') for a in (0, 1) for b in (0, 1))]
+d17 = next(p for p in index.values() if p.net == 'D17')
+with pcb.edit('Begun') as e:
+    for p, q in corners[:1] + corners[-1:]:
+        middle = tuple((a + b) / 2 for a, b in zip(p.at, q.at))
+        e.via(middle, net='GND')
+        e.track(str(p), middle)
+    e.track(str(d17), (d17.at[0], d17.at[1] + 0.3))''')
+    code, out = any_order.kc('route', *lines, '--swap', 'U1:D*')
+    check('--swap: a line with a piece of track at its ball is named', code and 'tracks lie at U1.' in out and '(D17)' in out, out)
+    code, out, plan, d = any_order.route(*lines, '--seconds', '40', '--swap', 'U1:D*', '--fix', 'D29', 'D17', '--series', 'RD?')
+    listed = {r['pad']: r['net'] for r in csv.DictReader(open(f'{d}/swap.csv'))} if d else {}
+    check('--swap: every line, each on a pad of its own, and no error', not code and plan and not plan['open'] and not plan['errors'] and set(listed.values()) >= {f'D{k}' for k in range(29) if k != 17} and len(set(listed.values())) == len(listed), out)
+    check('  --fix: that net has its pad still', listed.get(k29 := any_order.py('\nprint(next(p.number for p in pcb.part("U1").pads if p.net == "D29"))').split()[-1], 'D29') == 'D29', (k29, listed))
+    supplies = re.search(r'U1, vias for .*: (\d+) pads have one each(?:, (\d+) pairs)?', out)
+    check('  each supply ball that had no via has one, or shares it with a neighbour', supplies and int(supplies[1]) + 2 * int(supplies[2] or 0) == 98 and 'NO PLACE' not in out, out)
+    where = f"\nprint({{p.ref: p.at for p in pcb.parts() if p.ref in {[f'RD{k}' for k in range(4)]}}})"
+    aside = any_order.py(where)
+    code, out = any_order.kc('route', '--apply', os.path.basename(d or '0'))
+    check('  --apply before the pads have these nets: refused, and why', code and 'have not the nets yet' in out and any_order.py(where) == aside, out)
+    any_order.py(GIVE, 'U1', f'{d}/swap.csv')
+    code, out = any_order.kc('route', '--apply', os.path.basename(d or '0'))
+    check('  then it goes on the board as planned, the resistors too', not code and 'as the plan said' in out and any_order.py(where) != aside, out)
+    any_order.kc('stop', '--discard')
     fenced = Fenced()
     fenced.kc('start', '--convert')
     numbers = fenced.py(MANY_AT_ONCE)

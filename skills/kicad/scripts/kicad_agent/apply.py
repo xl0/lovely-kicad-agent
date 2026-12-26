@@ -15,6 +15,7 @@ import uuid
 
 from kipy.board_types import Via
 from kipy.errors import ConnectionError
+from kipy.geometry import Angle, Vector2
 from kipy.proto.board import board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as ec
 from kipy.proto.common.types.base_types_pb2 import KIID
@@ -43,6 +44,11 @@ def apply(s, number, anyway=False):
         raise Problem(f'plan {number} is from an older kc: make it anew')
     with open(f'{d}/edits.pb', 'rb') as f:
         old, new = ec.ApplyEdits.FromString(f.read()).as_read
+    if swap := plan.get('swap'):
+        now = {p.number: p.net for p in s.pcb.part(swap['part']).pads}
+        if other := [f'{k} has {now.get(k) or "no net"}, not {n}' for k, n in swap['nets'].items() if now.get(k) != n]:
+            raise Problem(f'nothing done: {len(other)} pads of {swap["part"]} have not the nets yet that plan {number} gives them: {some(other, FEW)}. Change them in the '
+                          f'schematic by {d}/swap.csv, then `kc sync`, then this again')
     if not plan['new'] and not plan['removed']:
         raise Problem(f'plan {number} has laid nothing')
     if (worse := [f'{n} ({still - was})' for n, (was, still) in plan['nets'].items() if still > was]) and not anyway:
@@ -108,6 +114,12 @@ def sent(api, plan, old, new, message, step, revision=''):
     read = ec.ItemsAsRead(items=as_there(api, old.items))
     read.header.document.CopyFrom(api.document)
     edits = [e for e, m in ((remove, old), (create, new)) if m.items]
+    if moves := (plan.get('swap') or {}).get('moves'):  # parts in series, before the tracks that lead to them
+        there = api.get_items_by_id([KIID(value=i) for i in moves])
+        for f in there:
+            _, x, y, angle = moves[f.id.value]
+            f.position, f.orientation = Vector2.from_xy(round(x * 1e6), round(y * 1e6)), Angle.from_degrees(angle)
+        edits.insert(0, api.update_command(there))
 
     def send():
         return api.apply_edits(edits, message, [read] if old.items else [], refill_zones=True, id=step, unchanged_since=revision)

@@ -21,6 +21,7 @@ import time
 
 from . import session as sessions
 from .children import end_with_us, start
+from .schematic import natural
 from .session import PCB, PREFIX, Problem
 
 ROUTER = f'{PREFIX}/bin/kicad-router'
@@ -269,21 +270,30 @@ def area(p):
     return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:] + p[:1]))) / 2
 
 
-def via_places(part, rules, layers):
-    """(pitch, places) between four pads each of a part with a grid of pads (a BGA), where a via has little play: [(x, y, how far off its middle may
-    be, mm)]. None if it is no such part"""
-    a, pads = math.radians(part.angle), [p for p in part.pads if p.at]
-    turned = {(round((x * math.cos(a) - y * math.sin(a)), 3), round((x * math.sin(a) + y * math.cos(a)), 3)): p for p in pads for x, y in (p.at,)}
+def lattice(part):
+    """(pitch, {(column, row): pad}, from the part's frame to the board, back) of a part with a grid of pads, as a BGA; None if it is no such part"""
+    a = math.radians(part.angle)
+    back = lambda x, y: (x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a))
+    to = lambda u, v: (u * math.cos(a) + v * math.sin(a), v * math.cos(a) - u * math.sin(a))
+    turned = {tuple(round(v, 3) for v in back(*p.at)): p for p in part.pads}
     us, vs = (sorted({q[k] for q in turned}) for k in (0, 1))
     if len(us) < 4 or len(vs) < 4:
         return None
     pitch, across = (min((b - a for a, b in zip(s, s[1:]) if b - a > 0.05), default=0) for s in (us, vs))
     if not pitch or abs(pitch - across) > 0.005:
         return None
-    index = {(round((u - us[0]) / pitch), round((v - vs[0]) / pitch)): p for (u, v), p in turned.items()}
-    groups = {rules.group[p.net] for p in pads if p.net}
+    return pitch, {(round((u - us[0]) / pitch), round((v - vs[0]) / pitch)): p for (u, v), p in turned.items()}, to, back
+
+
+def via_places(part, rules, layers):
+    """(pitch, places) between four pads each of a part with a grid of pads, where a via has little play: [(x, y, how far off its middle may
+    be, mm)]. None if it is no such part"""
+    if not (found := lattice(part)):
+        return None
+    pitch, index, *_ = found
+    groups = {rules.group[p.net] for p in part.pads if p.net}
     layer = layers[0 if part.side == 'front' else -1]
-    region = next((k for k, (on, lines, _) in enumerate(rules.regions) if layer in on and inside(lines[0], pads[0].at)), None)
+    region = next((k for k, (on, lines, _) in enumerate(rules.regions) if layer in on and inside(lines[0], part.pads[0].at)), None)
     size = [rules.size(g, layer, region).via_diameter for g in groups]
     via = min(((x.min if region is not None else 0) or x.opt or x.min for x in size), default=0) / MM  # a region's least one is there to be used
     out = []
@@ -292,8 +302,7 @@ def via_places(part, rules, layers):
         if all(four):
             gap = min(rules.row(NEW_VIA, g, (PAD, rules.group.get(p.net, 0), None), layer, region)[0] or 0 for g in groups for p in four)
             half = max(shape[1] if (shape := simple(p.item, layer)) else 0 for p in four)  # a round pad's radius
-            play = pitch / math.sqrt(2) - half - via / 2 - gap
-            out.append((sum(p.at[0] for p in four) / 4, sum(p.at[1] for p in four) / 4, play))
+            out.append((sum(p.at[0] for p in four) / 4, sum(p.at[1] for p in four) / 4, pitch / math.sqrt(2) - half - via / 2 - gap))
     return (pitch, out) if len(out) >= 9 and max(o[2] for o in out) >= 0 else None
 
 
@@ -522,11 +531,40 @@ def lay_open(c, a, d):
                 f.writelines(' '.join(w) + '\n' for w in result)
         return result
 
+    exchange, moved_to = None, {}
+    if a.swap:
+        from .swap import Swap, asked as exchanged
+        if a.pairs or a.match or a.again or a.may_move or a.inside:
+            raise Problem('--swap goes with none of --pairs, --match, --again, --may-move and --inside: lay the rest in a plan of its own afterwards')
+        groups_, part = exchanged(a.swap, a.fix, names, parts)
+        series = [p for r, p in parts.items() if any(fnmatch.fnmatchcase(r, x) for x in a.series)]
+        if a.series and not series:
+            raise Problem(f'--series: no part {some(a.series)} on the board')
+        plugged = matching(a.plug, every) if a.plug else {z.net.name for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name and rules.layers[0 if part.side == 'front' else -1] not in z.layers} - names
+        threads = a.threads or max(1, len(os.sched_getaffinity(0)) // 2)
+        fit = int(os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2 / (200 * cells(step)))  # so many tries have room in memory
+
+        def best(name, text, share, many, tidy, *more):
+            seeds = max(1, min(threads if many else SEEDS if cells(step) <= SMALL else threads // 7, fit))
+            return search(f'-{name}', text, a.seconds * share, seeds, f'seconds={(0.9 - tidy) * share * a.seconds:.0f}', f'tidy={tidy * share * a.seconds:.0f}', *more)
+        exchange = Swap(board, groups_, part, names, {p.net for p in part.pads} & plugged, series, rules, rules.layers, lattice, lambda nets, as_net: job(nets=nets, as_net=as_net)[0], best)
+        moved_to = exchange.run()
+        exchange.give()
+        refill(api)
+        parts = {p.ref: p for p in board.parts()}
+        pads, edges, rules = [p for part in parts.values() for p in part.pads], ratsnest(api), Rules(api, rules.layers)
+        was_open = collections.Counter(e.net.name for e in edges)
+        told += exchange.told(moved_to)
+
     errors_before, before = judged(board), copper(api)
     if bad := [m for ms in errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
         raise Problem(f'the board outline is malformed ({bad[0].description} at {bad[0].position.x_nm / 1e6:.2f},{bad[0].position.y_nm / 1e6:.2f}): a plan on it '
                       'would be checked against nothing. Mend it first, `kc drc` says where')
     gone, laid = free(api, names | of_pairs, within) if a.again else set(), []
+    if exchange:
+        laid = exchange.paths
+        api.create_items(exchange.items())
+        refill(api)
     if give:
         may = free(api, give)
         give -= {x.net.name for i, x in before.items() if x.net.name in give and i not in may}
@@ -908,7 +946,14 @@ def lay_open(c, a, d):
         lines.append('on the open board the meanders will be plain tracks, not tuning patterns that KiCad can change')
     # What `--apply` needs: the items as KiCad gave them, and what was open and wrong before and after
     edits = editor_commands_pb2.ApplyEdits(as_read=[api.as_read(removed), api.as_read(new)]).SerializeToString()
-    return lines, dict(edits=edits, seconds=min(FILLED), names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
+    swapped = dict(part=exchange.part.ref, nets=exchange.nets_at, moves={parts[r].item.id.value: (r, *at) for r, at in moved_to.items()}) if exchange else None
+    if exchange:
+        was = {p.number: p.net for p in exchange.pads}
+        with open(f'{d}/swap.csv', 'w') as f:
+            f.write('pad,net,was\n' + ''.join(f'{k},{n},{was[k]}\n' for k, n in sorted(exchange.nets_at.items(), key=lambda i: natural(i[0]))))
+        lines.append(f'The list as a table: {d}/swap.csv. Nothing in the schematic is changed: give these pads of {exchange.part.ref} these nets there, then `kc sync`. '
+                     'Only then does --apply take this plan')
+    return lines, dict(edits=edits, swap=swapped, seconds=min(FILLED), names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
                        wrong=[wrong_in(errors_before), wrong_in(errors_after)], picture=picture(c, new, left, names, box, f'{d}/plan'),
                        errors=errors, open=lines_left, new=[x.id.value for x in new], removed=[x.id.value for x in removed])
 
