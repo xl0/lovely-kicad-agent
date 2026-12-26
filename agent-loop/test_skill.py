@@ -1116,6 +1116,12 @@ def six_layers(out):
         run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
         run.says('a part moved onto copper of others', run.kc('py', stdin=VIA_PUSHED), '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         run.says('a new outline names what is beyond it', run.kc('py', stdin=VIA_NARROWER), "! beyond the board's edge or too near to it: ", 'pad H103.1 (GND) at ')
+        run.kc('stop', '--discard')
+        for path in [f'{d}/{f}' for d, _, files in os.walk(f'{directory}/files') for f in files if f.endswith('.kicad_sch')]:
+            os.remove(path)
+        run.kc('start')
+        run.kc('py', stdin=VIA_NARROWER)
+        run.says('a project that is only a board can be saved', run.kc('save'), 'board: saved')
     finally:
         run.kc('stop', '--discard', code=None)
         shutil.rmtree(directory)

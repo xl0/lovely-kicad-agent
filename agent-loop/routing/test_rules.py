@@ -56,7 +56,8 @@ pcb.api.remove_items(items)
 pcb.refill()
 print(len(items))''')
         assert not code and int(out.split()[-1]), out
-        self.kc('save')
+        code, out = self.kc('save')
+        assert not code, out
         self.kc('stop')
 
     def kc(self, *arguments, text=None):

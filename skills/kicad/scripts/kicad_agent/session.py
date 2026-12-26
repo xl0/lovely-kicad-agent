@@ -467,9 +467,11 @@ class Session:
         return [self._document(kind) for kind in (SCH, PCB) if os.path.exists(self.project + SUFFIX[kind])]
 
     def opened(self):
-        """Those of them that are open."""
+        """Those of them that are open. Without a window KiCad says so of a schematic that the project does not have, too"""
         found = []
         for kind in (SCH, PCB):
+            if not os.path.exists(self.project + SUFFIX[kind]):
+                continue
             try:
                 self.client.get_open_documents(kind)
             except ApiError:
