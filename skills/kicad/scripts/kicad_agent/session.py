@@ -33,7 +33,7 @@ from kipy.common_types import Commit
 from kipy.errors import ApiError, ConnectionError
 from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import editor_commands_pb2
-from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
+from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType, TitleBlockInfo
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
@@ -512,6 +512,28 @@ class Session:
                     self._rules_told = True
                     rules_meanwhile(self.project)
         return self._documents[kind]
+
+    def net_settings(self):
+        """The project's net classes and the assignments to them, as KiCad has them: to compare. None if a script has ended
+        that KiCad. No editor is needed, or opened."""
+        if not listens(self.socket):
+            return None
+        project = self.client.get_project(self.client.get_open_documents(DocumentType.DOCTYPE_PROJECT)[0])
+        assigned = project.get_net_class_assignments()
+        return [[x.proto for x in xs] for xs in (project.get_net_classes(), assigned.assignments, assigned.pattern_assignments)]
+
+    def mark_unsaved(self):
+        """Has a change of the project's net settings saved. KiCad does not count it as one of any document, so nothing would
+        write the project file: a document's title block, set to what it is, counts, and saving it writes the project too."""
+        document = next(d for d in reversed(self.documents()) if not d.read_only())  # the board, if there is one
+        try:
+            block = document._ask(editor_commands_pb2.GetTitleBlockInfo(), TitleBlockInfo)
+            document._ask(editor_commands_pb2.SetTitleBlockInfo(title_block=block), Empty)
+        except (ApiError, Busy) as e:
+            raise Problem(f'net classes or their assignments changed, but the {document.name} could not be marked unsaved, so `kc save` would '
+                          f'not write them: {e}. When that is over: `session.mark_unsaved()` in `kc py`') from None
+        print(f"(net classes or their assignments changed: they are in the project file, which is written with the {document.name}, "
+              'now unsaved)', file=sys.stderr)
 
     def libraries(self, kind='symbol'):
         """The nicknames of the 'symbol' or 'footprint' libraries."""

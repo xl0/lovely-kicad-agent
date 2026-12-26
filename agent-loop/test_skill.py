@@ -1274,6 +1274,14 @@ def sheet_twice(out):
     return run
 
 
+CLASS = """
+project = pcb.api.get_project()
+power = next(c for c in project.get_net_classes() if c.name == 'POWER')
+power.track_width = 612000
+project.set_net_classes([power])
+"""
+
+
 def headless(out):
     run, directory = scratch(PROJECT, out, True)
     files = run.files
@@ -1327,7 +1335,13 @@ def headless(out):
         run.says('stopped', run.kc('status'), 'not open')
         run.kc('start')
         run.says('and it was saved', run.kc('describe', 'C8'), '100n', 'Capacitor_SMD', '1 /pic_sockets/VCC_PIC')
+        run.says('a net class that a script changes is told', run.kc('py', stdin=CLASS), 'net classes or their assignments changed')
+        run.says('it is unsaved', run.kc('status'), 'board: unsaved: changes through the API')
+        run.says('stop keeps it', run.kc('stop', code=1), 'unsaved edits in board')
+        run.kc('save')
         run.kc('stop')
+        pro = files[1].removesuffix('.kicad_pcb') + '.kicad_pro'
+        run.check('and the project file has it', '"track_width": 0.612' in text(pro), text(pro)[:300])
         for path, version in zip(files, (20260306, 20260206)):  # as KiCad 10 writes them
             old = re.sub(r'\(version \d+\)', f'(version {version})', text(path), count=1)
             with open(path, 'w') as f:

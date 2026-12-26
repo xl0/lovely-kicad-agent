@@ -307,6 +307,7 @@ def run(a):
                  'describe': lambda t: print('\n'.join(facts.describe(s, t))), **{('sch' if d.name == 'schematic' else 'pcb'): d for d in s.documents()}}
         sys.argv = [a.file, *a.arguments]
         script = 'stdin' if a.file == '-' else a.file
+        net_settings = s.net_settings()
         try:
             exec(compile(source, script, 'exec'), names)
         except SystemExit:
@@ -322,6 +323,9 @@ def run(a):
             told.stack = traceback.StackSummary.from_list(f for f in frames[1:] if inner or f.filename == script)
             print(''.join(told.format()), end='', file=sys.stderr)
             return 1
+        finally:  # also of a script that failed half way
+            if s.net_settings() not in (None, net_settings):
+                s.mark_unsaved()
     return 0
 
 

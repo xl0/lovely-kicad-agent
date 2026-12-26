@@ -56,6 +56,8 @@ Ordered by how much it would help. Seen with our KiCad of 24 December. What the 
 - **Read-only documents** (coming on `files`): the skill wants the state readable at any time, not only from a refused write,
   and a request that converts a document that is already open. [It reads the format from the files; `Document.read_only`.]
 - **The process id in lock files**, to tell a crashed KiCad from a running one.
+- **Net classes and assignments set by a client as an unsaved change**: `onNetSettingsChanged` of the board and schematic handlers
+  marks nothing, so a save by the flag, autosave and a server's quit pass them by. [`kc py` sets the title block to what it is.]
 
 ## Bugs met
 

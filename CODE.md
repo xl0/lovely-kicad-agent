@@ -59,6 +59,8 @@
   as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.
+  `SetNetClasses` and `SetNetClassAssignments` mark no document modified: `kc py` compares both before and after the script and
+  sets the board's title block to what it is (`Session.mark_unsaved`), so that saving writes the `.kicad_pro`.
   What others did since the last `kc` is told by `session.meanwhile` (KiCad's `GetChangesSince`), its mark in `seen-*.json` there.
   The project's `.kicad_dru` and the rules in its `.kicad_pro` (net classes, board and ERC settings, not what KiCad writes there on
   every save) are noted there by hash too (`rules_meanwhile`): a change is told once. `kc status` waits for nothing (`running(0)`);
