@@ -24,6 +24,17 @@ def value(p):
     return p['value'] or '(no value)'
 
 
+def far_off(d, at, cap, net):
+    """'9.2mm', and how the copper goes there where that is another matter: '9.2mm (copper: 31mm, 1 via)'"""
+    if not (w := d.way(*at, cap, net)):
+        return ''
+    _, straight, way = w
+    vias = way and way[1] and f', {way[1]} via{"s" * (way[1] > 1)}' or ''
+    if way and way[2]:
+        return f'{straight:.1f}mm (copper: {way[0]:.1f}mm{vias} and the area on {"+".join(way[2])})' if straight > 2 else f'{straight:.1f}mm'
+    return f'{straight:.1f}mm' + (f' (copper: {way[0]:.1f}mm{vias})' if way and way[0] > straight + 2 else '')
+
+
 def on_net(d, net, at=None):
     """What is on a net but the pin `at` (ref, number): 'R32 10k>+3V3, U5.14 SDA'; of capacitors to ground how far from there."""
     told = []
@@ -34,8 +45,8 @@ def on_net(d, net, at=None):
         p, far = d.parts[r], d.other(r, net)
         if far and p['kind'] in ('R', 'C', 'L', 'FB', 'D', 'F'):
             mark = f'({q["name"]})' if p['kind'] == 'D' and q['name'] not in ('', q['num']) else ''
-            mm = d.distance(at, r, net) if at and p['kind'] == 'C' and is_ground(far) else None
-            told.append(f'{r}{mark} {value(p)}>{d.name(far)}' + (f' {mm:.1f}mm' if mm is not None else ''))
+            mm = far_off(d, at, r, net) if at and p['kind'] == 'C' and is_ground(far) else ''
+            told.append(f'{r}{mark} {value(p)}>{d.name(far)}' + (f' {mm}' if mm else ''))
         elif r in refs and not q['name']:
             told.append(f'.{q["num"]}')
         else:
@@ -45,10 +56,10 @@ def on_net(d, net, at=None):
 
 
 def near_capacitors(d, ref, num, net):
-    found = [(d.distance((ref, num), c, net), c, farads(d.parts[c]['value'])) for c, _, far in d.capacitors(net) if far and is_ground(far)]
-    placed = sorted((f for f in found if f[0] is not None), key=lambda f: f[0])[:3]
+    found = [(d.way(ref, num, c, net), c, farads(d.parts[c]['value'])) for c, _, far in d.capacitors(net) if far and is_ground(far)]
+    placed = sorted((f for f in found if f[0] is not None), key=lambda f: f[0][:2])[:3]
     if placed:
-        return 'capacitors ' + ', '.join(f'{c} {value(d.parts[c])} {mm:.1f}mm' for mm, c, _ in placed)
+        return 'capacitors ' + ', '.join(f'{c} {value(d.parts[c])} {far_off(d, (ref, num), c, net)}' for _, c, _ in placed)
     return 'capacitors ' + ', '.join(f'{c} {value(d.parts[c])}' for _, c, _ in found[:6]) if found else 'NO CAPACITOR to ground on this net'
 
 
@@ -164,7 +175,7 @@ def text(d):
         few = [r for r in refs if two(parts[r])]
         lines += ['Two-pin parts:'] * bool(few) + passives(d, few)
         bodies[s['path']] = '\n'.join(lines)
-    head = [f'# {data["project"].split("/")[-1]}: {len(parts)} parts, {len(d.nets)} nets, {len(data["sheets"])} sheets. Lengths in mm; "R3 10k>GND": R3, whose other end is on GND']
+    head = [f'# {data["project"].split("/")[-1]}: {len(parts)} parts, {len(d.nets)} nets, {len(data["sheets"])} sheets. Lengths in mm; "R3 10k>GND": R3, whose other end is on GND; "C1 100n 9.2mm (copper: 31.0mm, 1 via)": in a straight line, and by the tracks']
     if d.board:
         b = d.board
         o = b['outline'] or [0, 0, 0, 0]

@@ -568,7 +568,7 @@ def supplied(d):
 
 @check
 def far(d):
-    """Supply pins of chips without a ceramic capacitor near, a line for each supply."""
+    """Supply pins of chips without a ceramic capacitor near, a line for each supply: near by the copper, not through the air."""
     rows = collections.defaultdict(list)
     chips = collections.defaultdict(set)
     for p in fitted(d, *CHIP):
@@ -581,14 +581,15 @@ def far(d):
         caps = [(c, v) for c, v, end in d.capacitors(net) if end and is_ground(end) and not ends(d.parts[c])]
         for ref in refs:
             for num in [q['num'] for q in d.parts[ref]['pins'] if q['net'] == net and q['type'] == 'power_input']:
-                near = sorted((mm, c, v) for c, v in caps if (mm := d.distance((ref, num), c, net)) is not None)
+                near = sorted(((way, c, v) for c, v in caps if (way := d.way(ref, num, c, net)) is not None), key=lambda n: (*n[0][:2], n[1]))
                 small = [n for n in near if n[2] is None or 2.1e-8 < n[2] < 2.3e-6]
-                if not d.pads.get((ref, num)) or near and near[0][0] <= 5:
+                if not d.pads.get((ref, num)) or any(mm <= 5 for (mm, *_), *_ in small) or any(mm <= 10 and straight <= 5 for (mm, straight, _), *_ in near):  # a large one across a plane is none of its own
                     continue
                 if small:
-                    mm, c, _ = small[0]
-                    beside = min(((x, r) for r in refs - {ref} if (x := d.distance(r, c, net)) is not None), default=(mm, None))
-                    told = f'{mm:.0f} mm ({c}' + (f', which stands at {beside[1]}' if beside[1] and beside[0] < 0.6 * mm else '') + ')'
+                    (mm, straight, way), c, _ = small[0]
+                    beside = min(((x, r) for r in refs - {ref} if (x := d.distance(r, c, net)) is not None), default=(straight, None))
+                    by = f'{way[1]} via{"s" * (way[1] != 1)}, ' * bool(way[1]) + f'{straight:.0f} straight' if way and mm != straight else 'straight'
+                    told = f'{mm:.0f} mm ({c}, {by}' + (f', which stands at {beside[1]}' if beside[1] and beside[0] < 0.6 * straight else '') + ')'
                 else:
                     mm, told = 999, 'none on this supply'
                 rows[net].append((mm, ref, f'{ref}.{num} {d.parts[ref]["value"]} {told}'))
@@ -596,7 +597,7 @@ def far(d):
         worst = {}  # of each chip its worst pin
         for mm, ref, text in sorted(found, reverse=True):
             worst.setdefault(ref, text)
-        yield 'odd', 'far', d.name(net), (f'supply pins without a ceramic capacitor within 5 mm; how far the nearest small one (22 nF to 2.2 uF) is, the worst pin of each chip: {", ".join(list(worst.values())[:12])}. '
+        yield 'odd', 'far', d.name(net), (f'supply pins without a ceramic capacitor within 5 mm along the copper (a plane that joins both counts nothing for 20 mm around); how far the nearest small one (22 nF to 2.2 uF) is, the worst pin of each chip: {", ".join(list(worst.values())[:12])}. '
                                         'Does the data sheet want one at each pin?')
 
 
@@ -911,29 +912,41 @@ def returns(d):
                                               + (f' ({", ".join(f"{c} {say(mm)}" for mm, c in off)})' if off else '') + '. The ground plane is on another layer: heat and current take that way to it')
 
 
-# Metric screws: the head of a socket screw (ISO 4762), mm across. Pan heads are 0 to 1 mm larger, washers 0.5 to 1.5 mm
-HEADS = {1.6: 3, 2: 3.8, 2.5: 4.5, 3: 5.5, 4: 7, 5: 8.5}
+# Metric screws, mm across: (head of a socket screw, ISO 4762, nominal; washer, ISO 7089). Pan heads (ISO 7045) lie between: up to 4, 5, 5.6, 8, 9.5
+HEADS = {1.6: (3, 4), 2: (3.8, 5), 2.5: (4.5, 6), 3: (5.5, 7), 4: (7, 9), 5: (8.5, 10)}
 
 
 @check
 def heads(d):
-    """Copper of other nets under the heads of screws: the mask wears through, and head or washer joins them."""
-    rows = collections.defaultdict(list)
+    """What lies under the heads of screws: copper of other nets, as the mask wears through and head or washer joins them; and other parts."""
+    under, beside, unknown = collections.defaultdict(list), collections.defaultdict(list), []
     for h in (d.board or {}).get('screws', []):
         if d.parts.get(h['ref'], {}).get('dnp'):
             continue
         said = re.search(r'(?<![A-Z0-9])M(\d(?:\.\d)?)(?![\d.])', f'{h["value"]} {h["lib"].split(":")[-1]}'.replace('_', ' '))
-        size = float(said[1]) if said else next((m for m in HEADS if 0.1 <= h['hole'] - m <= 0.35), None)  # else a pin, a peg, or no metric screw
-        if size not in HEADS:
-            continue
-        for layer, nets in h['near'].items():
+        size = float(said[1]) if said else next((m for m in HEADS if 0.1 <= h['hole'] - m <= 0.35), None)
+        for layer in {**h['near'], **h.get('bodies', {})}:
             # ground around a hole that is on no net is what most people want there
-            under = sorted((mm, net) for net, mm in nets.items() if net and mm < HEADS[size] / 2 and not (is_ground(net) and not h['net']))
-            if under:
-                rows[size].append(f'{h["ref"]} {layer}: ' + ', '.join(f'{d.name(net)} {mm:.1f} mm' for mm, net in under[:4]) + (' ...' if len(under) > 4 else ''))
-    for size, found in rows.items():
-        yield 'odd', 'head', 'screws', (f'copper of other nets under the head of an M{size:g} screw ({HEADS[size]:g} mm across, a washer is larger); how far from the middle of the hole it begins: '
-                                        f'{"; ".join(found)}. Only the mask is between; it wears through')
+            found = sorted([(mm, d.name(net)) for net, mm in h['near'].get(layer, {}).items() if net and not (is_ground(net) and not h['net'])] +
+                           [(mm, f'the body of {ref}') for ref, mm in h.get('bodies', {}).get(layer, {}).items() if not d.parts.get(ref, {}).get('dnp')])
+            say = lambda some: f'{h["ref"]} {layer}: ' + ', '.join(f'{what} {mm:.1f} mm' for mm, what in some[:4]) + (' ...' if len(some) > 4 else '')
+            if size not in HEADS:  # a pin, a peg, or no metric screw
+                if some := [i for i in found if i[0] < h['hole'] / 2 + 1.5]:
+                    unknown.append(f'{say(some)} (hole {h["hole"]:g})')
+                continue
+            head, washer = HEADS[size]
+            if some := [i for i in found if i[0] < head / 2]:
+                under[size].append(say(some))
+            elif some := [i for i in found if i[0] < washer / 2]:
+                beside[size].append(say(some))
+    from_middle = 'how far from the middle of the hole it begins: '
+    for size, found in under.items():
+        yield 'odd', 'head', 'screws', (f'under the head of an M{size:g} screw ({HEADS[size][0]:g} mm across, its washer {HEADS[size][1]:g}) lies something else; {from_middle}'
+                                        f'{"; ".join(found)}. Over copper only the mask is between; it wears through')
+    for size, found in beside.items():
+        yield 'number', 'head', 'washers', f'outside the smallest head of an M{size:g} screw ({HEADS[size][0]:g} mm across), but under its washer ({HEADS[size][1]:g} mm); {from_middle}{"; ".join(found)}. What goes on there?'
+    if unknown:
+        yield 'number', 'head', 'holes', f'mounting holes that fit no metric screw by name or size, with copper or a part less than 1.5 mm from their edge; {from_middle}{"; ".join(unknown)}. What goes through them?'
 
 
 @check

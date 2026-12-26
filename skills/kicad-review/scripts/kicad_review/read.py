@@ -9,7 +9,7 @@
 #                                middles: {body, courtyard, pads: [x, y] from the footprint's origin}, spans: {the same: [width, height]}, silk: [polyline], texts,
 #                                pads: [{num, net, at, size, pin, type, hole, and of `making` below: copper, paste, via, ground, heat}]}}
 #             (pads and silk: `at` on the board; silk only of footprints with two pads)
-#             screws: the mounting holes with the copper near them, see `screws` below
+#             screws: the mounting holes with the copper near them, see `screws` below; ways: from pins to capacitors along the copper, see `ways`
 #             tracks: {net: {layer: {width: length}}}, vias: {net: [[drill, count]]}, zones: {net: {layer: filled area}}}
 import json
 import math
@@ -17,7 +17,8 @@ import os
 import re
 import sys
 
-from kicad_agent.boardio import MM, flat, in_board as on_board, shape_lines
+from kicad_agent import along
+from kicad_agent.boardio import MM, arc_line, flat, in_board as on_board, shape_lines
 from kicad_agent.board import PadOf, in_board, layer_name
 from kicad_agent.schematic import mm, natural, sheet_key
 from kipy.board_types import BoardLayer, BoardText, Pad
@@ -62,15 +63,15 @@ FRAMES = {BoardLayer.BL_F_Fab: 'body', BoardLayer.BL_B_Fab: 'body', BoardLayer.B
 
 
 def screws(b, parts):
-    """[{ref, value, lib, at, hole: mm, net, near: {layer: {net: mm from the hole's middle to its nearest copper}}}] of the mounting holes; copper of other
-    nets up to 6 mm away on the outer layers"""
+    """[{ref, value, lib, at, hole: mm, net, near: {layer: {net: mm from the hole's middle to its nearest copper}}, bodies: {layer: {ref: the same of
+    other parts}}}] of the mounting holes; copper of other nets and bodies up to 6 mm away, on the outer layers"""
     found, zones = [], []
     outer = {BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu}
     for f in parts:
-        drilled = [p for p in f.held if p.item.proto.pad_stack.drill.diameter.x_nm]
-        if drilled and re.search(r'mounting.?hole(?!s)', f.lib, re.I):
+        drilled = [p for p in f.held if (drill := p.item.proto.pad_stack.drill.diameter).x_nm and drill.x_nm == drill.y_nm]  # no slots
+        if drilled and (re.search(r'(mounting|screw|fixing).?hole(?!s)', f.lib, re.I) or re.fullmatch(r'(H|MH|HOLE)\d+', f.ref) and len({p.number for p in f.held if p.number}) < 2):
             p = max(drilled, key=lambda p: p.item.proto.pad_stack.drill.diameter.x_nm)
-            found.append(({'ref': f.ref, 'value': f.value, 'lib': f.lib, 'at': p.at, 'hole': p.item.proto.pad_stack.drill.diameter.x_nm / MM, 'net': p.net or '', 'near': {}}, f))
+            found.append(({'ref': f.ref, 'value': f.value, 'lib': f.lib, 'at': p.at, 'hole': p.item.proto.pad_stack.drill.diameter.x_nm / MM, 'net': p.net or '', 'near': {}, 'bodies': {}}, f))
     if not found:
         return []
     tracks = [(t.layer, t.net.name, [mm(q) for q in ((t.start, t.mid, t.end) if hasattr(t, 'mid') else (t.start, t.end))], t.width / MM) for t in b.get_tracks() if t.layer in outer]
@@ -98,7 +99,58 @@ def screws(b, parts):
             for (f, p), shape in zip(pads, shapes[layer]):
                 if f is not own and shape is not None and math.dist(p.at, hole['at']) < 20:
                     near(layer, p.net or '', geometry.distance([(flat(shape.proto.outline), None)], hole['at']))
+        for f in parts:
+            if f is not own and math.dist(f.at, hole['at']) < 60:
+                lines = [on_board(f.item, line) for i in f.items if FRAMES.get(getattr(i, 'layer', None)) == 'body' and hasattr(i.proto, 'shape') for line in shape_lines(i.proto.shape)]
+                if lines and (off := geometry.distance([(line, 0) for line in lines], hole['at'])) < 6:
+                    hole['bodies'].setdefault('B.Cu' if f.side == 'back' else 'F.Cu', {})[f.ref] = round(off, 2)
     return [hole for hole, _ in found]
+
+
+def ways(b, parts, depths):
+    """{'U1.5': {'C3': [mm along the copper, vias, [layers of filled areas on the way]]}} from the pads of chips and modules to the capacitors on their nets, not for ground.
+    Of each pad the twelve nearest that way, and the four that are nearest in a straight line."""
+    kind = lambda f: re.match(r'[A-Za-z]*', f.ref)[0].upper()
+    chip = lambda f: len(f.held) > 3 and kind(f) not in ('J', 'P', 'CN', 'C', 'R', 'RN', 'L', 'FB', 'D', 'H', 'TP', 'SW')
+    pads, chips, caps = {}, set(), set()
+    for f in parts:
+        for p in f.held:
+            if p.net and p.number and not is_ground(p.net):
+                pads.setdefault(p.net, []).append((f, p))
+                (caps if kind(f) == 'C' else chips if chip(f) else set()).add(p.net)
+    nets = {n: along.Net(depths) for n in sorted(chips & caps)}
+    for t in b.get_tracks():
+        if n := nets.get(t.net.name):
+            n.track(t.layer, arc_line(mm(t.start), mm(t.mid), mm(t.end)) if hasattr(t, 'mid') else [mm(t.start), mm(t.end)], t.width / MM)
+    for v in b.get_vias():
+        if n := nets.get(v.net.name):
+            n.via(mm(v.position), v.diameter / MM, set(v.padstack.layers))
+    for z in b.get_zones():
+        if not z.is_rule_area() and z.net and (n := nets.get(z.net.name)):
+            for layer, polys in z.filled_polygons.items():
+                for p in polys:
+                    n.fill(layer, flat(p.outline.proto))
+    every = [(n, f, p) for n in nets for f, p in pads[n]]
+    outlines = {}
+    for l in depths:
+        for (n, f, p), shape in zip(every, b.get_pad_shapes_as_polygons([p.item for *_, p in every], l) if every else []):
+            if shape is not None:
+                outlines.setdefault(p.id, {})[l] = flat(shape.proto.outline)
+    for n, f, p in every:
+        nets[n].pad(f'{f.ref}.{p.number}', p.at, outlines.get(p.id, {}))
+    out = {}
+    for n, net in nets.items():
+        held = [(f.ref, p.at) for f, p in pads[n] if kind(f) == 'C']
+        for f, p in pads[n]:
+            if chip(f) and (name := f'{f.ref}.{p.number}') not in out:
+                to = {}
+                for other, way in net.ways(name).items():
+                    if (ref := other.rpartition('.')[0]) in {r for r, _ in held}:
+                        to.setdefault(ref, way)
+                straight = [r for r, _ in sorted(held, key=lambda h: math.dist(h[1], p.at))[:4]]
+                keep = {*sorted(to, key=lambda r: to[r].mm)[:12], *straight}
+                out[name] = {r: [w.mm, w.vias, [layer_name(a) for a in w.areas]] for r, w in to.items() if r in keep}
+    return out
 
 
 def making(b, parts):
@@ -150,7 +202,7 @@ def making(b, parts):
             if getattr(d, 'layer', None) == paste and hasattr(d.proto, 'shape') and (shapes := drawn(f, d.proto.shape)):
                 own.append((shapes, shapes[0][0][len(shapes[0][0]) // 2]))
         return own
-    grounds, tracks = {}, {}
+    grounds, tracks, places = {}, {}, {}  # places: of the tracks' ends, by squares of 2 mm
     for t in b.get_tracks():
         if is_ground(t.net.name):
             tracks.setdefault((t.net.name, t.layer), []).append((mm(t.start), mm(t.end)))
@@ -158,7 +210,7 @@ def making(b, parts):
     for z in b.get_zones():
         if not z.is_rule_area() and z.net and is_ground(z.net.name):
             for layer, polys in z.filled_polygons.items():
-                fills.setdefault((z.net.name, layer), []).extend(geometry.Fill(flat(p.outline.proto)) for p in polys)
+                fills.setdefault((z.net.name, layer), []).extend(along.Fill(flat(p.outline.proto)) for p in polys)
 
     def to_plane(p, side, outline):
         """mm from a pad to the nearest via or plated hole that it reaches through the copper of its own side; where no way is found (a track that
@@ -180,13 +232,20 @@ def making(b, parts):
         for k, fill in enumerate(fills.get(net, [])):
             if fill.touches(outline):
                 pieces.join(('fill', k), p.id)
-        for ends in tracks.get(net, []):
-            for e in ends:
-                if math.dist(e, p.at) < 5 and geometry.inside(outline, e):
-                    pieces.join(e, p.id)
-        all_of = sorted((math.dist(p.at, h), h) for h in holes.get(p.net, []))
-        mine = pieces.of(p.id)
-        return round(next((d for d, h in all_of if pieces.of(h) == mine), all_of[0][0] if all_of else -1), 2)
+        if net not in places:
+            places[net] = {}
+            for e in {e for ends in tracks.get(net, []) for e in ends}:
+                places[net].setdefault((int(e[0]) // 2, int(e[1]) // 2), []).append(e)
+        x0, y0, x1, y1 = geometry.box([(outline, None)])
+        for cx in range(int(x0) // 2 - 1, int(x1) // 2 + 2):
+            for cy in range(int(y0) // 2 - 1, int(y1) // 2 + 2):
+                for e in places[net].get((cx, cy), []):
+                    if geometry.inside(outline, e):
+                        pieces.join(e, p.id)
+        mine, (x, y) = pieces.of(p.id), p.at
+        near = [((h[0] - x) ** 2 + (h[1] - y) ** 2, h) for h in holes.get(p.net, [])]
+        at = min((d for d, h in near if pieces.of(h) == mine), default=None) or min((d for d, _ in near), default=None)
+        return round(math.sqrt(at), 2) if at is not None else -1
     found, alike, openings, areas = {}, {}, {}, {}
     for i, (f, p, q) in enumerate(pads):
         side = B if f.side == 'back' else F
@@ -257,7 +316,7 @@ def making(b, parts):
             drilled.setdefault(p.net, []).append((p.at, drill / MM, max(drill, *(l.size.x_nm for l in q.pad_stack.copper_layers)) / MM, None))
     for z in b.get_zones():
         if not z.is_rule_area() and z.net and z.net.name in nets:
-            filled.setdefault(z.net.name, []).extend((layer, points, geometry.Fill(points)) for layer, polys in z.filled_polygons.items() for points in [flat(p.outline.proto) for p in polys])
+            filled.setdefault(z.net.name, []).extend((layer, points, along.Fill(points)) for layer, polys in z.filled_polygons.items() for points in [flat(p.outline.proto) for p in polys])
     for t in b.get_tracks():
         if t.net.name in nets:
             ends.setdefault((t.net.name, t.layer), []).extend((mm(t.start), mm(t.end)))
@@ -277,11 +336,12 @@ def making(b, parts):
 
 if 'board' in out['documents']:
     b = pcb.api
-    copper, thickness = [], 0
+    copper, thickness, depths = [], 0, {}
     for l in (l.proto for l in b.get_stackup().layers):
         if l.enabled:
             thickness += l.thickness.value_nm / MM
             if l.type == board_pb2.BSLT_COPPER:
+                depths[l.layer] = thickness
                 copper.append({'layer': l.user_name, 't': l.thickness.value_nm / MM})
     nets = [n for n in b.get_nets() if n.name]
     classes, sizes = {}, {}
@@ -344,5 +404,5 @@ if 'board' in out['documents']:
             d = zones.setdefault(z.net.name, {})
             d[layer_name(layer)] = d.get(layer_name(layer), 0) + sum(area(p.outline) - sum(map(area, p.holes)) for p in polys)
     out['board'] = {'outline': pcb.outline(), 'copper': copper, 'thickness': thickness, 'classes': classes, 'sizes': sizes,
-                    'footprints': footprints, 'screws': screws(b, board_parts), 'tracks': tracks, 'vias': vias, 'zones': zones}
+                    'footprints': footprints, 'screws': screws(b, board_parts), 'ways': ways(b, board_parts, depths), 'tracks': tracks, 'vias': vias, 'zones': zones}
 json.dump(out, open(sys.argv[1], 'w'))

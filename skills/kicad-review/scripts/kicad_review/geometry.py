@@ -74,31 +74,9 @@ class Pieces:
 
     def of(self, a):
         while (b := self.up.get(a, a)) != a:
-            a = b
+            self.up[a] = c = self.up.get(b, b)
+            a = c
         return a
 
     def join(self, a, b):
         self.up[self.of(a)] = self.of(b)
-
-
-class Fill:
-    """A piece of a filled area, for many questions: its edges are kept by the millimetre of y they pass"""
-
-    def __init__(self, points):
-        self.box, self.rows = box([(points, None)]), {}
-        for a, b in zip(points, points[1:] + points[:1]):
-            for y in range(math.floor(min(a[1], b[1])), math.floor(max(a[1], b[1])) + 1):
-                self.rows.setdefault(y, []).append((a, b))
-
-    def has(self, p):
-        if not (self.box[0] <= p[0] <= self.box[2] and self.box[1] <= p[1] <= self.box[3]):
-            return False
-        return sum((a[1] > p[1]) != (b[1] > p[1]) and p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] for a, b in self.rows.get(math.floor(p[1]), [])) % 2 == 1
-
-    def touches(self, points):
-        """Whether it reaches into a pad: covers its middle or a corner, or ends within it (the spokes of a thermal relief)"""
-        x0, y0, x1, y1 = box([(points, None)])
-        if x1 < self.box[0] or x0 > self.box[2] or y1 < self.box[1] or y0 > self.box[3]:
-            return False
-        return any(map(self.has, [((x0 + x1) / 2, (y0 + y1) / 2), *points])) or any(
-            x0 <= a[0] <= x1 and y0 <= a[1] <= y1 and inside(points, a) for y in range(math.floor(y0), math.floor(y1) + 1) for a, _ in self.rows.get(y, []))

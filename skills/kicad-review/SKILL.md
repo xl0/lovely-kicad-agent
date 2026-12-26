@@ -36,7 +36,8 @@ ERC and DRC are not your subject: tell only how many errors there are, and wheth
 editors, and a review changes nothing. So run them on a copy of the project's directory, in a KiCad of its own (it has no unsaved changes: if there are any, say so):
 
     C=$(mktemp -d); cp -r DIR $C/p; rm -f $C/p/~*.lck       # DIR: the project's directory
-    kc -p $C/p start; kc -p $C/p erc; kc -p $C/p drc --parity; kc -p $C/p stop --discard       # `--all`: each line
+    kc -p $C/p start; kc -p $C/p erc; kc -p $C/p drc --parity       # `--all`: each line
+    kc -p $C/p stop --discard                                       # when the review is done
 
 **No board yet**, only a schematic: the same way, without `kc drc`. `kr read` says "schematic as open in KiCad" and leaves out by itself what needs a board; what you leave out stands at
 the end of way.md. "Not checked" then begins with: the board, there is none.
@@ -72,6 +73,9 @@ as you go: place, what is wrong, the number that is violated, where that number 
     kr order C907991 C1525       # what an LCSC number buys, with its volts: for capacitors without written volts on supplies above 5 V, for odd values
     kr order --every             # all resistors and capacitors against what their numbers buy. Those the parts search (skill kicad-parts, if installed) lacks go to LCSC: only when the person said yes
     kr again U3 U5.2 +5V         # a part, a pin, a net as it is now
+
+**A fact that none of these gives** (what lies where, how wide, on which layer): ask the board itself, in that copy, with `kc -p $C/p py`: the end of way.md has the calls. No
+parser of your own, and not the system's `pcbnew`, which may be too old for the file.
 
 **Every chip, regulator and transistor** gets `kr pins`; don't do that by eye or from memory. Read in the data sheet: the pin descriptions, absolute maximum,
 recommended operation, the application circuit with its component values. Never write a number from memory as if you had read it. A data sheet you could not get:

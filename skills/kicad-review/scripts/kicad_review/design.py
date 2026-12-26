@@ -255,6 +255,16 @@ class Design:
         return min((math.dist(p, q) for p in one for q in two), default=None)
 
 
+    def way(self, ref, num, cap, net):
+        """How far a capacitor is from a pin: (mm that count, mm in a straight line, [mm along the copper, vias, layers of filled areas on the way] or None),
+        or None if they are not on the board. Along the copper counts, where it leads there; by a plane or another filled area only within 20 mm: beyond, the plane is no longer
+        next to nothing. Then, and where no copper leads there yet, the straight line counts."""
+        straight = self.distance((ref, num), cap, net)
+        if straight is None:
+            return None
+        way = self.board.get('ways', {}).get(f'{ref}.{num}', {}).get(cap)
+        return (way[0] if way and not (way[2] and straight > 20) else straight), straight, way
+
     def places(self, ref):
         """{place 1, 2, 3 of a SOT-23 or the like, as its data sheet numbers the leads: the pad's number there ('' if it has none)}: by where the pads
         are, as some footprints number them by function. Nothing for other footprints."""

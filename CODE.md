@@ -117,6 +117,7 @@
     (`what_it_is`): the plan's was read from a file, which lacks some of what KiCad keeps of one made through the API.
     Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
+  - `along.py`: how far two pads of a net are from each other along its copper; plain numbers in, no KiCad. Used by kicad-review's `read.py`, there for `kc place` too.
   - `place.py` (`kc place`) likewise plans on a copy: `placeio.py` says what each part is for (`roles`) and writes the board for
     `bin/kicad-placer`; the best three tries are routed with `boardio.snapshot`, and the router chooses, never the placer's cost. Some tries mend the board as it
     lies (`mends` in placer.cpp); parts whose move was good for nothing by the router's result go back (`bound`). A part that
@@ -142,7 +143,7 @@
     than themselves are refined, else solved joined and cut (bounds); 4h, 2h, h, then h moved (½, ¼) cell, for the value and
     its error. Direct solve up to 1.5 M unknowns; beyond, and past two minutes, it stops unless `--long` (seeded pyamg).
 - `skills/kicad-review/`: `kr`, a review for what ERC and DRC can't see; stdlib only, runs with the kicad skill's Python. `read.py` runs in `kc py` and gives
-  the whole open design as one JSON (1 s; 15 s for 1500 parts); everything else works on that.
+  the whole open design as one JSON (1 s; 20 to 40 s for 1500 parts); everything else works on that.
   - `design.py`: nets that are ground or a supply and their volts (from the name, only if it says one thing); a supply in pieces joined by
     0 ohm, beads or fuses is one (`rails`), but a pin tied to it that way is no piece; values, part numbers of the common R and C
     series. `words.py`: the text to read, each pin with what else is on its net. `library.py`: pins against KiCad's own symbol of the same name.
@@ -150,6 +151,8 @@
     A new one needs a case with and one without the fault in `agent-loop/test_review.py`, and must be quiet or true on the demos.
   - For what is printed, placed and soldered `read.py` works out per pad: mm² of copper and paste (margins of pad, footprint, board; paste openings of their own),
     the hole nearest to its mask opening, and for ground the nearest via **in the same piece of copper on its side** (a straight line crosses gaps in the fill).
+    `ways`: from each pin to the capacitors on its net along the copper, by `kicad_agent/along.py` of the kicad skill (plain numbers, no KiCad needed): tracks by
+    length, vias by depth, a filled area nothing if it is broad. `Design.way` says what counts of it: a plane only within 20 mm.
     `geometry.py` has the areas and distances. Custom rules are not asked. `screws`: the copper round each mounting hole.
     `heat` of a pad (large, in the middle of its footprint): holes in and beside it, the filled areas they reach.
   - `pins.py`: pin table of a data sheet from `pdftotext -layout`: finds the pages by names that stand beside their number, takes the package's column by

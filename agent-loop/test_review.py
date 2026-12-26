@@ -11,6 +11,7 @@ test boards, so each fault told there was looked at by hand (FOUND). A new one i
 import argparse
 import copy
 import glob
+import importlib.util
 import json
 import math
 import contextlib
@@ -26,6 +27,9 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEMOS = os.environ.get('KICAD_DEMOS', f'{ROOT}/kicad/demos')
 sys.path.insert(0, f'{ROOT}/skills/kicad-review/scripts')
+spec = importlib.util.spec_from_file_location('along', f'{ROOT}/skills/kicad/scripts/kicad_agent/along.py')  # needs no KiCad, unlike the package
+along = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(along)
 from kicad_review import checks, design, geometry, notes, pins, words  # noqa: E402
 
 failed = []
@@ -225,9 +229,9 @@ def making():
         got = geometry.area(shapes, margin)
         check(f'area of {name}', abs(got - want) < 0.01, (got, want))
     check('distance to a circle from its middle', abs(geometry.distance([(circle, 0.2)], (0, 0)) - 0.9) < 0.01)
-    c = geometry.Fill([(0, 0), (10, 0), (10, 10), (6, 10), (6, 2), (4, 2), (4, 10), (0, 10)])  # a U
+    c = along.Fill([(0, 0), (10, 0), (10, 10), (6, 10), (6, 2), (4, 2), (4, 10), (0, 10)])  # a U
     check('in a filled area and beside it', c.has((1, 5)) and c.has((9, 5)) and not c.has((5, 5)) and not c.has((11, 5)))
-    check('a pad that only a spoke reaches', geometry.Fill([(0, 0), (3, 0), (3, 1), (0, 1)]).touches([(2, -1), (6, -1), (6, 3), (2, 3)]))
+    check('a pad that only a spoke reaches', along.Fill([(0, 0), (3, 0), (3, 1), (0, 1)]).touches([(2, -1), (6, -1), (6, 3), (2, 3)]))
 
     def foot(ref='U1', lib='mine:QFN', at=(0, 0), middles=None, pads=(), **more):
         return {ref: {'lib': lib, 'value': '', 'at': list(at), 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'middles': middles or {'body': [0, 0], 'pads': [0, 0]}, 'mount': 'smd',
@@ -288,16 +292,73 @@ def making():
     check('a connector with holes for mounting is no hole', not all_told(many(0.65, J1=foot(lib='Connector:DSUB-9_MountingHolesOffset9mm')['U1']), 'listed'))
 
 
+def copper():
+    """How far apart two pads are along the copper."""
+    F, I, B = 'F', 'I', 'B'
+    box = lambda x, y, w=0.5, h=0.5: [(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)]
+
+    def net(*tracks, vias=(), fills=(), other=F, at=(10, 0), more=()):
+        n = along.Net({F: 0.0, I: 0.4, B: 1.6})
+        n.pad('U1.1', (0, 0), {F: box(0, 0)})
+        n.pad('C1.1', at, {other: box(*at)})
+        for name, xy in more:
+            n.pad(name, xy, {F: box(*xy)})
+        for layer, *points in tracks:
+            n.track(layer, points, 0.2)
+        for xy in vias:
+            n.via(xy, 0.6, {F, I, B})
+        for layer, points in fills:
+            n.fill(layer, points)
+        return n.ways('U1.1')
+    is_ = lambda got, mm, vias=0, areas=(): got and abs(got.mm - mm) < 0.02 and (got.vias, got.areas) == (vias, list(areas))
+    got = net((F, (0, 0), (0, 8)), (F, (0, 8), (10, 8)), (F, (10, 8), (10, 0)))
+    check('along: tracks round a corner', is_(got.get('C1.1'), 26), got)
+    got = net((F, (0, 0), (5, 0)), (F, (2, 0), (2, 4)), (F, (2, 4), (10, 4)), (F, (10, 4), (10, 0)))
+    check('along: a track that begins in the middle of another', is_(got.get('C1.1'), 2 + 4 + 8 + 4), got)
+    got = net((F, (0, 0), (15, 0)))
+    check('along: a pad in the middle of a track', is_(got.get('C1.1'), 10), got)
+    got = net((F, (0, 0), (3, 0)), (B, (3, 0), (10, 0)), vias=[(3, 0)], other=B)
+    check('along: a via counts its depth', is_(got.get('C1.1'), 3 + 1.6 + 7, 1), got)
+    check('along: tracks on two layers without a via', not net((F, (0, 0), (3, 0)), (B, (3, 0), (10, 0)), other=B))
+    check('along: tracks that end 1 mm apart', not net((F, (0, 0), (3, 0)), (F, (4, 0), (10, 0))))
+    plane = [(-5, -5), (45, -5), (45, 5), (-5, 5)]
+    got = net((F, (0, 0), (1.5, 0)), (F, (40, 0), (38, 0)), vias=[(1.5, 0), (38, 0)], fills=[(I, plane)], at=(40, 0))
+    check('along: a plane is free, the way to it is not', is_(got.get('C1.1'), 1.5 + 0.4 + 0.4 + 2, 2, [I]), got)
+    got = net(fills=[(F, [(-0.4, -0.4), (10.4, -0.4), (10.4, 0.4), (-0.4, 0.4)])])
+    check('along: a narrow area counts as a track', is_(got.get('C1.1'), 10), got)
+    got = net((F, (0, 0), (5, 0)), (F, (5, 0), (10, 0)), more=[('R1.1', (5, 0))])
+    check('along: through another pad', is_(got.get('C1.1'), 10) and is_(got.get('R1.1'), 5), got)
+
+    chip = 'U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'C1 100n | 1=+3V3 2=GND', 'L1 2u2 | 1=/sw 2=+3V3'
+
+    def told_far(x, way):
+        feet = {'U1': {'lib': 'a:b', 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [pad('1', '+3V3', 0, 0), pad('2', 'GND', 1, 0)]},
+                'C1': {'lib': 'a:c', 'value': '', 'at': [x, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [pad('1', '+3V3', x, 0), pad('2', 'GND', x + 1, 0)]}}
+        d = made(*chip, board={'footprints': feet, 'ways': {'U1.1': {'C1': way}} if way else {}})
+        return told(d, 'far'), words.text(d)['design.txt']
+    got, text = told_far(3, [31, 1, []])
+    check('capacitor beside its pin, but a long way by the copper', len(got) == 1 and '31 mm (C1, 1 via, 3 straight)' in got[0][3] and 'C1 100n>GND 3.0mm (copper: 31.0mm, 1 via)' in text, (got, text))
+    got, text = told_far(12, [2.3, 2, ['In1.Cu']])
+    check('capacitor 12 mm off that a plane joins', not got and '12.0mm (copper: 2.3mm, 2 vias and the area on In1.Cu)' in text, (got, text))
+    got, _ = told_far(40, [2.3, 2, ['In1.Cu']])
+    check('capacitor 40 mm off that a plane joins', len(got) == 1 and '40 mm (C1, straight)' in got[0][3], got)
+    check('capacitor near, copper a little longer', not told_far(4, [7, 0, []])[0])
+    check('capacitor near, no track yet', not told_far(4, None)[0])
+
+
 def screws():
-    hole = lambda near, name='MountingHole_2.7mm_M2.5', mm=2.7, net='', value='': made('R1 1 | 1=/a 2=GND', board={'screws': [
-        {'ref': 'H1', 'value': value, 'lib': 'MountingHole:' + name, 'at': [0, 0], 'hole': mm, 'net': net, 'near': {'F.Cu': near}}]})
+    hole = lambda near, name='MountingHole_2.7mm_M2.5', mm=2.7, net='', value='', bodies={}: made('R1 1 | 1=/a 2=GND', board={'screws': [
+        {'ref': 'H1', 'value': value, 'lib': 'MountingHole:' + name, 'at': [0, 0], 'hole': mm, 'net': net, 'near': {'F.Cu': near}, 'bodies': bodies}]})
     got = told(hole({'/a': 1.7, '/b': 3.0}), 'head', 'odd')
     check('track under the head of a screw', len(got) == 1 and 'H1 F.Cu: a 1.7 mm. ' in got[0][3], got)
-    check('track outside it', not told(hole({'/a': 2.3}), 'head'))
+    levels = lambda d: [(i[0], i[2]) for i in checks.run(d) if i[1] == 'head']
+    check('track outside it, under the washer: a number', levels(hole({'/a': 2.5})) == [('number', ['washers'])], levels(hole({'/a': 2.5})))
+    check('track outside both', not levels(hole({'/a': 3.1})))
+    check('the body of a part under the head', 'the body of C7 1.9 mm' in told(hole({}, bodies={'F.Cu': {'C7': 1.9}}), 'head', 'odd')[0][3])
     check('ground around a hole without a net', not told(hole({'GND': 1.5}), 'head'))
     check('ground around a hole that is on another net', told(hole({'GND': 1.5}, net='CHASSIS'), 'head'))
     check('screw by the size of the hole', told(hole({'/a': 2.7}, 'MountingHole_3.2mm', 3.2), 'head') and not told(hole({'/a': 2.8}, 'MountingHole_3.2mm', 3.2), 'head'))
-    check('a hole for a pin: not told', not told(hole({'/a': 1.1}, 'MountingHole_2mm', 2.0, value='pin 2.0'), 'head'))
+    check('a hole for a pin: a number to look up', levels(hole({'/a': 1.1}, 'MountingHole_2mm', 2.0, value='pin 2.0')) == [('number', ['holes'])])
 
 
 def heat():
@@ -557,7 +618,7 @@ def netlist(kicad_cli, sheet, t):
     return nets, {c.get('ref'): c.findtext('value') for c in x.findall('./components/comp')}
 
 
-# tiny_tapeout has none of these; put into its file: the outlines and pads of U2 moved off its origin, a via in R1.2 one without mask beside R1.1, a smaller pad at the hole MT2 and a track 2 mm from its middle, no ground via near U3, no holes under U6
+# tiny_tapeout has none of these; put into its file: the outlines and pads of U2 moved off its origin, a via in R1.2 one without mask beside R1.1, a smaller pad at the hole MT2 and a track 2 mm from its middle, no ground via near U3, no holes under U6, the track from U6.23 to its capacitor C40 on a way round of 22 mm
 PLANTED = 'tiny_tapeout'
 
 
@@ -581,6 +642,11 @@ def plant(path, data):
     start = next(m.start() for m in re.finditer(r'\n\t\(footprint ', text) if '"Reference" "MT2"' in text[m.start():text.index('\n\t)', m.start())])
     end = text.index('\n\t)', start)
     text = text[:start] + text[start:end].replace('(size 6.4 6.4)', '(size 3.6 3.6)') + text[end:]  # else its own pad fills the place of the head
+    (x, y), n = feet['C40']['pads'][0]['at'], re.search(r'\(net (\d+) "/RP2040/DVDD"\)', text)[1]
+    last = re.search(rf'\n\t\(segment\n\t\t\(start {x:g} {y:g}\)\n\t\t\(end (\S+) (\S+)\).*?\n\t\)', text, flags=re.S)
+    round_ = [(float(last[1]), float(last[2])), (x + 11, float(last[2])), (x + 11, y), (x, y)]
+    text = text[:last.start()] + ''.join(f'\n\t(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.16) (layer "F.Cu") (net {n}) (uuid "00000000-0000-4000-8000-00000000001{k}"))'
+                                         for k, ((a, b), (c, d)) in enumerate(zip(round_, round_[1:]))) + text[last.end():]
     x, y = feet['MT2']['at']
     text = text[:text.rindex(')')] + f'\t(segment (start {x + 2.1:g} {y - 1:g}) (end {x + 2.1:g} {y + 1:g}) (width 0.2) (layer "F.Cu") (net 2) (uuid "00000000-0000-4000-8000-000000000009"))\n)\n'
     with open(path, 'w') as f:
@@ -621,7 +687,7 @@ def demos(names):
                     check('an edit that no file has yet is seen', '123k' in got.stdout, edited.stderr + got.stdout)
                 if name.startswith(PLANTED):
                     before = design.Design(data)
-                    check('nothing of what is planted is told before', not [i for i in checks.run(before) if i[0] == 'odd' and i[1] in ('origin', 'return', 'head', 'heat') or i[1] == 'wick' and 'R1.' in i[3]])
+                    check('nothing of what is planted is told before', not [i for i in checks.run(before) if i[0] == 'odd' and i[1] in ('origin', 'return', 'head', 'heat', 'far') or i[1] == 'wick' and 'R1.' in i[3]])
                     run(kc, 'stop', '--discard')
                     plant(project + '.kicad_pcb', data)
                     started = run(kc, 'start')
@@ -631,6 +697,7 @@ def demos(names):
                     check('planted: origin off the middle', [i[2] for i in of('origin')] == [['U2']] and '0.90 mm' in of('origin')[0][3], started.stderr or of('origin'))
                     check('planted: no ground via near the regulator', any('U3' in i[2] for i in of('return')), of('return'))
                     check('planted: no via under a chip', [i[2] for i in of('heat')] == [['U6']] and 'no via in it nor within 1 mm' in of('heat')[0][3], of('heat'))
+                    check('planted: a capacitor beside its pin, a long way round', len(of('far')) == 1 and re.search(r'U6.23 RP2040 \d+ mm \(C4\d', of('far')[0][3]), of('far'))
                     check('planted: track under the head of a screw', len(of('head')) == 1 and 'MT2 F.Cu: ' in of('head')[0][3] and '2.0 mm' in of('head')[0][3], of('head'))
                     check('planted: via in a pad, via beside a pad', [i[2] for i in of('wick') if 'R1.2' in i[3]] == [['in_pads']] and [i[2] for i in of('wick') if 'R1.1' in i[3]] == [['beside_pads']], of('wick'))
             finally:
@@ -641,7 +708,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument('--demo', nargs='*', metavar='NAME')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), screws(), heat(), rails(), sheets(), shared(), outside(), accepted(), tables()
+    reading(), cases(), on_board(), making(), copper(), screws(), heat(), rails(), sheets(), shared(), outside(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))

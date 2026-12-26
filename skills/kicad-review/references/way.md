@@ -7,7 +7,7 @@ In this order; what the script worked out stands in `numbers.txt`. A row is done
 | 1 | **Supplies.** From each input to each load: connector, fuse, protection, switch, regulator. For each regulator: output volts from its divider (`divider:` lines) or setting pin | the reference volts in its data sheet; the volts the net's name, the sheet's texts and the loads want |
 | 2 | Input volts, all of them: the most the source gives (USB-C may give 20 V if asked for; a car, a solar panel, a charger) | absolute maximum of **every** pin on that net, pins behind a resistor or an LED too |
 | 3 | Capacitors: volts written, or by the part number; nets whose volts are not known have a `net_volts:` line. Kinds and values at regulators | the most volts on the net; least input and output capacitance of the data sheet |
-| 4 | **Each chip** (`kr pins`), then pin by pin: supply pins all joined, also those that the symbol leaves out (`pads:` lines); **each supply pin the sheet wants a capacitor at has one of its own, within some mm**: the pin's line in `design.txt` has the nearest with their distances. Up to 3 mm is near, over 5 mm is too far for 100 nF, and one that stands at another chip is that chip's (`far:` lines); pins that must not float, must be pulled, must not be tied; resistors that set something (`setting:` lines); the pad below (`heat:` lines): on which net does the sheet want it? Its watts: row 12 of making.md | pin description and application circuit |
+| 4 | **Each chip** (`kr pins`), then pin by pin: supply pins all joined, also those that the symbol leaves out (`pads:` lines); **each supply pin the sheet wants a capacitor at has one of its own, within some mm**: the pin's line in `design.txt` has the nearest with their distances. Up to 3 mm is near, over 5 mm is too far for 100 nF, and one that stands at another chip is that chip's (`far:` lines). What counts is the way **along the copper**: "9.2mm (copper: 31.0mm, 1 via)" is far, thin track and all; "(copper: 2.3mm, 2 vias and the area on In1.Cu)" is near, a plane does the rest; pins that must not float, must be pulled, must not be tied; resistors that set something (`setting:` lines); the pad below (`heat:` lines): on which net does the sheet want it? Its watts: row 12 of making.md | pin description and application circuit |
 | 5 | **Enable, reset, boot and address pins, gates** (`held:` lines): what is the level while the processor is in reset? Two chips with one I²C address? | logic thresholds, what is inside (pull-ups), the straps' table |
 | 6 | **Power-up**: how fast each supply rises (regulator: its soft-start, from the capacitor and the current at that pin; a switch: its own; else the capacitors on the net against the current limit), and in which order the supplies come | for **every** chip on that supply, and every regulator behind it: slowest and fastest rise it stands, order of its supplies, how long reset must last after the last one. These stand in "recommended operation", "timing" or a footnote, seldom in the pin table |
 | 7 | **Transistors and diodes**: kind (N or P), pins by the data sheet of the part number, which way the body diode points, gate volts in both states | its pinout for that package, most gate volts, threshold. SOT-23: the `leads:` lines say what sits at leads 1, 2, 3 by place; footprints that number their pads by function ("SOT23EBC", "_ANK") are no fault if that fits. For leaded parts (TO-92) makers count the same leads from either end: compare where a lead sits, seen from the flat side, with the footprint's pads (`kc look Q2`), never number with number |
@@ -26,3 +26,19 @@ it (a capacitor at a pin, a via under a pad, an impedance) is no finding: at mos
 
 Large designs: rows 1 and 2 over all sheets first (the supplies in `design.txt`), then rows 3 to 13 sheet by sheet, then 14 and 15, then making.md over the whole board. With sub-agents: one for
 each few sheets, each with this file and the list of supplies with their volts; the refuting is done over all at the end.
+
+## Asking the board itself
+
+When neither `kr` nor `kc describe` says it. In the copy from section 1 of SKILL.md; it reads only what you ask, mm, y down:
+
+    kc -p $C/p py - <<'E'
+    from kicad_agent.schematic import mm
+    from kicad_agent.board import layer_name
+    u = next(p for p in pcb.parts() if p.ref == 'U1')          # each part: ref, value, lib, at, angle, side, pads
+    print([(q.number, q.net, q.at) for q in u.pads])
+    print([(mm(t.start), mm(t.end), t.width / 1e6, layer_name(t.layer)) for t in pcb.api.get_tracks() if t.net.name == '+3V3'])
+    print([(mm(v.position), v.diameter / 1e6, v.drill_diameter / 1e6) for v in pcb.api.get_vias() if v.net.name == '+3V3'])
+    print([(z.net.name, layer_name(l), len(f)) for z in pcb.api.get_zones() if z.net for l, f in z.filled_polygons.items()])   # f: the pieces, each with its outline
+    E
+
+`sch.parts()` has the schematic's parts with their `pins` and `fields()`; more in the kicad skill's references/board.md.
