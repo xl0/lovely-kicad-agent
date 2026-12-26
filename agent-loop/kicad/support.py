@@ -103,7 +103,7 @@ def write(path, data):
 
 
 def differences(a, b):
-    """'' or how many lines differ, and the first of them"""
+    """'' or how many lines differ, and the first of them: - only in `a`, what was before or is wanted, + only in `b`"""
     if a == b:
         return ''
     with tempfile.NamedTemporaryFile() as x, tempfile.NamedTemporaryFile() as y:  # difflib takes minutes on a large board
@@ -112,7 +112,7 @@ def differences(a, b):
             f.flush()
         out = subprocess.run(['diff', '-aU0', '--speed-large-files', x.name, y.name], capture_output=True).stdout.decode(errors='replace')
     lines = [l for l in out.split('\n') if l and not l.startswith(('---', '+++', '@@'))]
-    return f'{len(lines)} lines: ' + ' '.join(l.replace('\t', '') for l in lines[:6])
+    return f'{len(lines)} lines (- only before or wanted, + only now): ' + ' '.join(l.replace('\t', '') for l in lines[:6])
 
 
 def same(what, a, b):

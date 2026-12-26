@@ -5,20 +5,25 @@
 
 Every tool in two states, by mouse and keys in a bed: switched on, and with something begun. In each a read and an edit are tried.
 `table` prints what KiCad answers, without a judgement. `drawn`: what the person draws after such an edit.
+`late`: what they draw while KiCad does not answer. `quick`: what they do before KiCad has got to what they did just now.
+`waits`: an edit lets the person's hand go first.
 """
 import argparse
+import contextlib
 import json
 import os
 import random
 import re
+import signal
 import sys
+import threading
 import time
 import uuid
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--build')
-    p.add_argument('--check', choices=['table', 'tools', 'drawn', 'chance', 'notice', 'freed'], default='tools')
+    p.add_argument('--check', choices=['table', 'tools', 'drawn', 'chance', 'notice', 'freed', 'late', 'quick', 'waits'], default='tools')
     p.add_argument('--only', nargs='+')
     p.add_argument('--editor', choices=['board', 'schematic'])
     arguments = p.parse_args()
@@ -36,6 +41,7 @@ from windows import PCB, SCH, window
 from kipy.common_types import Commit
 from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import KIID
+from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 
 BOARD, SHEET = 'PCB Editor', 'Schematic Editor'
 CANVAS = {BOARD: (340, 121, 1651, 1017), SHEET: (340, 83, 1886, 1017)}  # in a new window on a display of 1920 x 1080
@@ -377,16 +383,16 @@ KEYS = {title: {action: f'{"Ctrl+Alt+Shift" if i < 26 else "Alt+Shift"}+{chr(65 
                 for i, action in enumerate(dict.fromkeys(action for _, action, *_ in tools if action))} for title, tools in TOOLS.items()}
 
 
-def editor(project, title, immediate=False):
+def editor(project, title, immediate=False, **inputs):
     """window(). `immediate`: a hotkey begins at the pointer at once, as KiCad has it by default; else it only takes the tool up, as a
-    click on its button does, or Escape in the dialog that it begins with"""
+    click on its button does, or Escape in the dialog that it begins with. `inputs`: more of KiCad's input settings"""
     plain = bed.settings
 
     def with_input(directory, version, *more):
         plain(directory, version, *more)
         with open(path := f'{directory}/{version}/kicad_common.json') as f:
             common = json.load(f)
-        common['input']['immediate_actions'] = immediate
+        common['input'] = {**common.get('input', {}), 'immediate_actions': immediate, **inputs}
         with open(path, 'w') as f:
             json.dump(common, f)
 
@@ -502,6 +508,352 @@ def drawn(project, title, only=()):
                 same(f'{name}{", with the edit" if between else ""}: the person takes it all back', base, contents(p.d))
             ok('  something is drawn', made[0])
             same('  it is the same as without the edit', *('\n'.join(m).encode() for m in made))
+
+
+class Hand:
+    """The mouse and keys of a person, `pause` seconds between one thing and the next, and nothing asked of KiCad"""
+
+    def __init__(self, p, pause=0.35):
+        self.p, self.x, self.pause = p, p.w.x, pause
+
+    def send(self, kind, detail=0, wait=0.01, **at):
+        xtest.fake_input(self.x, kind, detail, **at)
+        self.x.sync()
+        time.sleep(wait)
+
+    def at(self):
+        here = self.x.screen().root.query_pointer()
+        return here.root_x, here.root_y
+
+    def go(self, x, y, steps=(0.2, 0.4, 0.6, 0.8, 1), wait=0.01):
+        """`steps`: which parts of the way are gone"""
+        a, b = self.at()
+        for s in steps:
+            self.send(X.MotionNotify, x=round(a + (x - a) * s), y=round(b + (y - b) * s), wait=wait)
+        time.sleep(self.pause)
+
+    def by(self, x, y, **how):
+        a, b = self.at()
+        self.go(a + x, b + y, **how)
+
+    def down(self):
+        self.send(X.ButtonPress, 1)
+        time.sleep(min(self.pause, 0.05))  # held for longer without a move, it asks which of the things there is meant
+
+    def up(self):
+        self.send(X.ButtonRelease, 1)
+        time.sleep(self.pause)
+
+    def click(self, held=lambda: None, button=1, times=1):
+        """`held`: called while the button is down"""
+        for _ in range(times):
+            self.send(X.ButtonPress, button)
+            held()
+            self.send(X.ButtonRelease, button)
+        time.sleep(self.pause)
+
+    def key(self, name):  # not w.key(): that asks KiCad for the focus
+        code = self.x.keysym_to_keycode(XK.string_to_keysym(name))
+        self.send(X.KeyPress, code)
+        self.send(X.KeyRelease, code)
+        time.sleep(self.pause)
+
+
+@contextlib.contextmanager
+def stands(w):
+    """KiCad's process is stopped for as long: what the person does is there at once when it goes on"""
+    os.kill(w.pid, signal.SIGSTOP)
+    try:
+        time.sleep(0.05)
+        yield
+    finally:
+        os.kill(w.pid, signal.SIGCONT)
+
+
+# Name: (the tool's action, and what the person does; places as in Person.free())
+LATE = {
+    BOARD: {
+        'a via': (DRAW + 'via', ('click', 0), ('go', 4)),
+        'a line, ended with Escape': (DRAW + 'line', ('click', 0), ('click', 4), ('key', 'Escape'), ('go', 5)),
+        'a straight track': (ROUTE + 'SingleTrack', ('click', 0), ('double', 1), ('go', 4)),
+        'a track with a corner': (ROUTE + 'SingleTrack', ('click', 0), ('go', 1), ('double', 5), ('go', 6)),
+    },
+    SHEET: {
+        'a cross': (SDRAW + 'placeNoConnect', ('click', 0), ('go', 4)),
+        'a wire': (WIRE + 'drawWires', ('click', 0), ('double', 1), ('go', 4)),
+        'a wire, then Escape': (WIRE + 'drawWires', ('click', 0), ('double', 1), ('key', 'Escape'), ('go', 4)),
+    }}
+
+
+def late(project, title, only=(), **inputs):
+    """Clicks count where they were made, whether KiCad follows the person, or does not answer for a moment and they go on, with an agent's
+    edit in that moment or without, or with one between the button's down and up. Not so what is dragged or moved, or begun by a key"""
+    with editor(project, title, **inputs) as w:
+        p = person(w, title)
+        hand = Hand(p)
+
+        def does(pause, held=lambda: None):
+            hand.pause = pause
+            for what, detail in steps:
+                if what == 'key':
+                    hand.key(detail)
+                else:
+                    hand.go(*places[detail])
+                    if what != 'go':
+                        hand.click(held, times=2 if what == 'double' else 1)
+
+        def while_it_stands():
+            with stands(w):
+                does(0.03)
+
+        def with_an_edit():
+            answer = []
+            agent = threading.Thread(target=lambda: (time.sleep(0.1), answer.append(said(p.edit))))
+            agent.start()
+            while_it_stands()
+            agent.join()
+            ok('  the edit goes in, or is told what is begun', answer[0] == 'yes' or 'begun' in answer[0], answer)
+
+        ways = {'': lambda: does(0.35), ', KiCad stands': while_it_stands, ', KiCad stands and an edit comes': with_an_edit,
+                ', an edit comes while the button is down': lambda: does(0.35, lambda: said(p.edit))}
+        for name, (action, *steps) in LATE[title].items():
+            if only and not any(o in name for o in only):
+                continue
+            made = {}
+            for way, do in ways.items():
+                p.rest()
+                p.select()
+                p.look()
+                # On the grid: between two of its points a pixel more or less makes a difference
+                places = [p.on_screen(at.x, at.y) for at in map(p.place_at, range(9))]
+                p.point(*places[6])
+                base = contents(p.d)
+                p.take(action)
+                do()
+                time.sleep(1)
+                p.rest()
+                # Which end of a wire is its first is by chance
+                made[way] = sorted(re.sub(r'\(xy [^)]*\)( \(xy [^)]*\))+', lambda m: ' '.join(sorted(re.findall(r'\(xy [^)]*\)', m[0]))), i)
+                                   for i in new_in(base, contents(p.d), p.text_id.value))
+                taken_back(p, f'{name}{way}', base)
+                if way:
+                    same('  it is what it is when KiCad follows', *('\n'.join(made[m]).encode() for m in ('', way)))
+                else:
+                    ok('  something is made', made[way])
+
+
+def taken_back(p, name, base):
+    for _ in range(12):
+        if contents(p.d) == base:
+            break
+        p.key('ctrl+z')
+    same(f'{name}: the person takes it all back', base, contents(p.d))
+
+
+def quick(project, title, only=(), **inputs):
+    """What the person's quick hands do while KiCad is at work on what they did just before: no stop, and no agent"""
+    MOST = 1.3  # mm that something may be off: a step of the grid, not the distance at which a part is taken hold of
+    with editor(project, title, **inputs) as w:
+        p = person(w, title)
+        hand = Hand(p, 0)
+
+        def went():
+            """How far the part has gone, in mm; None if it is gone"""
+            try:
+                now = p.d.get_items_by_id(p.found[0].id)[0]
+            except ApiError:
+                return None
+            return complex(now.position.x - p.found[0].position.x, now.position.y - p.found[0].position.y) / MM
+
+        def over(select=True, beside=(12, 14 if title == BOARD else 5)):
+            """`beside` the middle of the part, by more than the grid"""
+            if select:
+                p.select(p.found[0])
+            p.point(p.found[1][0] + beside[0], p.found[1][1] + beside[1])
+            time.sleep(0.4)
+
+        def scene(name, before, do, judge, times=2):
+            if only and not any(o in name for o in only):
+                return
+            for n in range(times):
+                p.rest()
+                p.select()
+                p.look()
+                base = contents(p.d)
+                before()
+                do()
+                time.sleep(1.2)
+                good, info = judge()
+                for window_title in p.dialogs():
+                    p.w.key('Escape', window_title)
+                    time.sleep(0.5)
+                p.rest()
+                ok(f'{name}, {n + 1}', good, info)
+                taken_back(p, '  then', base)
+
+        def moved_by(gap, *then):
+            def do():
+                hand.key('m')
+                time.sleep(gap)
+                for step in then:
+                    step()
+            return do
+
+        # Taken hold of beside its middle, a part may snap to one of its pins: what comes of it at leisure is right
+        for name, *then in ('a click', hand.click), ('an arrow and Return', lambda: hand.key('Right'), lambda: time.sleep(0.6), lambda: hand.key('Return')):
+            leisure = []
+
+            def as_at_leisure():
+                leisure.append(went())
+                return leisure[-1] is not None and abs(leisure[-1] - leisure[0]) <= MOST and abs(leisure[0]) < 6, leisure
+
+            for gap in 1.5, 0, 0.1, 0.2, 0.4:
+                scene(f'move, and {name} {gap} s later', over, moved_by(gap, *then), as_at_leisure, 1 if gap > 1 else 2)
+
+        def dragged_then(pause, *then):
+            def do():
+                hand.pause = pause
+                hand.down()
+                hand.by(150, -100, steps=(0.3, 0.6, 1))
+                for step in then:
+                    step()
+                hand.pause = 0
+            return do
+
+        for pause in 0, 0.05, 0.15:
+            scene(f'a drag, Escape {pause} s later, then the button up', over, dragged_then(pause, lambda: hand.key('Escape'), hand.up), lambda: (went() == 0, went()))
+
+        def by_hand():
+            """Small steps, then larger ones, for a second"""
+            hand.down()
+            hand.by(150, -100, steps=(0.01, 0.03, 0.06, *(i / 40 for i in range(4, 41))), wait=0.03)
+            time.sleep(0.4)
+            hand.up()
+
+        scene('a drag that begins with small steps', over, by_hand, lambda: ((d := went()) is not None and d.real > 10 and d.imag < -5, d), 2)
+
+        boxes = []
+        def around():
+            p.point(p.found[1][0] - 60, p.found[1][1] - 60)
+
+        def box(steps, wait):
+            def do():
+                hand.pause = 0.4  # KiCad draws a box a moment later than the pointer goes, and takes what it has drawn
+                hand.down()
+                hand.by(120, 120, steps=steps, wait=wait)
+                hand.up()
+                hand.pause = 0
+            return do
+
+        def selected():
+            boxes.append(sorted(str(i.id) for i in p.d.get_selection()))
+            # Under X11 the last bit of the way is told to KiCad only sometimes
+            return len(boxes[-1]) > 0.7 * len(boxes[0]) > 0, [len(b) for b in boxes]
+
+        scene('a box drawn slowly', around, box([i / 20 for i in range(1, 21)], 0.05), selected, 1)
+        scene('a box that begins with small steps', around, box((0.02, 0.05, 0.1, *(i / 20 for i in range(4, 21))), 0.03), selected)
+
+        vias = []
+        def in_hand():
+            p.point(*p.on_screen((at := p.place_at(4)).x, at.y))
+            vias[:] = [p.place_at(4), {i.id.value for i in items()}]
+            p.take(DRAW + 'via' if title == BOARD else SDRAW + 'placeNoConnect')
+            time.sleep(0.4)
+
+        def items():
+            return p.d.get_vias() if title == BOARD else p.d.get_items(types=[KiCadObjectType.KOT_SCH_NO_CONNECT])
+
+        def placed():
+            new = [i.position for i in items() if i.id.value not in vias[1]]
+            off = [abs(complex(at.x - vias[0].x, at.y - vias[0].y)) / MM for at in new]
+            return len(off) == 1 and off[0] <= 3, off
+
+        def turned(gap):
+            def do():
+                hand.click(button=4)
+                time.sleep(gap)
+                hand.click()
+            return do
+
+        for gap in 0, 0.05, 0.2:
+            scene(f'the wheel, and a click {gap} s later', in_hand, turned(gap), placed, 2)
+
+        def on_it():
+            p.key('Home')  # the wheel has turned
+            p.look()
+            over(False, (12, 14) if title == BOARD else (0, 0))
+
+        def opened():
+            hand.click(times=2)
+            hand.key('Delete')
+
+        def opened_late():
+            with stands(w):
+                opened()
+
+        def still_there():
+            shown = p.dialogs()
+            return bool(shown) and went() == 0, (shown, went())
+
+        scene('a double click, then Delete, which is not for the part', on_it, opened, still_there, 2)
+        scene('the same while KiCad stands', on_it, opened_late, lambda: (went() == 0, went()), 2)
+
+
+def waits(project, title, only=()):
+    """An edit lets the person's hand go first, a second at most, so that a click does not meet a KiCad that is at work. Reads don't wait"""
+    with editor(project, title) as w:
+        p = person(w, title)
+        hand = Hand(p, 0)
+        going = threading.Event()
+
+        def timed(call):
+            start = time.time()
+            answer = said(call)
+            return time.time() - start if answer == 'yes' else 99
+
+        def moves():
+            while going.is_set():
+                hand.by(30, 0, wait=0.02)
+                hand.by(-30, 0, wait=0.02)
+
+        def while_moving(call):
+            going.set()
+            person = threading.Thread(target=moves)
+            person.start()
+            time.sleep(0.5)
+            try:
+                return timed(call)
+            finally:
+                going.clear()
+                person.join()
+
+        p.point(*p.free(4))
+        ok('an edit goes in at once', (t := timed(p.edit)) < 0.7, t)
+        ok('  also if the pointer moves without a tool', (t := while_moving(p.edit)) < 0.7, t)
+        p.take(DRAW + 'line' if title == BOARD else WIRE + 'drawWires')
+        time.sleep(1)
+        ok('  and under a tool while the hand rests', (t := timed(p.edit)) < 0.7, t)
+        ok('it waits while the hand moves with a tool on, for a second', 0.9 < (t := while_moving(p.edit)) < 1.8, t)
+        ok('  the next one does not', (t := while_moving(p.edit)) < 0.7, t)
+        time.sleep(3.2)
+        ok('a read does not wait', (t := while_moving(p.read)) < 0.7, t)
+        p.rest()
+        time.sleep(3.2)
+        p.point(*p.free(0))
+        hand.down()
+        hand.by(60, 60)
+        release = threading.Timer(0.6, lambda: hand.send(X.ButtonRelease, 1))
+        release.start()
+        ok('it waits for the button to come up', 0.4 < (t := timed(p.edit)) < 1, t)
+        release.join()
+
+
+def late_without_warp(project, title):
+    late(project, title, warp_mouse_on_move=False)
+
+
+def quick_without_warp(project, title):
+    quick(project, title, warp_mouse_on_move=False)
 
 
 def notice(project, title, only=()):
@@ -661,6 +1013,6 @@ def new_in(base, after, but):
 
 if __name__ == '__main__':
     project = f'{REPO}/kicad/demos/pic_programmer/pic_programmer.kicad_pro'
-    what = {'table': table, 'tools': tools, 'drawn': drawn, 'chance': chance, 'notice': notice, 'freed': freed}[arguments.check]
+    what = {'table': table, 'tools': tools, 'drawn': drawn, 'chance': chance, 'notice': notice, 'freed': freed, 'late': late, 'quick': quick, 'waits': waits}[arguments.check]
     for title in {'board': [BOARD], 'schematic': [SHEET]}.get(arguments.editor, [BOARD, SHEET]):
         what(project, title, only=arguments.only or ())

@@ -1819,9 +1819,9 @@ def openeditor_untitled():
                 r.menu(SCH, 'Tools', 'Update Schematic from PCB...')
             while time.time() < end and not (any(wanted in t for t in seen) and not dialogs(r)):
                 seen.extend(t for t in dialogs(r) if t not in seen)
-                if dialogs(r) and not dialogs(r)[-1].startswith('Load'):
+                if (there := dialogs(r)) and not there[-1].startswith('Load'):
                     try:
-                        r.bed.key('Escape', dialogs(r)[-1])
+                        r.bed.key('Escape', there[-1])
                     except SystemExit:  # it has closed
                         pass
                 time.sleep(0.5)

@@ -42,6 +42,9 @@
     end. The few that don't are listed there, by name. A new tool needs nothing if it does as the others.
   - For an edit a tool that is on is put down and taken up again (`TOOL_PUT_DOWN`, within the request): between two events it may
     point to the item under the pointer, which the edit may free. Lost with it: the net that a zone tool took from the selection.
+  - Edits wait up to a second for a hand that moves with a tool on or holds a button (`KICAD_API_SERVER::waitsForHand`): the next click would
+    meet a KiCad that is at work. Such a click counts where it was made, if KiCad has moved neither the pointer nor the view since
+    (`TOOL_DISPATCHER::isLateClick`). Moves, drags and keys go by the pointer as it is, as upstream.
   - Reads always go in but while the document is loaded, or an operation yields from inside its work (fill, check).
   - The 3D plugins link `eda_draw_frame.cpp` and are unloaded again: what it calls must not pull in wxAny types (properties panel).
 - `kicad-lovely/`: branch `lovely-kicad`: all of our work, commit by commit on top of `fixes` of the bug-fix project (on our

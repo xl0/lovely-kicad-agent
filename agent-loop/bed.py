@@ -100,7 +100,6 @@ def settings(directory, version, project, every_library):
                    'do_not_show_again': {'data_collection_prompt': True, 'update_check_prompt': True,
                                          'env_var_overwrite_warning': True, 'zone_fill_warning': True},
                    'graphics': {'canvas_type': 1},
-                   'input': {'warp_mouse_on_move': False},
                    'session': {'remember_open_files': False}}
                   | ({} if os.environ.get('KICAD_BED_AUTOSAVE') else {'system': {'file_autosave': 0}}), f)
     with open(f'{d}/kicad.json', 'w') as f:
