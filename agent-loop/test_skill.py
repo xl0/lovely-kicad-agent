@@ -1426,7 +1426,7 @@ def headless(out):
         run.says('stopped', run.kc('status'), 'not open')
         run.kc('start')
         run.says('and it was saved', run.kc('describe', 'C8'), '100n', 'Capacitor_SMD', '1 /pic_sockets/VCC_PIC')
-        run.says('a net class that a script changes is told', run.kc('py', stdin=CLASS), 'net classes or their assignments changed')
+        run.kc('py', stdin=CLASS)
         run.says('it is unsaved', run.kc('status'), 'board: unsaved: changes through the API')
         run.says('stop keeps it', run.kc('stop', code=1), 'unsaved edits in board')
         run.kc('save')

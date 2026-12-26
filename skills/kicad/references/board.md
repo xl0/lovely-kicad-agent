@@ -95,8 +95,7 @@ A placed symbol or footprint is a copy: when its library changes, it stays as it
 ## Net classes, stackup
 
 The project's net classes and the board's stackup are not edits: no undo, so keep what you read, and put it back if it came out wrong.
-Net classes live in the project's `.kicad_pro`, which KiCad writes with its other files. It does not count them as an unsaved edit: `kc py` marks
-the board unsaved when a script changed them or their assignments, so that `kc save` and `kc stop` know. Change them in `kc py` only.
+Net classes live in the project's `.kicad_pro`, which is written with the board: a change marks it unsaved (the schematic if there is no board).
 `e.track` and `e.via` take the width and size of the net's class as it is then.
 
     from kipy.project_types import NetClass, NetClassAssignments, NetClassPatternAssignment
