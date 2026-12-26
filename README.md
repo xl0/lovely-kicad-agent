@@ -108,8 +108,9 @@ ln -s "$PWD/skills/kicad" ~/.claude/skills/kicad     # Claude Code; for another 
 uv sync --locked --project skills/kicad-physics
 ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
 
-# optional: FreeCAD 26.3, the AppImage from freecad.org; then restart FreeCAD
-skills/freecad/scripts/fc install --freecad /path/to/FreeCAD.AppImage
+# optional: FreeCAD 26.3, unpacked from its AppImage into dist/freecad, with the add-on inside. Start dist/freecad/AppRun
+/path/to/FreeCAD_26.3-Linux-x86_64.AppImage --appimage-extract && mv squashfs-root dist/freecad
+ln -s ../../../../skills/freecad/addon/AgentBridge dist/freecad/usr/Mod/
 ln -s "$PWD/skills/freecad" ~/.claude/skills/freecad
 ```
 

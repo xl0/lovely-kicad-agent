@@ -17,7 +17,13 @@ Qt's "offscreen" platform crashes it.
 
 `fc board` needs the kicad skill beside this one (`../kicad`, or set `KC` to its `kc`).
 
-FreeCAD itself: the official AppImage of the release, checked against the sha256 GitHub publishes for it.
+FreeCAD itself: the official AppImage of the release, checked against the sha256 GitHub publishes for it. Or unpacked, all of it
+in one directory, the add-on inside instead of `fc install`, nothing in the user's directories: in this skill's repository
+
+    /path/to/FreeCAD_26.3-Linux-x86_64.AppImage --appimage-extract && mv squashfs-root dist/freecad
+    ln -s ../../../../skills/freecad/addon/AgentBridge dist/freecad/usr/Mod/
+
+The person starts `dist/freecad/AppRun`; `fc start` finds it there.
 
 ## When the next FreeCAD comes
 

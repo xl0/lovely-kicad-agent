@@ -131,7 +131,8 @@ def code(a):
 
 
 def freecad_bin(given):
-    b = given or os.environ.get("FREECAD") or shutil.which("freecad") or shutil.which("FreeCAD")
+    own = os.path.join(os.path.realpath(HERE), "..", "..", "..", "dist", "freecad", "AppRun")  # unpacked there: references/setup.md
+    b = given or os.environ.get("FREECAD") or (os.path.exists(own) and os.path.normpath(own)) or shutil.which("freecad") or shutil.which("FreeCAD")
     if not b:
         raise Problem("no FreeCAD found: pass --freecad PATH (the AppImage, or bin/freecad of an install), or set FREECAD")
     return b
