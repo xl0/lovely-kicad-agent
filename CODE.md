@@ -69,6 +69,7 @@
   KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
+  The copy's text differing is no proof: KiCad may cut the same copper into other rings (`same_copper`: area and moments by net and layer).
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
   `BoardEdit.vias_in` judges each place by `Room.objections`, not `Room.free`, which keeps out of pads.
   `kc drc` names what is cut off from each unconnected net (`facts.cut_off`): a marker does not say which end is alone. The groups

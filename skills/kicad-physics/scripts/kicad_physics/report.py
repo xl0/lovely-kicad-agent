@@ -46,6 +46,8 @@ def name_of(ss):
     return short(ss[0]['net']) + (f" / {short(ss[0]['pair'])}" if ss[0]['pair'] else '')
 
 
+CAP_NEAR = 5.0      # mm: farther from a split, a capacitor does the return current little good
+
 def places(xs, fmt, n=3):
     """The n first of xs (worst first) by fmt, and how many more"""
     return '; '.join(fmt(x) for x in xs[:n]) + (f'; and {len(xs) - n} more' if len(xs) > n else '')
@@ -201,29 +203,42 @@ def findings(r, d, tol):
                 now = ' and '.join(f'{l}:{n}' for l, n in filter(None, g[0]['refs'])) or 'none'
                 one.append((longest / 2 * scale(longest), f"{name}: over {now} instead of {was} along {where}", g[0]))
     # stretches with no plane beneath: weighed as a mismatch of 3 tolerances over their length, against the rise time
-    gaps, minor, unknown = [], [], []
+    gaps, minor, unknown, splits = [], [], [], []
     for (net, layer), xs in r['crossings'].items():
         name, sb = name_of(by[net]), short_below(by[net])
         delay = float(np.median([s['delay'] for s in by[net] if s.get('delay')] or [6.0]))
         merged = []
         for x in sorted(xs, key=lambda x: -x['len']):     # the two lines of a pair over one gap: one place
-            if not any(np.linalg.norm(np.array(x['at']) - np.array(m['at'])) < 0.6 + m['len'] / 2 for m in merged):
+            if not any(np.linalg.norm(np.array(x['at']) - np.array(m['at'])) < 0.6 + m['len'] / 2
+                       and set(x.get('split', ())) == set(m.get('split', ())) for m in merged):    # two splits close by are two
                 merged.append(x)
         for x in merged:
             weight = 3 * x['len'] / sb[0] if sb else None
-            if not x['hole']:
-                gaps.append((1 + (weight or 1), f"{name} on {layer} {x['len']:.1f} mm at {at(x)} ({x['plane']})", x))
+            there = ', '.join(f'{n or "no net"} on {l}' for l, n in x['there']) or 'nothing on another layer'
+            place = f"{name} on {layer} {x['len']:.1f} mm at {at(x)}"
+            if 'split' in x:
+                a, b = (n or 'no net' for n in x['split'])
+                dist, ref = x['cap'] or (np.inf, None)
+                cap = (f"nearest capacitor between them: {ref}, {dist:.1f} mm" if dist <= CAP_NEAR else
+                       f"no capacitor between them within {CAP_NEAR:g} mm" + (f" (nearest: {ref}, {dist:.1f} mm)" if ref else ''))
+                splits.append((dist, f"{name} on {layer} passes from over {a} to over {b} ({x['plane']}) at {at(x)}; {cap}", x))
+            elif not x['hole']:
+                gaps.append((1 + (weight or 1), f"{place} (no fill on {x['plane']}; {there} there)", x))
             elif weight is not None and weight > 1:
-                gaps.append((weight, f"{name} on {layer} {x['len']:.1f} mm at {at(x)} (a clearance hole in {x['plane']}; "
-                                     f"matters at a {sb[1][0]:g} ps rise)", x))
+                gaps.append((weight, f"{place} (a clearance hole in {x['plane']}; matters at a {sb[1][0]:g} ps rise)", x))
             else:
                 minor.append((name, x['len'], x))
                 if weight is None:
                     unknown.append(6 * x['len'] * delay)    # the rise below which it would matter, ps
+    if splits:
+        splits.sort(key=lambda g: -g[0])
+        one.append((3 if splits[0][0] > CAP_NEAR else 1, f"A split plane under the track (the return current gets across only through a "
+                    f"capacitor), the farthest from one first: " + places(splits, lambda g: g[1]), splits[0][2]))
     if gaps:
-        gaps.sort(key=lambda g: -g[0])
-        one.append((gaps[0][0], f"Gaps in the plane under the track (a slot, a split, the fill's end: no impedance there, the "
-                                f"return current detours), the longest first: " + places(gaps, lambda g: g[1]), gaps[0][2]))
+        weight = max(g[0] for g in gaps)           # the line's place among the others; within it, as it says
+        gaps.sort(key=lambda g: -g[2]['len'])
+        one.append((weight, f"Gaps in the plane a track runs along (no copper of any net on that layer: a slot, a split, the fill's "
+                            f"end; the return current detours), the longest first: " + places(gaps, lambda g: g[1]), gaps[0][2]))
     if minor:
         n = len({m[0] for m in minor})
         one.append((0.25, f"{plural(n, 'net')} {'passes' if n == 1 else 'pass'} clearance holes of vias or pads beside "

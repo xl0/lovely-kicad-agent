@@ -1049,6 +1049,29 @@ def with_text(path, wanted):
         return False
 
 
+def cuts(out):
+    """KiCad cuts the fill of this board into other rings in a copy than in the open board: that is no change. A hole that is
+    in another place is one, though the area stays"""
+    demo = f'{DEMOS}/openair-max/One-Air-Max.kicad_pro'
+    run, directory = scratch(demo, out, False)
+    try:
+        shutil.copy(demo.replace('.kicad_pro', '.kicad_pcb'), run.files[1])  # as it is shipped: converted beforehand, it is cut alike
+        run.kc('start', '--convert')
+        run.says('filled for this KiCad', run.kc('refill'), 'filled anew')
+        run.says('the same copper in other rings is up to date', run.kc('refill'), 'all zones are up to date')
+        run.kc('save')
+        run.kc('stop')
+        board = text(run.files[1])  # the vias 0.1 mm to the side, and no fill
+        with open(run.files[1], 'w') as f:
+            f.write(re.sub(r'(\(via\s+\(at )([\d.]+)', lambda m: f'{m[1]}{float(m[2]) + 0.1:.4f}', board))
+        run.kc('start')
+        run.says('holes that are elsewhere are not', run.kc('refill'), 'filled anew')
+    finally:
+        run.kc('stop', '--discard', code=None)
+        shutil.rmtree(directory)
+    return run
+
+
 def lock_rules(out):
     """Lock files: what a KiCad that was killed leaves is taken away by `start` if it is certain that no KiCad can own it, else it is refused with
     the reason. The package is called itself, with the processes of this user limited to what this test started (others run here)."""
@@ -1509,6 +1532,7 @@ def one(kind):
     os.makedirs(out)
     try:
         runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else lock_rules(out) if kind == 'locks' else six_layers(out) if kind == 'layers'
+                     else cuts(out) if kind == 'cuts'
                      else sheet_twice(out)).failed)
     except BaseException:
         runs.append(1)
@@ -1516,7 +1540,7 @@ def one(kind):
 
 
 kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless or a.locks)]
-threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks', 'layers'] * ('headless' in kinds) + ['locks'] * a.locks]
+threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks', 'layers', 'cuts'] * ('headless' in kinds) + ['locks'] * a.locks]
 for t in threads:
     t.start()
 for t in threads:

@@ -35,7 +35,7 @@ c = commands.add_parser('drop', help='DC voltage drop and current density on one
                         description='DC voltage drop on one net from the source to each load, current density per layer, current '
                                     'per via. Source, loads and their currents come from the person.')
 c.add_argument('net', help="'+3V3'")
-c.add_argument('--source', nargs='+', action='extend', required=True, metavar='PAD', help='the pads the current comes from: L701.2, or a part: U5')
+c.add_argument('--source', nargs='+', action='extend', required=True, metavar='PAD', help='the pads the current comes from: L701.2, or a part: U5; several: J1.5,J1.6')
 c.add_argument('--load', nargs='+', action='extend', required=True, metavar='PAD=AMPS', help="J701=2.5 'U3.VDD,U3.AVDD=0.2': pads of one load "
                "with a comma; a part name takes all its pads on the net")
 c.add_argument('--sense', nargs='+', action='extend', default=[], metavar='PAD', help="where the regulator senses (its feedback's top)")
@@ -65,6 +65,10 @@ def checked(a):
         if a.rise is not None and not a.rise > 0:
             bad.append(f'--rise {a.rise:g}: nanoseconds, above 0')
     else:
+        # pads may be listed with commas, as those of a load are
+        a.source, a.sense = ([x.strip() for v in given for x in v.split(',') if x.strip()] for given in (a.source, a.sense))
+        if not a.source:
+            bad.append('--source: no pad named')
         for spec in a.load:
             pads, _, amps = spec.rpartition('=')
             if not pads or not re.fullmatch(r'\d+(\.\d*)?|\.\d+', amps) or float(amps) <= 0:
@@ -147,7 +151,7 @@ def drop_command(a, d, work):
     loads = []
     for spec in a.load:
         pads, _, amps = spec.rpartition('=')
-        loads.append((pads, pads.split(','), float(amps)))
+        loads.append((pads, [x.strip() for x in pads.split(',')], float(amps)))
     given = {k for k in ('temp', 'plating') if getattr(a, k) is not None}
     try:
         warn = source_doubts(d, net, a.source)

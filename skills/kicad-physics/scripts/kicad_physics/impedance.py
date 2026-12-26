@@ -448,15 +448,26 @@ def widths(pool, d, samples, todo, tol):
 
 
 def crossings(d, B, samples):
-    """Where a checked track runs without the fill it uses as its plane beneath (a clearance hole, a slot, a split, the fill's
-    end): {(net, layer): [{'at', 'len' (mm of track over no plane), 'plane', 'hole' (a clearance hole of another net's via or
-    pad beside the track, under 1 mm)}]}. Gaps round the net's own vias and pads (their antipads) are left out; edges that
-    cross and come back at once (the seams KiCad's fills are cut along) are no gap."""
-    usual = defaultdict(Counter)
+    """Where a checked track runs without copper of any net on the layer its plane is on (a clearance hole, a slot, a split, the
+    fill's end): {(net, layer): [{'at', 'len' (mm of track), 'plane' (that layer), 'there' [(layer, net)] the fills of other
+    layers at the middle, 'hole' (a clearance hole of another net's via or pad beside the track, under 1 mm), and where the fill
+    on the two sides is of two nets, a split plane: 'split' (the two nets), 'cap' ((mm, ref) of the nearest capacitor between
+    them, or None)}]}. A foreign fill that the track leaves again within 2 mm is no split: the plane goes on round it. A plane's layer,
+    above or below, is the one more than half of the net's samples on the track's layer have; if neither side has one, the one
+    most have. Gaps round the net's own vias and pads (their antipads) are left out; edges that cross and come back at once
+    (the seams KiCad's fills are cut along) are no gap."""
+    seen = defaultdict(lambda: (Counter(), Counter()))             # plane layers above and below
+    total = Counter()
     for s in samples:
-        for r in s['refs']:
+        total[s['net'], s['layer']] += any(s['refs'])
+        for side, r in zip(seen[s['net'], s['layer']], s['refs']):
             if r:
-                usual[s['net'], s['layer']][r] += 1
+                side[r[0]] += 1
+    usual = {}
+    for k, sides in seen.items():
+        usual[k] = [l for side in sides for l, n in side.most_common(1) if 2 * n > total[k]] \
+            or [l for l, _ in (sides[0] + sides[1]).most_common(1)]
+    fills = sorted({(z['layer'], z['net']) for z in d['zones']})
     own = defaultdict(list)
     for v in d['vias']:
         own[v['net']].append((np.array(v['at']), (v['d'] or 0.6) / 2 + 0.6))
@@ -469,7 +480,7 @@ def crossings(d, B, samples):
         if t['net'] not in nets and t['net'] not in nets.values():
             continue
         net = t['net'] if t['net'] in nets else next(n for n, p in nets.items() if p == t['net'])
-        for plane, pnet in usual[net, t['layer']]:
+        for plane in usual.get((net, t['layer']), ()):
             if plane not in B.edges:
                 continue
             E = B.edges[plane][0]
@@ -483,7 +494,7 @@ def crossings(d, B, samples):
                 v = (w[:, 1] * e[:, 0] - w[:, 0] * e[:, 1]) / den      # along the track piece
                 vs = sorted({0.0, 1.0} | {float(x) for x in v[ok & (u >= 0) & (u < 1) & (v > 0) & (v < 1)]})
                 for a, b in zip(vs, vs[1:]):
-                    if (b - a) * L < 0.01 or B.covered(plane, A + (a + b) / 2 * dd, pnet):
+                    if (b - a) * L < 0.01 or B.covered(plane, A + (a + b) / 2 * dd):
                         continue
                     mid = A + (a + b) / 2 * dd
                     if any(np.linalg.norm(mid - q) < r for q, r in own[t['net']] + own.get(nets.get(net) or '', [])):
@@ -493,8 +504,34 @@ def crossings(d, B, samples):
                     if run and run[-1]['plane'] == plane and np.linalg.norm(run[-1]['end'] - start) < 1e-6:
                         start = run.pop()['start']      # the same gap, on from the last piece of the track (an arc)
                     gap, mid = np.linalg.norm(end - start), (start + end) / 2
-                    hole = gap < 1.0 and any(n != pnet and np.linalg.norm(mid - q) < gap / 2 + 0.8 for q, n in others)
-                    run.append({'at': mid.tolist(), 'len': gap, 'plane': plane, 'hole': hole, 'start': start, 'end': end})
+                    # a hole: the via or pad is not of the net of the fill that the track comes from
+                    hole = gap < 1.0 and any(np.linalg.norm(mid - q) < gap / 2 + 0.8 and not B.covered(plane, start - 0.02 / L * dd, n)
+                                             for q, n in others)
+                    there = [(l, n) for l, n in fills if l not in (plane, t['layer']) and B.covered(l, mid, n)]
+                    run.append({'at': mid.tolist(), 'len': gap, 'plane': plane, 'there': there, 'hole': hole, 'start': start, 'end': end})
+    caps = bridges(d)
+    for run in out.values():
+        for x in run:
+            u = (x['end'] - x['start']) / x['len']
+            # the nets of the plane's fills along 2 mm on from each end of the gap, straight on: nearest first
+            back, on = ([n for k in range(1, 41) for l, n in fills if l == x['plane'] and B.covered(l, p + k * 0.05 * s * u, n)]
+                        for p, s in ((x['start'], -1), (x['end'], 1)))
+            if back and on and back[0] not in on and on[0] not in back:
+                x['split'] = (back[0], on[0])
+                near = min(((float(np.linalg.norm(q - x['at'])), ref) for ref, q in caps.get(frozenset(x['split']), ())), default=None)
+                x['cap'] = near
+    return out
+
+
+def bridges(d):
+    """{frozenset of two nets: [(ref, at)]}: the two-pad parts between them, taken for capacitors"""
+    by_ref = defaultdict(list)
+    for p in d['pads']:
+        by_ref[p['ref']].append(p)
+    out = defaultdict(list)
+    for ref, ps in by_ref.items():
+        if len(ps) == 2 and ps[0]['net'] and ps[1]['net'] and ps[0]['net'] != ps[1]['net']:
+            out[frozenset((ps[0]['net'], ps[1]['net']))].append((ref, (np.array(ps[0]['at']) + np.array(ps[1]['at'])) / 2))
     return out
 
 
@@ -505,15 +542,10 @@ def returns(d, samples, B):
     vias_of = defaultdict(list)
     for v in d['vias']:
         vias_of[v['net']].append((np.array(v['at']), set(v['layers'])))
-    caps = defaultdict(list)
-    by_ref = defaultdict(list)
     for p in d['pads']:
-        by_ref[p['ref']].append(p)
         if p.get('drill'):
             vias_of[p['net']].append((np.array(p['at']), set(B.order)))
-    for ref, ps in by_ref.items():
-        if len(ps) == 2 and ps[0]['net'] and ps[1]['net'] and ps[0]['net'] != ps[1]['net']:
-            caps[frozenset((ps[0]['net'], ps[1]['net']))].append((ref, (np.array(ps[0]['at']) + np.array(ps[1]['at'])) / 2))
+    caps = bridges(d)
     order = [s['layer'] for s in d['stackup'] if s['kind'] == 'copper']
     checked = {s['net'] for s in samples} | {s['pair'] for s in samples if s['pair']}
     out = []

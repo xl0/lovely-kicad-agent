@@ -178,6 +178,46 @@ def boards():
     found = report.findings(impedance.check(d, rise=0.1, jobs=JOBS), d, 10)
     hit = [f[1] for f in found if 'Gaps in the plane' in f[1]]
     check('a 1.5 mm slot: a line of its own', len(hit) == 1 and '1.5 mm at (2.75, ' in hit[0], hit[0][:200] if hit else 'none')
+    # a planted split: the plane's layer goes from GND to 3V3 under the pair, 0.3 mm between the fills
+    for cap in (None, 4.1, 9.0):
+        d = board()
+        d['zones'][:1] = [{'net': net, 'layer': 'In1.Cu', 'outline': [[x0, -5], [x1, -5], [x1, 5], [x0, 5]], 'holes': []}
+                          for net, x0, x1 in (('GND', -5, 7), ('3V3', 7.3, 25))]
+        if cap:
+            d['pads'] = [{'ref': 'C12', 'num': num, 'net': net, 'at': [7.15, -0.19 - cap + dy], 'power': False, 'shapes': {}}
+                         for num, net, dy in (('1', 'GND', -0.5), ('2', '3V3', 0.5))]
+        found = report.findings(impedance.check(d, jobs=JOBS), d, 10)
+        hit = [f for f in found if 'split plane' in f[1]]
+        want = {None: 'no capacitor between them within 5 mm', 4.1: 'nearest capacitor between them: C12, 4.1 mm',
+                9.0: 'no capacitor between them within 5 mm (nearest: C12, 9.0 mm)'}[cap]
+        check(f"a split in the plane, capacitor {cap or 'none'}", len(hit) == 1 and not any('Gaps in the plane' in f[1] for f in found)
+              and hit[0][1].endswith(f': D_P / D_N on F.Cu passes from over GND to over 3V3 (In1.Cu) at (7.15, -0.19); {want}')
+              and (hit[0][0] > 1) == (cap != 4.1), hit[0] if hit else [f[1][:200] for f in found])
+    # two splits 0.5 mm apart are two, though the two lines of a pair over one are one place
+    d = board()
+    d['zones'][:1] = [{'net': net, 'layer': 'In1.Cu', 'outline': [[x0, -5], [x1, -5], [x1, 5], [x0, 5]], 'holes': []}
+                      for net, x0, x1 in (('GND', -5, 7), ('3V3', 7.2, 7.5), ('1V8', 7.7, 25))]
+    hit = [f[1] for f in report.findings(impedance.check(d, jobs=JOBS), d, 10) if 'split plane' in f[1]]
+    check('two splits close by', len(hit) == 1 and hit[0].count('passes from over') == 2, hit[0][-300:] if hit else 'none')
+    # a small foreign fill under the track, 0.6 mm of it: a few samples over it make no plane of it, which would leave all
+    # the rest of the track a gap; and no split, the plane goes on round it
+    d = board()
+    d['zones'][:1] = [{'net': 'GND', 'layer': 'In1.Cu', 'outline': [[-5, -5], [25, -5], [25, 5], [-5, 5]],
+                       'holes': [[[6.8, -1], [7.8, -1], [7.8, 1], [6.8, 1]]]},
+                      {'net': '3V3', 'layer': 'In1.Cu', 'outline': [[7, -0.8], [7.6, -0.8], [7.6, 0.8], [7, 0.8]], 'holes': []}]
+    found = report.findings(impedance.check(d, jobs=JOBS), d, 10)
+    hit = [f[1] for f in found if 'Gaps in the plane' in f[1]]
+    check('a small foreign fill: its two slits, no split, no long gap', not any('split plane' in f[1] for f in found) and len(hit) == 1
+          and re.findall(r'F\.Cu ([\d.]+) mm', hit[0]) == ['0.2', '0.2'], hit[0][-300:] if hit else 'none')
+    # longest first, whatever the order of the nets
+    d = board()
+    d['tracks'] = [{'net': n, 'layer': 'F.Cu', 'w': W, 'a': [0, y], 'b': [10, y]} for n, y in (('A', 0), ('B', 3))]
+    d['nets'] = {n: {'class': 'Default', 'profile': None} for n in ('A', 'B')}
+    d['zones'][0]['holes'] = [[[x0, y - 0.5], [x1, y - 0.5], [x1, y + 0.5], [x0, y + 0.5]] for x0, x1, y in ((4, 5, 0), (6, 8, 3))]
+    found = report.findings(impedance.check(d, ['A=50', 'B=50'], jobs=JOBS), d, 10)
+    hit = [f[1] for f in found if 'Gaps in the plane' in f[1]]
+    check('two gaps: the longer first', len(hit) == 1 and 0 <= hit[0].find('B on F.Cu 2.0 mm') < hit[0].find('A on F.Cu 1.0 mm'),
+          hit[0][-200:] if hit else 'none')
     for dist, named in ((0, True), (0.5, False), (2.0, True)):
         d = board(change=dist)
         r = impedance.check(d, jobs=JOBS)
@@ -520,7 +560,8 @@ def use():
                         (('drop', 'N', '--source', 'TP1', '--load', 'TP2=0'), 'above 0'), (('drop', 'N', '--source', 'TP1', '--load', 'TP2=abc'), 'above 0'),
                         (('drop', 'N', '--source', 'TP1', '--load=TP2=-0.5'), 'above 0'),
                         (('drop', 'N', '--source', 'TP1', '--load', 'TP2=0', '--load', 'TP2=1'), 'above 0'),   # the first is not forgotten
-                        (('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--dt', '0'), 'between 2 and 100'), (('drop', 'GND', '--source', 'NOPE', '--load', 'TP2=1'), 'no pad NOPE')):
+                        (('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--dt', '0'), 'between 2 and 100'), (('drop', 'GND', '--source', 'NOPE', '--load', 'TP2=1'), 'no pad NOPE'),
+                        (('drop', 'N', '--source', ',', '--load', 'TP2=1'), 'no pad named')):
         code, out = run(*args)
         check(f"kp {' '.join(args)}", code == 1 and words in out and 'Traceback' not in out and len(out.splitlines()) == 1, out[:120])
     helped = subprocess.run(kp + ['drop', '-h'], capture_output=True, text=True, env=env, cwd=tmp).stdout
@@ -560,6 +601,12 @@ def use():
     json.dump(d, open(path, 'w'))
     code, out = run('drop', 'N', '--source', 'U2', '--load', 'U6=0.1')
     check('a source that is an input', code == 0 and 'QUESTION' in out and 'U5.1 (VOUT)' in out, out.splitlines()[0][:160])
+    # pads listed with commas, as source, sense and load: as if each were given by itself
+    numbers = lambda *args: [l for l in run('drop', 'N', *args)[1].splitlines() if 'mV' in l]
+    apart = numbers('--source', 'U5', 'U2', '--sense', 'U6', 'U2', '--load', 'U6=0.1')
+    listed = numbers('--source', 'U5.1, U2', '--sense', 'U6,U2.1', '--load', 'U6=0.1')
+    check('a list of pads with commas', bool(apart) and len(apart) == len(listed) and apart[0] == listed[0], listed[:1] or run(
+        'drop', 'N', '--source', 'U5.1,U2', '--load', 'U6=0.1')[1][:120])
     # the same twice: the same numbers
     a1, a2 = run('drop', 'N', '--source', 'U5', '--load', 'U6=0.1')[1], run('drop', 'N', '--source', 'U5', '--load', 'U6=0.1')[1]
     strip_time = lambda t: [l for l in t.splitlines() if 'mV' in l]

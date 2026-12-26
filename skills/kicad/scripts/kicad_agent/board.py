@@ -22,6 +22,7 @@ from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 
+from .boardio import flat
 from .children import end_with_us, start
 from .schematic import match_net, meet, mm, natural, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
@@ -154,6 +155,37 @@ def opened_aside(path, d):
         process.wait()
 
 
+def copper(zones, o):
+    """What tells one fill of zones from another: by net and layer, the area of the copper and its first and second moments
+    about the point o (mm). KiCad may cut the same copper into rings elsewhere than the last time, holes being drawn into
+    the outline: these don't change with that, but with a hole that moved."""
+    sums = collections.defaultdict(lambda: [0.0] * 6)
+    for z in zones:
+        for layer, polys in z.filled_polygons.items():
+            out = sums[z.net.name if z.net else '', layer]
+            for q in polys:
+                for k, line in enumerate((q.proto.outline, *q.proto.holes)):
+                    p = [(x - o[0], y - o[1]) for x, y in flat(line)]
+                    ring = [0.0] * 6
+                    for (a, b), (c, d) in zip(p, p[1:] + p[:1]):
+                        w = a * d - c * b
+                        for i, v in enumerate((w / 2, (a + c) * w / 6, (b + d) * w / 6, (a * a + a * c + c * c) * w / 12,
+                                               (b * b + b * d + d * d) * w / 12, (a * d + 2 * a * b + 2 * c * d + c * b) * w / 24)):
+                            ring[i] += v
+                    sign = 1 if (ring[0] > 0) == (k == 0) else -1
+                    for i in range(6):
+                        out[i] += sign * ring[i]
+    return sums
+
+
+def same_copper(was, now):
+    """Whether two fills (zones of a board) hold the same copper. A fill again with nothing changed differs by 1e-8 at most
+    in `copper`'s sums, the least real change by far more than 1e-3."""
+    o = next((flat(q.proto.outline)[0] for z in was for polys in z.filled_polygons.values() for q in polys), (0, 0))
+    a, b = copper(was, o), copper(now, o)
+    return all(abs(x - y) < 1e-3 for k in a.keys() | b.keys() for x, y in zip(a.get(k, [0] * 6), b.get(k, [0] * 6)))
+
+
 class Board(Document):
     name = 'board'
 
@@ -264,18 +296,18 @@ class Board(Document):
         return BoardEdit(self, message)
 
     def outdated(self):
-        """Whether filling the zones would change anything. KiCad does not know: its marks miss a fill that was cancelled and a footprint
-        that was moved. So a copy is filled, not the open board, where a fill makes an undo step, ends the redo list and counts as
-        a change even if all stays as it was. KiCad fills alike what is alike, to the byte."""
+        """Whether filling the zones would change the copper. KiCad does not know: its marks miss a fill that was cancelled and a
+        footprint that was moved. So a copy is filled, not the open board, where a fill makes an undo step, ends the redo list and
+        counts as a change even if all stays as it was. A board that is filled can still be written otherwise: see `copper`."""
         if all(z.is_rule_area() for z in self.api.get_zones()):
             return False
         with tempfile.TemporaryDirectory(prefix='kc-') as d:
             path = f'{d}/copy.kicad_pcb'
             self.api.save_as(path)
             with end_with_us(), opened_aside(path, d) as board:
-                before = board.get_as_string()
+                before, was = board.get_as_string(), board.get_zones()
                 board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
-                return board.get_as_string() != before
+                return board.get_as_string() != before and not same_copper(was, board.get_zones())
 
     def refill(self, join=False):
         """Fills all zones anew if that changes anything, and tells whether it did. An edit does that for those it touches: this is for
