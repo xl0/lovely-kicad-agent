@@ -72,6 +72,9 @@ failed, and opens no window on your display.
 - `memory.py` (checks `library-memory`, `window-library-memory`): what the footprint libraries cost, counted per footprint in the
   tables: updates of the board without a window load only the libraries they name, and there is never a second copy. And a library
   that another program changes is still read again.
+- `library_update.py` (checks `library-update-*`, `window-library-update`): a library of complex_hierarchy changes after its parts were placed. What
+  an update tells beforehand, what it does and what it leaves alone; ERC, DRC and nets before and after; undo byte for byte.
+  `library_update_small.py` has the cases that hurt, on projects of a few parts that `small.py` writes as text: use that for a design just so.
 - `focus.py` (checks `window-focus-*`): each kind of request, one by one, beside a window of another program: KiCad's windows stay
   where they are, and the keyboard and the pointer the person's; what they do themselves still raises. Alone, `focus.py --desk follow`
   prints a table of what disturbs what. A new kind of request goes into `requests_of`.

@@ -299,6 +299,8 @@ def requests_of(a):
         ('kc py: board, move', py("with pcb.edit('x') as e: e.move('U1', by=(1, 1))")),
         ('kc sync', call('sync')),
         ('kc sync --dry', call('sync', '--dry')),
+        ('kc update --dry', call('update', '--dry')),
+        ('kc update', call('update', 'R1', 'U1', '--texts', '--anyway')),
         ('kc refill', call('refill')),
         ('kc drc --parity', call('drc', '--parity')),
         ('kc erc', call('erc')),

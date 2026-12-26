@@ -64,6 +64,16 @@ command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do i
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}),
         ('--verbose', {**FLAG, 'help': 'every line KiCad reports, also those about the new parts'}))
+command('update', 'bring placed symbols and footprints up to the version in their libraries; without parts and --all only tell which differ',
+        ('parts', {'nargs': '*', 'help': "U1 'C*': all units, symbol and footprint"}), ('--all', {**FLAG, 'help': 'every part that differs from its library'}),
+        ('--symbols', {**FLAG, 'help': 'only in the schematic'}), ('--footprints', {**FLAG, 'help': 'only on the board'}),
+        ('--dry', {**FLAG, 'help': 'only say what would change'}),
+        ('--fields', {'nargs': '+', 'default': [], 'metavar': 'FIELD', 'help': "take the library's text for these even if it was changed here: Footprint Datasheet Value"}),
+        ('--texts', {**FLAG, 'help': 'texts placed, sized and shown as in the library'}),
+        ('--attributes', {**FLAG, 'help': 'not in BOM, not on board, do not populate and the like as in the library'}),
+        ('--overrides', {**FLAG, 'help': "footprints: clearances, mask, paste and thermal settings of the library instead of the board's own; symbols: its pin maps"}),
+        ('--keep-models', {**FLAG, 'help': "leave the board's 3D models"}),
+        ('--anyway', {**FLAG, 'help': 'also symbols whose pins come off their wires or onto others, and footprints whose tracks come off their pads'}))
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
 command('route', 'plan tracks for open lines, all at once: numbers, a rule check and a picture. Only --apply changes the open board',
         ('nets', {'nargs': '*', 'help': "'SPI_*' CLK"}), ('--at', {'nargs': '+', 'default': [], 'help': 'the nets of these parts or pads: U3 U4.7'}),
@@ -204,12 +214,18 @@ def run(a):
         changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose)
         print('\n'.join(changes) or 'the board has it all already')
         if stale := s.pcb.differing():
-            print(f'their footprints differ from the library now, which this leaves as they are: {facts.names(stale)}')
+            print(f'their footprints differ from the library now, which this leaves as they are: {facts.names(stale)}. `kc update --footprints` tells how')
         if new:
             print(f'new on the board, to be placed: {" ".join(new)}')
         if failed:  # last, where it is seen
             print(f'NOT DONE, {"this would fail" if a.dry else "the board is not up to date"}: ' + '; '.join(failed) + '. Mend that, then `kc sync` again')
             return 1
+    elif a.command == 'update':
+        from .update import update
+        both = a.symbols == a.footprints
+        lines, good = update(s, a.parts, a.all, a.symbols or both, a.footprints or both, a.dry, a.fields, a.texts, a.attributes, a.overrides, a.keep_models, a.anyway)
+        print('\n'.join(lines), end='\n' * bool(lines))
+        return 0 if good else 1
     elif a.command == 'route':
         from . import route  # needs a KiCad that has what it asks for
         if a.drop:

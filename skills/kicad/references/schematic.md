@@ -63,6 +63,8 @@ library has it: `Device:C` and `Device:R` stand, pin 1 on top (`angle=90`: lying
 Look at the neighbours first (`kc look --sch U2`) and do as they do; take the footprint and fields of a like part
 (`kc parts 'C*'`).
 
+A library symbol that changed after it was placed (`lib_symbol_mismatch` in `kc erc`): `kc update U1`, [board.md](board.md), From the libraries.
+
 ## Names of nets
 
 `kc rename OLD NEW` does all of it: labels on every sheet, sheet pins, the board. In a block: `e.rename_net('SDA', 'I2C_SDA')`,

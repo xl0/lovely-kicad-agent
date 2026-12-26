@@ -74,6 +74,8 @@
   (`Room.upset`). `agent-loop/routing/test_room.py` compares both with the DRC.
   Overlaps and `near=` of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
+  `kc update` (`update.py`) asks KiCad twice: a dry run for what would change, then an edit with the parts named that do. Whose update changes nets
+  the answer does not say if no pin of it moves: more dry runs, one for each library symbol, find that out (`changing_nets`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
   (`schematic.sheet_key`): a sheet used twice has the same ids twice. A part's own values are those of the
   default design variant, whichever is shown; jobs always get a variant's name, as KiCad's do not agree on what none means
@@ -213,5 +215,15 @@ them goes into it.
   every library request has a handler; it refuses documents of another project while anything is open (CloseAllDocuments).
 - All stock footprint libraries take 1.4 GB in memory, the symbols 1.1. A KiCad without a window loads all of a kind only for
   `kc lib` without a library name. The library adapter is shared, but statics are one per kiface: what uses them must be virtual.
+- Updates from the libraries (branch `library`, `UpdateSymbolsFromLibrary`, `UpdateFootprintsFromLibrary`) run the code of KiCad's own dialogs:
+  `SYMBOL_LIBRARY_UPDATER`, taken out of `DIALOG_CHANGE_SYMBOLS`, and `BOARD::ExchangeFootprint`, split into preparing the new footprint
+  and putting it there, so that a dry run touches nothing. A field was edited if its text is not that of the schematic's own copy of the library
+  symbol; a board has no such copy, so its clearance overrides stay and are told.
+  What becomes of nets is known only from doing it: a dry run does it and takes it back (`tryEdit`), and reads the nets by pads in every design variant.
+  Whether symbols differ is decided by what a file would hold (`LIB_SYMBOL::IsSameInFile`): `LIB_SYMBOL::Compare`, and so ERC, the dialogs and
+  `SCH_SCREEN::Append`, are blind to names of pins and to pins joined by jumpers.
+- A sheet keeps one copy of each library symbol for all symbols that use it. Exchange, undo and revert take all symbols concerned off the
+  sheet before the first comes back; else that one finds the other version in use and gets its own under a new name (`lib_name "R_1"`).
+  Its copies of the alternate symbols of design variants go with the images of the symbols (`SCH_SYMBOL::ReplacedVariantSymbols`).
 - A symbol has one instance per sheet path: what adds one to a sheet in our code must give it one on every path of that sheet
   (`AddOtherPlacements`, `MoveInstancesIntoSheet`), or the other uses of the sheet don't list it.

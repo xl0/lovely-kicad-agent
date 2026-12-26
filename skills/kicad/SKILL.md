@@ -91,6 +91,7 @@ one block; for the next one read it again or give its reference.
     EOF
     kc rename SDA I2C_SDA    # a net: its labels on every sheet, and the board if nothing else waits to go there
     kc sync --dry            # what "Update PCB from Schematic" would do; without --dry: does it, lists what is to be placed
+    kc update                # parts that are not as in their libraries any more, and what an update would change; `kc update U1 'C*'`, `--all`: does it
     kc py <<'EOF'
     with pcb.edit('Place C5 at U2.1') as e:             # tracks do not follow a part on the board
         e.move('C5', near='U2.1', angle=90)

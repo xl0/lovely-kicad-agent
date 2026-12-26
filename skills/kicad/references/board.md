@@ -63,11 +63,31 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 which KiCad drops beside the board: place them. Footprints whose symbol is gone are removed: see `kc sync --dry` first. Parts
 are matched by their link to the symbol; `--by-reference` for boards that lost it. It tells in full what is changed on parts that were
 there (a footprint field, a group, ...) and counts what is routine (fields and pins of new parts, sheet names and unit metadata): `--verbose` lists all. It also names the parts whose footprint
-is not as in their library any more (pads, number of shapes, 3D models): `sync` leaves those as they are, and KiCad's API can't exchange them yet.
-Tell the person: Tools > Update Footprints from Library in the PCB Editor does it. Copper goes to another net with its pads;
-if some is left without a net, `sync` warns.
+is not as in their library any more (pads, number of shapes, 3D models): `sync` leaves those as they are, `kc update` (below) exchanges them.
+Copper goes to another net with its pads; if some is left without a net, `sync` warns.
 What it cannot do (a footprint that is in no library of the table, say) it names last, one part each, and it ends with exit code 1: the
 board is not up to date then, and that part is not on it.
+
+## From the libraries
+
+A placed symbol or footprint is a copy: when its library changes, it stays as it was, and `kc erc` says `lib_symbol_mismatch`, `kc drc`
+`lib_footprint_mismatch`. `kc update` is KiCad's "Update Symbols / Footprints from Library", for the documents as they are open:
+
+    kc update                        # which parts differ, and what an update would change in each. Changes nothing
+    kc update U1 'C*' --dry          # the same for these
+    kc update U1 'C*'                # does it: symbols (all units, on all sheets) and footprints, one undo step for each document.
+                                     # A locked part only by its own name, not for a `*`
+    kc update --all --footprints     # all that differ, but for locked parts; or --symbols
+
+- What the person has of their own stays: references, values, places, nets, variants, texts on the board, and a symbol's field whose text was
+  changed on the sheet (it says "keeps its Footprint"). `--fields Footprint Datasheet` takes the library's all the same, `--texts` its places and
+  sizes of texts, `--attributes` DNP, not in BOM and the like, `--overrides` a footprint's clearance, mask, paste and thermal settings.
+  3D models are the library's, unless `--keep-models`.
+- A symbol is left alone if nets would change, on any sheet and in any design variant (pins that move, come or go, a power symbol that is not global
+  any more, pins joined inside), and a footprint if its pads move off their tracks or come to touch copper of other nets. It says which and
+  where. If that is wanted: `--anyway`, then join the pins and route those pads again. Zones it does not look at: fill them.
+- Units of a part go together or not at all. A symbol's pin map (which pad a pin goes to) stays the schematic's; `--overrides` takes the library's.
+- After it: `kc sync` if it says that a symbol has another footprint now or that pads were added or have other numbers; then `kc erc`, `kc drc`.
 
 ## Net classes, stackup
 
