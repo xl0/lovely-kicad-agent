@@ -16,6 +16,7 @@ side by side, what moves in green, on the back violet, with its reference. What 
     kc place --at U3 U7                   # the parts that belong to these by the netlist: capacitors, feedback, inductor, crystal ...
     kc place --area 60,60,140,120         # the parts wholly in there, but for connectors, switches and test points; they stay in there
     kc place 'C4*' --area 60,60,90,90     # these, and they go in there
+    kc place --at U3 --keep-free 50,20,58,70   # none of them in this strip, on either side, also not those that lie there now: room for a run of tracks
     kc place '*' --fix 'MK*' 'J*' 'U1'    # all but these. Say what is where the case or the function wants it: the netlist can't
     kc place '*' --turn 'MK*'             # all, but the MK* keep their points and may only turn, by 90 degrees; 'MK*=45', 'MK*.3=15': about pad 3
     kc place 'C[0-9]*' --unroute --anew   # from nothing, without regard to how they lie; the lines of their nets round them all go. Else what lies there is mended
@@ -26,7 +27,8 @@ It takes `--seconds` (60) for the search, up to `--routing` (30) for the router,
 more than a thousand parts over ten. More of both helps on full boards. For a few parts it cuts the piece of the board out that their lines can need (`looked at x ..`): half a
 minute, one and a half on the largest boards. Name parts by groups, each at its place, rather than all at once.
 Stopped (a signal, or the shell that started it is gone) it leaves nothing running; with `&` or `nohup` it goes on without the shell.
-Locked parts, parts in a group and what `--fix` names stay, and lights that lie on the board, unless you name them in full. No part changes its side.
+Locked parts, parts in a group and what `--fix` names stay, and lights that lie on the board, unless you name them in full. The same holds for a part whose body hangs over the board's edge.
+No part changes its side.
 Connectors, modules with an antenna, lights and switches are for the case and the hand: place them with the person first.
 
 **A board of nothing yet** goes better in two passes, as a person does it: `kc place 'U*' 'Q*'`, look and `--apply`, then the small parts. Leave these beside the
@@ -74,8 +76,12 @@ track, and steps of 45 routed worse than fixed ones, as the search has more to t
   the placement isn't good enough yet. More `--seconds`, a larger area, other parts named too, or another layer for tracks. **Two layers with parts packed on
   both sides, and ground only poured between the tracks, is what it does worst**: use it for single groups (`--at`) there.
 - `takes up ...`: how many tracks and vias of which nets go, and where. Those that others use too stay.
-- `FAR FROM ITS PIN`: of parts placed from nothing the first capacitor of a chip's supply should be within 3 mm of its pin and a resistor in series within 5, or as
-  near as the bodies let it. If there was no room, this says what lies there instead: fix or move that, or give the chip more room.
+- `FAR FROM ITS PIN`: of parts placed from nothing the first capacitor of a chip's supply should be within 3 mm of its pin, a resistor in series and a crystal within 5, a
+  crystal's capacitors within 3 of it, or as near as the bodies let it; others are pushed aside for it. So this is rare, and mostly a thing for the person: a part that covers
+  the pin on that side of the board. It says what lies there.
+- `IN THE WAY OF A PAIR`: a part lies on the straight way of a differential pair that is not laid yet, between two parts that stay: no other place was found. The pair can go
+  round it, or the part elsewhere (`--keep-free`).
+- `the ground was left to lines`: before an edge of a dense chip that many lines leave by, parts cost by lines per mm, so they go to its other edges or further off.
 - `loops`: from the nearest supply pin over the capacitor and back to that chip's ground, on average and the longest, of all small capacitors named, whatever
   they were taken for.
 - `SOLDER WOULD RUN INTO VIAS`: a pad with paste would lie on or beside the hole of a via that stays. KiCad's check is silent if both are of one net.

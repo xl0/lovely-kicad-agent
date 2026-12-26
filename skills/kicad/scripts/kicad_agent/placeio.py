@@ -9,9 +9,10 @@ from kipy.geometry import Angle, Vector2
 from kipy.proto.board import board_types_pb2 as bt
 
 from .board import from_segment
+from .room import partner
 from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, bare_places, flat, in_board, outline_of, pasted, ratsnest, shape_lines
 
-VERSION = 4  # of the text, as router/placer.cpp has it
+VERSION = 5  # of the text, as router/placer.cpp has it
 WIDER = 8  # mm: of a board only the piece round an area counts, wider by that much
 YARD = {bt.BL_F_CrtYd: 0, bt.BL_B_CrtYd: 1}
 FAB, SILK = {bt.BL_F_Fab: 0, bt.BL_B_Fab: 1}, {bt.BL_F_SilkS: 0, bt.BL_B_SilkS: 1}
@@ -21,8 +22,11 @@ IN, OUT, PASSIVE, POWER_IN, POWER_OUT = 1, 2, 4, 8, 9  # KiCad's EPT_ numbers of
 SUPPLIES = re.compile(r'[APD]?V(I|IN|O|OUT|CC|DD|SYS|BUS|BAT)\d*')  # names of pins
 PLUG = re.compile(r'conn(ector)?[_:-]|pin_?(header|socket)|(^|[_:-])(idc|dsub|d-sub|rj45|jst|molex|terminal_?block|barrel_?jack|usb_[abc])', re.I)  # names of footprints of connectors
 PIN = 1.2  # mm: plated pads from this size on are those of wires, not of a chip's holes
-DECOUPLE, SERIES = 3, 5  # mm: no farther from its pin should be the first capacitor of a supply, and a resistor in series
+DECOUPLE, SERIES = 3, 5  # mm: no farther from its pin should be the first capacitor of a supply and those of a crystal; a resistor in series and a crystal
 BESIDE = 8  # mm from a pin: a part lies at it
+DENSE, MANY, CROWDED, OUTER, DEEP = 40, 10, 0.8, 1.5, 3  # a chip with so many pads, of which so many lines leave by one edge, so many per mm of it: pads so near to the edge
+# go there, and so deep before it the ground is theirs, mm
+LINE, PAIR, LONE = 4, 60, 10  # mm of track that a mm2 there costs, for each line per mm; on the way of a pair; on that of one line
 FAR = 15  # mm from its pin: a part that lies on the board and so far off may be meant for something else
 REACHES = 1.0  # mm: a connector so near to the edge is plugged from outside
 SHEET = 0.2  # weight of lying near the largest chip of the same sheet, where a line's length counts 1
@@ -415,8 +419,10 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
         ground_ = [k for k, n in enumerate(parts[i].nets) if n in ground]
         terms = [(max(t[0], 1 if t[2] in ground_ else 3), *t[1:]) if t[1] == i else t for t in terms]
     for role in told.values():
-        if role.what == 'in series at' or role.of in fetch and role.pin and not role.within:
+        if role.what in ('in series at', 'crystal of') or role.of in fetch and role.pin and not role.within:
             role.within = SERIES
+        elif role.what == 'load of':  # at the crystal
+            role.within = DECOUPLE
     for i, role in told.items():  # as near as the bodies let it: a ball lies deep under its package
         if role.within and parts[role.pin[0]].side == parts[i].side:
             own = min((depth(parts[i], k) for k, n in enumerate(parts[i].nets) if n == parts[role.pin[0]].nets[role.pin[1]]), default=0)
@@ -441,6 +447,98 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     return terms, told
 
 
+def dear_ground(board, parts, free, anew, window=None):
+    """Ground that parts had better leave to lines that are not laid yet, [(cost of a mm2, sides, nets whose parts may be there, corners, words)]: before the edges of chips that many
+    leave by, on the straight way of differential pairs, and on that of lines that leave the window, as their other end is missing in there. Only between
+    parts that stay. anew: names of nets that are to be laid anew"""
+    open_, side_of, out = ratsnest(board), lambda p: 1 << p.side, []
+    names = {e.net.name for e in open_} | set(anew)
+    at = {i: in_board(p.item, [(q.position.x / MM, q.position.y / MM) for q in p.pads]) for i, p in enumerate(parts) if p.pads and not free(p)}
+    of_net = collections.defaultdict(list)
+    for i, p in enumerate(parts):
+        for k, n in enumerate(p.nets):
+            if n in names:
+                of_net[n].append((i, k))
+    supply = lambda n: GROUND.search(n) or SUPPLY.match(n)
+
+    def goals(i, net, seen=()):
+        """The places of the pads on chips and plugs that a line leads to, through what has two pads"""
+        for j, k in of_net[net]:
+            if j != i and j not in seen:
+                if len(parts[j].pads) > 2:
+                    yield at[j][k] if j in at else None
+                elif len(parts[j].pads) == 2 and not seen and (other := parts[j].nets[1 - k]) and not supply(other):
+                    yield from goals(i, other, (j,))
+
+    def band(a, b, wide, longer=0):
+        d = math.dist(a, b) or 1
+        u, v = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+        return [(x + s * longer * u + t * wide * v, y + s * longer * v - t * wide * u) for (x, y), s, t in ((a, -1, -1), (b, 1, -1), (b, 1, 1), (a, -1, 1))]
+    # Edges
+    for i in at:
+        p = parts[i]
+        if len(p.pads) < DENSE or not (is_chip(p) or is_connector(p)):
+            continue
+        frame = [(q.position.x / MM, q.position.y / MM) for q in p.pads]
+        (x0, y0), (x1, y1) = (tuple(map(f, zip(*(p.body or frame)))) for f in (min, max))
+        edges = {'left': (x0, y0, x0, y1, -1, 0), 'right': (x1, y0, x1, y1, 1, 0), 'upper': (x0, y0, x1, y0, 0, -1), 'lower': (x0, y1, x1, y1, 0, 1)}
+        leave = collections.defaultdict(set)
+        c, s = math.cos(math.radians(p.angle)), math.sin(math.radians(p.angle))
+        for k, net in enumerate(p.nets):
+            if net not in names or supply(net) or not (to := list(goals(i, net))):
+                continue
+            x, y = frame[k]
+            far = {'left': x - x0, 'right': x1 - x, 'upper': y - y0, 'lower': y1 - y}
+            near = min(far, key=far.get)
+            if far[near] > OUTER:  # a ball further in: by where it goes to
+                known = [q for q in to if q]
+                if not known:
+                    continue
+                q = min(known, key=lambda q: math.dist(q, at[i][k]))
+                dx, dy = q[0] - p.x, q[1] - p.y
+                u, v = (dx * c - dy * s) / (x1 - x0), (dx * s + dy * c) / (y1 - y0)
+                near = ('left' if u < 0 else 'right') if abs(u) > abs(v) else 'upper' if v < 0 else 'lower'
+            leave[near].add(net)
+        for name, those in leave.items():
+            n = len(those)
+            a, b, d, e, u, v = edges[name]
+            wide = math.dist((a, b), (d, e))
+            if n >= MANY and n / wide > CROWDED:
+                corners_ = in_board(p.item, [(a, b), (d, e), (d + u * DEEP, e + v * DEEP), (a + u * DEEP, b + v * DEEP)])
+                x, y = (sum(q[k] for q in corners_) / 4 for k in (0, 1))
+                where = max((('left', p.x - x), ('right', x - p.x), ('upper', p.y - y), ('lower', y - p.y)), key=lambda w: w[1])[0]
+                out.append((LINE * n / wide, side_of(p), those, corners_, f'before the {where} edge of {p.ref} ({n} lines leave there)'))
+    # Pairs
+    for net in sorted(names):
+        other = partner(net)
+        if other not in names or net > other:
+            continue
+        ends = []
+        for i in {i for i, _ in of_net[net]} & {i for i, _ in of_net[other]} & set(at):
+            one, two = ([at[i][k] for k, n in enumerate(parts[i].nets) if n == x] for x in (net, other))
+            ends.append((min(((math.dist(a, b), ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)) for a in one for b in two))[1], i))
+        if len(ends) < 2:
+            continue
+        c = board.get_netclass_for_nets([n for n in board.get_nets() if n.name == net])[net]
+        mm = lambda v, other: v / MM if v else other
+        wide = mm(c.diff_pair_track_width, mm(c.track_width, 0.2)) + mm(c.diff_pair_gap, 0.2) / 2 + mm(c.clearance, 0.2)
+        joined, left = ends[:1], ends[1:]
+        while left:
+            a, b = min(((a, b) for a in joined for b in left), key=lambda x: math.dist(x[0][0], x[1][0]))
+            left.remove(b)
+            joined.append(b)
+            out.append((PAIR, side_of(parts[a[1]]) | side_of(parts[b[1]]), (net, other), band(a[0], b[0], wide), f'on the way of the pair {net} from {parts[a[1]].ref} to {parts[b[1]].ref}'))
+    # Lines that lead out of the window
+    if window:
+        ours = {n for p in parts if free(p) for n in p.nets}
+        inside_ = lambda q: window[0] < q[0] < window[2] and window[1] < q[1] < window[3]
+        for e in open_:
+            a, b = ((x.position.x_nm / 1e6, x.position.y_nm / 1e6) for x in (e.start, e.end))
+            if e.net.name not in ours and not (inside_(a) and inside_(b)):
+                out.append((LONE, 3, (e.net.name,), band(a, b, 0.15), ''))
+    return out
+
+
 def listed(board):
     """The parts of a board, in the order that their places in lists mean"""
     return sorted((Part(f) for f in board.get_footprints()), key=lambda p: (p.ref, p.id))  # KiCad's order changes with every edit
@@ -463,14 +561,15 @@ def elsewhere(terms, told, parts, others):
             {to[i]: Role(role.what, role.of, at(role.pin), role.text, at(role.asked), role.within) for i, role in told.items() if to[i] is not None})
 
 
-def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=(), joined=(), known=None):
+def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=(), joined=(), known=None, clear=(), dear=()):
     """The text for the placer, the parts in its order, and {place in it: Role} of those that have one.
     free: tells for a Part whether it may move. taken: copper layers without tracks. loose: courtyards may overlap (the board's rules say
     so): then the bodies count, or of the parts that stay without one the pads. area: x0, y0, x1, y1, where the parts that move have to stay. near: {reference: pad}
     ('U3.7', or a part) that say more than the netlist does. turns: {id: ((x, y), step)}: these keep that point of their frame where it is and
     turn only, to multiples of step degrees. anew: where the parts lie now says nothing. fetch: as for `roles`.
     through: groups of nets that are joined by parts not there yet: for the lines each is one. joined: nets that are whole, whatever is missing here.
-    known: (terms, told, parts) of `roles_on` for the board with all that is missing here."""
+    known: (terms, told, parts) of `roles_on` for the board with all that is missing here. clear: x0, y0, x1, y1 each, where none that
+    moves may be. dear: of `dear_ground`."""
     parts = listed(board)
     footprints = [p.item for p in parts]
     mobile = [bool(free(p)) for p in parts]
@@ -529,7 +628,8 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
         elif loose and not mobile[i]:
             yards = {}
         if is_connector(p) and p.body and any(segment_near(a, b, in_board(p.item, p.body), REACHES) for e in edges for a, b in zip(e, e[1:])):
-            for side in (0, 1):  # behind a plug at the edge too: its lugs, what is plugged in, the hand
+            lugs = any(q.proto.type in (bt.PT_PTH, bt.PT_NPTH) for q in p.pads)
+            for side in (0, 1) if lugs else (p.side,):  # behind a plug at the edge too, if it goes through the board
                 yards.setdefault(side, [p.body])
         corners = in_board(p.item, [c for q in yards.values() for line in q for c in line]) or [(p.x, p.y)]
         there = mobile[i] or seen(corners, 5)
@@ -574,6 +674,11 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
             a, b, c, d = box.pos.x / MM, box.pos.y / MM, (box.pos.x + box.size.x) / MM, (box.pos.y + box.size.y) / MM
             drawn.append((t.layer, [(a, b), (c, b), (c, d), (a, d)]))
     out += [f'keep -1 ptv {1 << index[layer]} {points(line)}' for layer, line in drawn if layer in index and seen(line)]
+    out += [f'clear 4 {a} {b} {c} {b} {c} {d} {a} {d}' for a, b, c, d in clear]
+    for cost, sides, own, line, _ in dear:
+        if seen(line):
+            own = sorted({number[n] for n in own if n in number})
+            out.append(f'dear {cost:.2f} {sides} {len(own)} {" ".join(map(str, own))} {points(line)}')
     limit = {(i, role.pin): role.within for i, role in told.items() if role.within and role.pin}
     out += [f'term {w} {a} {j} {b} {k} {limit.get((a, (b, k)), 0)}' for w, a, j, b, k in terms]
     return '\n'.join(out) + '\n', parts, told

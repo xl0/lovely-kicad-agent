@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|sensors|plans|person|boards|window|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|sensors|plans|person|boards|window|hold|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'sensors', 'plans', 'person', 'boards', 'window', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'sensors', 'plans', 'person', 'boards', 'window', 'hold', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -229,7 +229,7 @@ def paste():
     d = tempfile.mkdtemp(dir=TMP)
     edges = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
     for drill in (False, True):
-        lines = ['placement 4', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+        lines = ['placement 5', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -1 1 -1 1 1 -1 1', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1',
                  'part 1 0 1 16 10 0 C1 1 1', 'yard 1 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', 'pad 1 1 1 -0.6 0 0.3 0.4 0 0 1', 'pad 1 0 1 0.6 0 0.3 0.4 0 0 1',
                  'copper 1 3 0.3 11.5 10 11.5 10', *(['drill 11.5 10 0.15'] if drill else []), 'term 4 1 0 0 0 0']
@@ -255,17 +255,17 @@ def slot():
     d = tempfile.mkdtemp(dir=TMP)
     edges = [(0, 0), (40, 0), (40, 20), (0, 20), (0, 0)]
     full = [(2, 2, 24, 9.2), (2, 10.8, 24, 18), (13.8, 9.2, 24, 10.8), (2, 9.2, 8.6, 10.8)]  # no parts there: only a slot east of the chip is left, and the rest of the board
-    for steep in (0, 10):
-        lines = ['placement 4', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+    for limit in (0, 3):
+        lines = ['placement 5', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -0.7 1 -0.7 1 0.7 -1 0.7', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1']
         for i, name in ((1, 'C1'), (2, 'R1')):
             lines += [f'part {i} 0 1 {28 + 4 * i} 10 0 {name} {i} {i}', f'yard {i} 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', f'pad {i} 1 1 -0.6 0 0.3 0.4 0 0 1', f'pad {i} 0 1 0.6 0 0.3 0.4 0 0 1']
-        lines += [f'keep -1 p 3 4 {a} {b} {c} {b} {c} {e} {a} {e}' for a, b, c, e in full] + ['term 1 1 0 0 0 3', 'term 4 2 0 0 0 0']
+        lines += [f'keep -1 p 3 4 {a} {b} {c} {b} {c} {e} {a} {e}' for a, b, c, e in full] + [f'term 1 1 0 0 0 {limit}', 'term 4 2 0 0 0 0']
         with open(f'{d}/board', 'w') as f:
             f.write('\n'.join(lines) + '\n')
-        done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=1', 'threads=1', f'steep={steep}'], capture_output=True, text=True)
+        done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=1', 'threads=1'], capture_output=True, text=True)
         far = {w[5]: math.dist(map(float, w[2:4]), (10.7, 10)) for w in map(str.split, open(f'{d}/out')) if w[0] == 'part'}
-        if steep:
+        if limit:
             check('what has to be near its pin gets the room there, and the other goes elsewhere', far['C1'] < 3 < far['R1'], f'{far}\n{done.stderr}')
         else:
             check('(without the limit the other part would lie there: the case is one)', far['R1'] < 3 < far['C1'], f'{far}')
@@ -435,6 +435,46 @@ def window():
     check('most of its parts: all of the board is looked at', not code and 'looked at' not in out, out)
 
 
+def hold():
+    """What belongs to a pin is there, a strip stays free, and nothing lies on the way of a pair"""
+    # Full: all of its small parts from nothing. Its rules let courtyards overlap, and capacitors lie behind its plugs
+    hub = Project('stickhub')
+    hub.kc('start', '--convert')
+    code, out, made, d = hub.place('C*', 'R*', 'D*', 'Y*', '--unroute', '--seconds', '10', '--routing', '10')
+    check('as somebody packed it: mended, not placed anew, though parts lie under one that stays', not code and len(made['parts']) < 15 and 'as the parts lie now: 0 open' in out, out)
+    code, out, made, d = hub.place('C*', 'R*', 'D*', 'Y*', '--anew', '--unroute', '--seconds', '40', '--routing', '5')
+    none = next(iter(re.findall(r'^NO FREE PLACE FOUND: (.*)', out, re.M)), '').split()
+    far = re.findall(r'^FAR FROM ITS PIN.*found: (\w+),', out, re.M)
+    check('a board that is packed full, from nothing: nearly all find a place', not code and len(none) <= 3, out)
+    check('  and are at their pins', len(far) <= 4, out)
+    check('  a capacitor that hangs over the edge stays', 'C38' not in made['asked'] and 'so they stay: C38' in out, out)
+
+    # Two pairs between parts that stay, no track of them yet
+    radio = Project('royalblue54L_feather')
+    radio.kc('start', '--convert')
+    radio.py('\npcb.api.remove_items([*pcb.api.get_tracks(), *pcb.api.get_vias()])')
+    code, out, *_ = radio.place('C*', 'R*', 'L*', 'D*', 'Y*', '--anew', '--seconds', '15', '--routing', '5')
+    check('at most one part, of 36, lies on the straight way of a pair', not code and sum(len(x.split()) for x in re.findall(r'^IN THE WAY OF A PAIR.*?: (.*?), on the', out, re.M)) < 2, out)
+    check('the ground before an edge that many lines leave by is told', 'the ground was left to lines' in out and 'edge of U1 (' in out, out)
+    # Where there is no other place it is told: the way is as narrow as the area that the part has to stay in
+    code, out, *_ = radio.place('C1', '--area', '129,104.6,137,105.8', '--anew', '--seconds', '3', '--routing', '3')
+    check('  what has no other place is told', not code and re.search(r'IN THE WAY OF A PAIR.*: C1, on the way of the pair /Debugger/D', out), out)
+
+    # A strip for a run of tracks
+    pic = Project('pic_programmer')
+    pic.kc('start', '--convert')
+    strip = 100, 60, 125, 130
+    for how in (), ('--anew',):
+        parts = pic.state()['parts']
+        inside = lambda x, y: strip[0] < x < strip[2] and strip[1] < y < strip[3]
+        there = {r for r, p in parts.items() if inside(*p[:2]) and re.fullmatch(r'[CRDQ]\d+', r)}
+        code, out, made, d = pic.place('C[0-9]*', 'R[0-9]*', 'D*', 'Q*', '--unroute', '--keep-free', ','.join(map(str, strip)), '--seconds', '10', '--routing', '5', *how)
+        now = {p['ref']: p['to'] for p in made['parts']}
+        check(f'--keep-free {" ".join(how)}: none of the {len(there)} parts that lie there stays, none goes there', not code and there and there & set(made['asked']) <= set(now) and not any(inside(*to[:2]) for to in now.values()), f'{there - set(now)} {[r for r, to in now.items() if inside(*to[:2])]}\n{out}')
+    code, out, *_ = pic.place('C*', '--unroute', '--keep-free', '1,2,3')
+    check('--keep-free that is no box: refused', code and '--keep-free x1' in out, out)
+
+
 def ends():
     """What `kc place` and `kc route` start goes with them, however they end; also the KiCad that a copy is open in"""
     def below(pid):
@@ -509,7 +549,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, sensors, plans, person, boards, window, ends, bed):
+    for part in (paste, slot, sensors, plans, person, boards, window, hold, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

@@ -23,6 +23,9 @@
 //   drill X Y R                    the hole of a via that stays: paste would run into it, also of the same net
 //   copper NET LAYERS R X Y X Y    a track or via (then a point twice) that stays, R: half its width
 //   keep PART KINDS LAYERS N X Y ...           p: no parts, t: no tracks, v: no vias. PART -1: in board coordinates
+//   clear N X Y ...              no part that moves in there, on either side, also none that lies there now
+//   dear COST SIDES M NET ... N X Y ...   ground that a part had better leave to tracks: COST for each mm2 it takes, SIDES 1: front, 2: back, 3: both.
+//                                Parts on one of the M NETs may be there. Convex, in board coordinates
 //   term WEIGHT PART PAD PART PAD WITHIN   the first belongs near the second; from WITHIN mm on, from middle to middle, that is dear. 0: no such limit
 //
 // Parts that belong alike to chips of one footprint (LIKE of the part, KIN of the chip, the pads that join them) are placed as one:
@@ -48,7 +51,7 @@
 #include <omp.h>
 
 using namespace std;
-const int VERSION = 4;
+const int VERSION = 5;
 map<string, double> P = { { "moves", 500 }, /* for each part that may move */ { "seeds", 0 }, { "seed", 1 }, { "grid", 0.1 }, { "hot", 4 }, { "cold", 0.02 },
     { "room", 0.01 },    // mm more round each courtyard
     { "over", 20 },      // a mm of overlap, in mm of track
@@ -77,10 +80,11 @@ typedef vector<V> Poly;
 struct Pad { int part, net; unsigned layers; int kind = 0; int paste = 0; double x, y, w, h, a; vector<array<float, 2>> spots, grains; float grain = 0; /* mm2 that each of the points stands for */ };
 struct Part { int side; bool free; V at; double a; string name; vector<Poly> yards[2]; vector<int> pads, nets, terms; double r = 0; /* reach of it all */ vector<double> angles; int like = 0, kin = 0;
     bool real = true; /* not a track or a keep-out */ int head = -1, tribe = -1; /* the part it belongs to, and all those that belong so to one of its kind */
-    double step = 0; V pivot = { 0, 0 }; /* only turns, about this point of its frame, by so much */ double turn = 0; /* 180: joined the other way round than its tribe */ };
+    bool leaves = false; /* it lies where no part may be */ double step = 0; V pivot = { 0, 0 }; /* only turns, about this point of its frame, by so much */ double turn = 0; /* 180: joined the other way round than its tribe */ };
 struct Net { bool plane = false, pour = false, laid = false; double width = 0.2, clear = 0.2, via = 0.6, edge = 0.3, hole = 0.25; string name; vector<int> pads; int first = 0; };
 struct Term { double w; int a, b; double within = 0; };
 struct Keep { bool p, t, v; unsigned layers; Poly poly; };
+struct Dear { double cost; int sides; set<int> nets; Poly p; double x0, y0, x1, y1; }; vector<Dear> dear; vector<Poly> clear;
 vector<Pad> pads; vector<Part> parts; vector<Net> nets; vector<Term> terms; vector<Keep> keeps; vector<array<V, 2>> edges;
 map<array<int, 2>, vector<array<double, 3>>> drills; const double DRILLS = 2, PASTE = 0.1;   // holes of vias, by squares of so many mm; and how far paste keeps from them
 vector<Poly> areas; vector<double> window; int tribes = 0; vector<char> tracks; int NL = 0, NE = 0; vector<int> mobile; map<int, int> netIndex;
@@ -142,6 +146,23 @@ vector<Poly> convex( Poly p )   // pieces of a polygon, by cutting ears
     }
     out.push_back( p );
     return out;
+}
+double shared( const Poly& a, const Poly& b )   // mm2 that lie in both of two convex shapes
+{
+    auto area2 = []( const Poly& p ) { double s = 0; for( size_t i = 0, j = p.size() - 1; i < p.size(); j = i++ ) s += p[j].x * p[i].y - p[i].x * p[j].y; return s; };
+    Poly out = a; const double way = area2( b ) < 0 ? -1 : 1;
+    for( size_t i = 0, j = b.size() - 1; i < b.size() && !out.empty(); j = i++ )
+    {
+        auto in = [&]( V q ) { return way * ( ( b[i].x - b[j].x ) * ( q.y - b[j].y ) - ( b[i].y - b[j].y ) * ( q.x - b[j].x ) ); }; Poly next;
+        for( size_t k = 0, l = out.size() - 1; k < out.size(); l = k++ )
+        {
+            const double u = in( out[l] ), v = in( out[k] );
+            if( ( u < 0 ) != ( v < 0 ) ) next.push_back( { out[l].x + ( out[k].x - out[l].x ) * u / ( u - v ), out[l].y + ( out[k].y - out[l].y ) * u / ( u - v ) } );
+            if( v >= 0 ) next.push_back( out[k] );
+        }
+        out = next;
+    }
+    return out.empty() ? 0 : fabs( area2( out ) ) / 2;
 }
 double depth( const Poly& a, const Poly& b, double room )   // how far two convex shapes reach into each other
 {
@@ -275,6 +296,12 @@ void read( const char* path )
         }
         else if( what == "pad" ) { int i, n; Pad p; s >> i >> n >> p.layers >> p.x >> p.y >> p.w >> p.h >> p.a >> p.kind >> p.paste; p.part = i; p.net = n ? netIndex[n] : 0; parts[i].pads.push_back( pads.size() ); pads.push_back( p ); }
         else if( what == "drill" ) { array<double, 3> h; s >> h[0] >> h[1] >> h[2]; drills[{ (int) floor( h[0] / DRILLS ), (int) floor( h[1] / DRILLS ) }].push_back( h ); }
+        else if( what == "clear" ) { Keep q; q.poly = poly( s ); q.layers = ~0u; q.p = true; q.t = q.v = false; keeps.push_back( q ); clear.push_back( q.poly ); }
+        else if( what == "dear" )
+        {
+            Dear d; int m, n; s >> d.cost >> d.sides >> m; while( m-- ) { s >> n; d.nets.insert( netIndex[n] ); } d.p = poly( s );
+            d.x0 = d.y0 = 1e9; d.x1 = d.y1 = -1e9; for( V q : d.p ) { d.x0 = min( d.x0, q.x ); d.x1 = max( d.x1, q.x ); d.y0 = min( d.y0, q.y ); d.y1 = max( d.y1, q.y ); } dear.push_back( d );
+        }
         else if( what == "keep" )
         {
             int i; string k; Keep q; s >> i >> k >> q.layers; q.poly = poly( s );
@@ -426,7 +453,7 @@ struct State
     // Of a part with all others (but for those in `light`), and with what is outside; and how much its pads lack to holes, edges and copper
     // When places are mended, what lies tight as somebody placed it is no fault
     bool mends = false;
-    bool stays( int i ) const { return !parts[i].free || ( hypot( at[i].x - parts[i].at.x, at[i].y - parts[i].at.y ) < 1e-3 && fabs( remainder( ang[i] - parts[i].a, 360 ) ) < 0.01 ); }
+    bool stays( int i ) const { return !parts[i].free || ( !parts[i].leaves && hypot( at[i].x - parts[i].at.x, at[i].y - parts[i].at.y ) < 1e-3 && fabs( remainder( ang[i] - parts[i].a, 360 ) ) < 0.01 ); }
     double overlap( int i, const vector<char>* light = nullptr )
     {
         double sum = 0; const bool still = mends && stays( i );
@@ -635,6 +662,17 @@ struct State
         return q.w * hypot( dx, dy ) + ( parts[pads[q.a].part].tribe >= 0 ? 0 : cSteep * strain( t ) );   // in a unit the pull of all copies is enough: more would break it up
     }
     double cSteep = P["steep"];
+    double toll( int i ) const   // for the ground it takes that tracks need
+    {
+        double sum = 0; if( !parts[i].free || ( mends && stays( i ) ) ) return 0;
+        for( auto& d : dear )
+        {
+            if( at[i].x + parts[i].r < d.x0 || at[i].x - parts[i].r > d.x1 || at[i].y + parts[i].r < d.y0 || at[i].y - parts[i].r > d.y1 ) continue;
+            if( any_of( parts[i].nets.begin(), parts[i].nets.end(), [&]( int n ) { return d.nets.count( n ); } ) ) continue;
+            for( int side : { 0, 1 } ) if( d.sides >> side & 1 ) for( auto& y : yard[side][i] ) sum += d.cost * shared( y, d.p );
+        }
+        return sum;
+    }
     double strain( int t ) const { const Term& q = terms[t]; return q.within ? max( 0.0, hypot( px[q.a] - px[q.b], py[q.a] - py[q.b] ) - q.within ) : 0; }
     double cost() const { return cL * wire + cC * cross + cB * blocks + cV * vias + cO * hard * over + access + cT * term + cG * tight; }
     double hard = 1;
@@ -652,6 +690,7 @@ struct State
             old.at.push_back( at[i] ); old.ang.push_back( ang[i] );
             ns.insert( ns.end(), parts[i].nets.begin(), parts[i].nets.end() );
             for( int t : parts[i].terms ) if( termSeen[t] != mark ) { termSeen[t] = mark; ts.push_back( t ); }
+            term -= toll( i );
         }
         sort( ns.begin(), ns.end() ); ns.erase( unique( ns.begin(), ns.end() ), ns.end() );
         auto touched = [&]() { for( int i : who_ ) around( at[i], parts[i].r + 2, [&]( int j ) { for( int k : parts[j].pads ) if( padSeen[k] != mark && !pads[k].spots.empty()
@@ -664,7 +703,7 @@ struct State
         for( int n : ns ) for( int e = nets[n].first; e < nets[n].first + (int) nets[n].pads.size() - 1; e++ )
             if( movingNow[pads[ends[e][0]].part] == mark || movingNow[pads[ends[e][1]].part] == mark ) { note( e ); out( e ); }
         for( int i : who_ ) { padsUnder( i, -1 ); takePads( i, -1 ); }
-        for( size_t a = 0; a < who_.size(); a++ ) { int i = who_[a]; put( i, to[a], turn[a] ); enter( i ); takePads( i, 1 ); over += overlap( i ); }
+        for( size_t a = 0; a < who_.size(); a++ ) { int i = who_[a]; put( i, to[a], turn[a] ); enter( i ); takePads( i, 1 ); over += overlap( i ); term += toll( i ); }
         for( int n : ns )
         {
             tree( n, pairs ); int first = nets[n].first, m = pairs.size(); static thread_local vector<char> has; has.assign( m, 0 );
@@ -715,6 +754,7 @@ struct State
         vector<array<int, 2>> pairs;
         for( size_t n = 1; n < nets.size(); n++ ) if( !nets[n].plane && nets[n].pads.size() > 1 ) { tree( n, pairs ); int e = nets[n].first; for( auto& p : pairs ) in( e++, n, p ); }
         for( size_t t = 0; t < terms.size(); t++ ) term += termCost( t );
+        for( int i : mobile ) term += toll( i );
         for( int i : mobile ) { leave( i ); }
         for( int i : mobile ) { enter( i ); over += overlap( i ); }
         for( size_t k = 0; k < pads.size(); k++ ) if( !pads[k].spots.empty() ) access += reach[k] = wayCost( k );
@@ -777,7 +817,7 @@ struct Laid
         }
         for( size_t i = 0; i < parts.size(); i++ ) walled( i, 1 );
         for( int i : mobile ) s.leave( i );
-        for( int i : mobile ) { s.enter( i ); over += s.overlap( i ); neat += inLine( i ); }
+        for( int i : mobile ) { s.enter( i ); over += s.overlap( i ); term += s.toll( i ); neat += inLine( i ); }
         for( size_t t = 0; t < terms.size(); t++ ) term += s.termCost( t );
         for( int t = 1; t < things; t++ ) lay( t );
         again();
@@ -972,8 +1012,8 @@ struct Laid
             for( int k : parts[i].pads ) if( stubOf[k] >= 0 ) want( stubOf[k] );
         }
         for( int t : ts ) term -= s.termCost( t );
-        for( int i : who ) { over -= s.overlap( i ); neat -= inLine( i ); away -= left( i ); s.leave( i ); walled( i, -1 ); }
-        for( size_t a = 0; a < who.size(); a++ ) { int i = who[a]; s.put( i, to[a], turn[a] ); s.enter( i ); away += left( i ); over += s.overlap( i ); neat += inLine( i ); walled( i, 1 ); }
+        for( int i : who ) { over -= s.overlap( i ); term -= s.toll( i ); neat -= inLine( i ); away -= left( i ); s.leave( i ); walled( i, -1 ); }
+        for( size_t a = 0; a < who.size(); a++ ) { int i = who[a]; s.put( i, to[a], turn[a] ); s.enter( i ); away += left( i ); over += s.overlap( i ); term += s.toll( i ); neat += inLine( i ); walled( i, 1 ); }
         for( int t : ts ) term += s.termCost( t );
         // Whose way does it lie on now?
         for( int i : who )
@@ -1138,7 +1178,7 @@ Result anneal( int seed )
         }
     };
     // What lies on something goes to the nearest free place that costs least, a chip with its unit; out of its unit goes only what finds none in it
-    int held = -1;   // this one stays, others make room for it
+    auto lies = [&]( int i ) { double o = s.overlap( i ); for( int j : units.followers[i] ) o += s.overlap( j ); return o; };
     auto settle = [&]( auto& s2 )
     {
         s2.hard = 5;
@@ -1174,16 +1214,15 @@ Result anneal( int seed )
             }
             units.at[q] = best->at; units.ang[q] = best->ang; who.clear(); to.clear(); turn.clear(); spread( q, best->at, best->ang ); carry(); s2.move( who, to, turn );
         }
-        auto lies = [&]( int i ) { double o = s.overlap( i ); for( int j : units.followers[i] ) o += s.overlap( j ); return o; };
         vector<char> hopeless( parts.size() ), pushed( parts.size() ); const double t0 = now();
         vector<int> large = mobile; std::stable_sort( large.begin(), large.end(), []( int a, int b ) { return parts[a].r > parts[b].r; } );   // these find room least
-        for( int round = 0; round < 8; round++ ) for( int i : large ) if( i != held && !hopeless[i] && !( limit && now() - t0 > 0.25 * limit + 20 ) )
+        for( int round = 0; round < 8; round++ ) for( int i : large ) if( !hopeless[i] && !( limit && now() - t0 > 0.25 * limit + 20 ) )
         {
             if( units.of[i] >= 0 ) { if( round < 2 || s.overlap( i, round < 6 ? &light : nullptr ) < 1e-3 ) continue; units.release( i ); }
             if( ( round < 2 ? lies( i ) : s.overlap( i ) ) < 1e-3 ) continue;
             if( round >= 2 && lies( i ) < 1e-3 ) continue;
             const V from = s.at[i]; V bestTo = from; const double turn0 = s.ang[i]; double bestTurn = turn0, low = 1e30, least = lies( i ), asideTurn = 0; int since = 0, tried = 0; V aside = { 1e30, 0 };
-            vector<char> smaller( parts.size() ); for( int j : mobile ) smaller[j] = j != held && parts[j].r < 0.8 * parts[i].r && units.of[j] < 0 && units.followers[j].empty() && !parts[j].step;
+            vector<char> smaller( parts.size() ); for( int j : mobile ) smaller[j] = parts[j].r < 0.8 * parts[i].r && units.of[j] < 0 && units.followers[j].empty() && !parts[j].step;
             auto put = [&]( bool back ) { static thread_local vector<V> at; static thread_local vector<double> ang; if( !back ) { at.clear(); ang.clear(); for( int j : who ) { at.push_back( s.at[j] ); ang.push_back( s.ang[j] ); } }
                 for( int j : who ) s.leave( j );
                 for( size_t k = 0; k < who.size(); k++ ) { s.put( who[k], back ? at[k] : to[k], back ? ang[k] : turn[k] ); s.enter( who[k] ); } };
@@ -1213,7 +1252,50 @@ Result anneal( int seed )
         }
     };
 
-    // What is too far from its pin after that: the best place round the pin, if need be one where others have to go, which then find another
+    // What still lies on something, or (`hold`) is too far from its pin: each goes to the best of some places near, again and again. What finds no better one
+    // takes, now and then, the least bad other one: whoever is there is in its way then, and goes too. Lines count little here; the best state of all is kept.
+    // What is in units goes with its chip
+    auto away = [&]( int i ) { double d = 0; for( int t : parts[i].terms ) if( pads[terms[t].a].part == i ) d += s.strain( t ); return d; };
+    auto shove = [&]( auto& s2, bool hold )
+    {
+        auto wrong = [&]( int i ) { return lies( i ) + ( hold ? max( 0.0, away( i ) - 0.2 ) : 0 ); };
+        const double t0 = now(), NEAR = 0.01, YIELD = 0.4; const int SWEEPS = 400, PLACES = 80;
+        const vector<V> was = s.at; const vector<double> old = s.ang; vector<V> bestAt = was; vector<double> bestAng = old; pair<size_t, double> least = { mobile.size() + 1, 0 };
+        vector<int> loose; for( int i : mobile ) if( units.of[i] < 0 ) loose.push_back( i );
+        auto put = [&]( int i, V p, double a ) { who = { i }; to = { p }; turn = { a }; carry(); for( size_t k = 0; k < who.size(); k++ ) { s.leave( who[k] ); s.put( who[k], to[k], turn[k] ); s.enter( who[k] ); } };
+        auto bad = [&]( int i ) { double c = s.toll( i ) + 0.3 * hypot( s.at[i].x - was[i].x, s.at[i].y - was[i].y ); for( int t : parts[i].terms ) c += s.termCost( t ); return wrong( i ) + NEAR * c; };
+        for( int sweep = 0; sweep < SWEEPS; sweep++ )
+        {
+            vector<int> stuck; double sum = 0; for( int i : loose ) if( const double o = wrong( i ); o > 1e-3 ) { stuck.push_back( i ); sum += o; }
+            if( pair<size_t, double> n = { stuck.size(), sum }; n < least ) { least = n; bestAt = s.at; bestAng = s.ang; }
+            if( stuck.empty() || ( limit && now() - t0 > 0.25 * limit ) ) break;
+            shuffle( stuck.begin(), stuck.end(), rnd ); const double wide = 2 + 6.0 * sweep / SWEEPS;
+            for( int i : stuck ) if( wrong( i ) > 1e-3 )   // it may have been freed meanwhile
+            {
+                struct Place { double bad; V at; double ang; }; const Place here = { bad( i ), s.at[i], s.ang[i] }; Place best = here, other = { 1e30, here.at, here.ang };
+                for( int k = 0; k < PLACES; k++ )
+                {
+                    V c = here.at; double r = wide; const double kind = U();
+                    if( kind < 0.3 && !parts[i].terms.empty() ) { auto& t = terms[parts[i].terms[rnd() % parts[i].terms.size()]]; const int b = pads[t.a].part == i ? t.b : t.a; c = { s.px[b], s.py[b] }; r = parts[i].r + s.pr[b] + 1; }
+                    else if( kind < 0.45 ) r = 0.4;
+                    else if( kind < 0.6 ) c = was[i];
+                    const double d = r * sqrt( U() ), t = 2 * M_PI * U(), a = U() < 0.3 ? here.ang : parts[i].angles[rnd() % parts[i].angles.size()]; const V p = parts[i].step ? turnedTo( i, a ) : snapped( i, { c.x + d * cos( t ), c.y + d * sin( t ) } );
+                    if( p.x == here.at.x && p.y == here.at.y && a == here.ang ) continue;
+                    put( i, p, a ); const Place q = { bad( i ), p, a }; if( q.bad < other.bad ) other = q;
+                }
+                if( other.bad < here.bad - 1e-9 || U() < YIELD ) best = other;
+                put( i, best.at, best.ang );
+            }
+        }
+        who.clear(); to.clear(); turn.clear();
+        for( int i : mobile )
+        {
+            s.leave( i ); s.put( i, was[i], old[i] ); s.enter( i );
+            if( bestAt[i].x != was[i].x || bestAt[i].y != was[i].y || bestAng[i] != old[i] ) { who.push_back( i ); to.push_back( bestAt[i] ); turn.push_back( bestAng[i] ); }
+        }
+        if( !who.empty() ) s2.move( who, to, turn );
+    };
+    // What is too far from its pin after that: the best free place round the pin
     auto tighten = [&]( auto& s2 )
     {
         const double t0 = now(), most = 0.15 * limit + 5;
@@ -1227,31 +1309,36 @@ Result anneal( int seed )
                 const Term& q = terms[t]; const int i = pads[q.a].part; if( s.strain( t ) < 0.2 ) continue;
                 const V pin = { s.px[q.b], s.py[q.b] }; auto worth = [&]() { double c = s2.cost(); for( int j : mobile ) if( parts[j].tribe >= 0 && units.of[j] < 0 ) for( int u : parts[j].terms ) if( pads[terms[u].a].part == j ) c += s.cSteep * s.strain( u ); return c; };
                 const double before = worth(), reach = q.within + parts[i].r;
-                vector<char> others( parts.size() ); for( int j : mobile ) others[j] = j != i && units.of[j] < 0 && units.followers[j].empty() && !parts[j].step;
-                struct Place { double far; V at; double ang; }; vector<Place> free, taken;
+                struct Place { double far; V at; double ang; }; vector<Place> free;
                 for( double y = -reach; y <= reach; y += 0.3 ) for( double x = -reach; x <= reach; x += 0.3 ) for( double a : parts[i].angles )
                 {
                     const V p = snapped( i, { pin.x + x, pin.y + y } ), o = turned( { pads[q.a].x, pads[q.a].y }, a ); const double d = hypot( p.x + o.x - pin.x, p.y + o.y - pin.y ); if( d > q.within ) continue;
                     const V at = s.at[i]; const double ang = s.ang[i]; s.leave( i ); s.put( i, p, a ); s.enter( i );
-                    if( s.overlap( i ) < 1e-3 ) free.push_back( { d, p, a } ); else if( s.overlap( i, &others ) < 1e-3 ) taken.push_back( { d, p, a } );
+                    if( s.overlap( i ) < 1e-3 ) free.push_back( { d, p, a } );
                     s.leave( i ); s.put( i, at, ang ); s.enter( i );
                 }
-                auto nearer = []( const Place& a, const Place& b ) { return a.far < b.far; }; std::sort( free.begin(), free.end(), nearer ); std::sort( taken.begin(), taken.end(), nearer );
+                std::sort( free.begin(), free.end(), []( const Place& a, const Place& b ) { return a.far < b.far; } );
                 double low = before - 0.1; const Place* best = nullptr;
                 for( size_t k = 0; k < free.size(); k += 1 + free.size() / 60 )
                 { who = { i }; to = { free[k].at }; turn = { free[k].ang }; s2.move( who, to, turn ); if( const double c = worth(); c < low ) { low = c; best = &free[k]; } s2.back(); }
-                if( best ) { who = { i }; to = { best->at }; turn = { best->ang }; s2.move( who, to, turn ); any = true; continue; }
-                for( size_t k = 0; k < taken.size() && now() - t0 < most; k += 1 + taken.size() / 8 )
-                {
-                    const vector<V> was = s.at; const vector<double> old = s.ang; const Units kept = units;
-                    who = { i }; to = { taken[k].at }; turn = { taken[k].ang }; s2.move( who, to, turn ); held = i; settle( s2 ); held = -1;
-                    if( worth() < low ) { any = true; break; }
-                    units = kept; who.clear(); to.clear(); turn.clear(); for( int j : mobile ) if( s.at[j].x != was[j].x || s.at[j].y != was[j].y || s.ang[j] != old[j] ) { who.push_back( j ); to.push_back( was[j] ); turn.push_back( old[j] ); }
-                    if( !who.empty() ) s2.move( who, to, turn );
-                }
+                if( best ) { who = { i }; to = { best->at }; turn = { best->ang }; s2.move( who, to, turn ); any = true; }
             }
             if( !any ) break;
         }
+    };
+    // For a place at its pin others have to go; but if more lie on something in the end than before, it was too much to ask
+    auto finish = [&]( auto& s2 )
+    {
+        auto lying = [&]() { int n = 0; for( int i : mobile ) n += s.overlap( i ) > 1e-3; return n; };
+        settle( s2 ); tighten( s2 );
+        const vector<V> was = s.at; const vector<double> old = s.ang; const Units kept = units; const int before = lying();
+        shove( s2, true ); if( lying() ) settle( s2 ); if( lying() ) shove( s2, false );
+        if( lying() > before )
+        {
+            units = kept; who.clear(); to.clear(); turn.clear(); for( int i : mobile ) if( s.at[i].x != was[i].x || s.at[i].y != was[i].y || s.ang[i] != old[i] ) { who.push_back( i ); to.push_back( was[i] ); turn.push_back( old[i] ); }
+            s2.move( who, to, turn ); shove( s2, false );
+        }
+        tighten( s2 );
     };
 
     if( P["moves"] > 0 )
@@ -1265,7 +1352,8 @@ Result anneal( int seed )
             double a = 0; for( double b : parts[i].angles ) if( fabs( remainder( b - parts[i].a, 360 ) ) < fabs( remainder( a - parts[i].a, 360 ) ) ) a = b;
             who = { i }; to = { turnedTo( i, a ) }; turn = { a }; s.move( who, to, turn );
         }
-        mends = P["keep"]; for( int i : mobile ) if( home.at( parts[i].at ) > 0 ) mends = false;
+        mends = P["keep"]; for( int i : mobile )   // one that lies on another that stays was put there by somebody
+            if( const V p = parts[i].at; board.at( p ) > 0 || ( !areas.empty() && none_of( areas.begin(), areas.end(), [&]( auto& q ) { return inside( q, p ); } ) ) ) mends = false;
         s.mends = mends; if( mends ) s.sums();
         if( !mends ) for( int round = 0; round < 6; round++ ) for( int i : order ) if( !placed[i] && units.of[i] < 0 )
         {
@@ -1336,9 +1424,9 @@ Result anneal( int seed )
                 said = f; const double more = pow( P["firm"], min( f, 1.0 ) ); w.cS = P["share"] * more; w.cW = P["wall"] * more; w.again();
                 if( test ) cerr << k << ": " << w.cost() << " length " << w.length << " vias " << w.vias << " shared " << w.shared << " walls " << w.walls << " over " << w.over << " near " << w.term << " at " << now() - began << " s\n";
             } );
-            settle( w ); tighten( w );
+            finish( w );
         }
-        else { settle( s ); tighten( s ); }
+        else finish( s );
         s.sums();
     }
     Result r; r.at = s.at; r.ang = s.ang; r.unit.assign( parts.size(), "-" ); r.kinds = units.kinds;
@@ -1364,6 +1452,7 @@ int main( int argc, char** argv )
         P[a.substr( 0, k )] = stod( a.substr( k + 1 ) );
     }
     now(); read( argv[1] ); fields();
+    if( !clear.empty() ) { State s; for( int i : mobile ) for( auto& p : clear ) for( int side : { 0, 1 } ) for( auto& y : s.yard[side][i] ) for( auto& c : convex( p ) ) parts[i].leaves |= !parts[i].step && shared( y, c ) > 1e-3; }
     {
         // Most nets' sizes, for the raster
         map<double, int> w, c, v; for( auto& n : nets ) if( n.pads.size() > 1 ) { w[n.width]++; c[n.clear]++; v[n.via]++; }

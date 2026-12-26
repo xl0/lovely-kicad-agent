@@ -205,11 +205,11 @@ def matching(patterns, every):
     return out
 
 
-def box_of(text):
+def box_of(text, option='--area'):
     try:
         a, b, c, d = map(float, text.split(','))
     except ValueError:
-        raise Problem(f'--area x1,y1,x2,y2 in mm, not {text!r}') from None
+        raise Problem(f'{option} x1,y1,x2,y2 in mm, not {text!r}') from None
     return min(a, c), min(b, d), max(a, c), max(b, d)
 
 

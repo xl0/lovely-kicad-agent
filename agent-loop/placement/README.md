@@ -33,9 +33,11 @@ One seed of the router says little: on StickHub the same placement gives 0 or 2 
    laid again, by joining what is left of the old way. Of lines over 15 mm only the way out of either end is laid.
    Some tries begin with the board as it lies, cooler, and there each part that leaves its place costs (`stay`), more in a row with its like (`row`).
    A part that has to be near its pin (`Role.within`) pays ten times as much for each mm beyond that, but not in a unit: there it would break up the copies.
-3. What still lies on something goes to the nearest free place: units as a whole first, then the large parts, then the others.
-4. What is still too far from its pin gets the best place round the pin, if need be another's, which then looks for a new one (`tighten`). When mending, only what was asked
-   for with `--near` or `--at`.
+   Ground that lines need is dear to parts (`dear_ground`): before the edges of dense chips, by lines per mm, and on the straight ways of differential pairs.
+3. What still lies on something goes to the nearest free place (`settle`): units as a whole first, then the large parts, then the others.
+4. What is still too far from its pin gets the best free place round the pin (`tighten`). If there is none, others have to go (`shove`): all that lie on something or are too far
+   from their pins look, in random order and again and again, for a better place near; who finds none takes now and then the least bad other one, and so its neighbours look
+   too. If more lie on something after that than before, it is taken back. When mending, only what was asked for with `--near` or `--at` has to be near.
 
 Parts that belong alike to chips of one footprint share one place in the chip's frame (`Units`), from the first move on: a move of it moves
 all copies. Half of the tries have one kind of unit, the others two or three, by the side where the lines leave.

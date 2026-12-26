@@ -117,6 +117,7 @@
     (`taken_up`). Nets that parts beside the board join are one line for the placer (`seen_through`).
     If the parts and their lines need less than half of the board (`needed`), the rest is taken off the copy first (`cut_out`): fills, rule checks and the
     router's raster (`boardio.snapshot`, `window`) are then small. What each part is for is worked out before, with all parts there (`roles_on`, `elsewhere`).
+    Ground that tracks to come need (before edges of dense chips, on the way of pairs) costs parts: `placeio.dear_ground`, worked out with all of the board there.
   - `children.py`: programs that `kc` starts for itself (placer, router, a copy's KiCad) are started by `start`, and run inside `end_with_us`: they end with it,
     however it ends.
     A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a

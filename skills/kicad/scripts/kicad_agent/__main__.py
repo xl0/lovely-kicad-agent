@@ -103,6 +103,7 @@ command('place', 'plan places for parts: roles from the netlist, routed as a pro
         ('parts', {'nargs': '*', 'help': "'C*' R7 U2"}), ('--at', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'the parts that belong to these, by the netlist: U3'}),
         ('--new', {**FLAG, 'help': 'those that lie beside the board, as after `kc sync`'}),
         ('--area', {'help': 'x1,y1,x2,y2 in mm: the parts stay in there; without other parts named: those that lie wholly in there, but for connectors, switches and test points'}),
+        ('--keep-free', {'nargs': '+', 'default': [], 'metavar': 'X1,Y1,X2,Y2', 'help': 'boxes in mm where none of the parts goes, on either side: a strip for the tracks to come'}),
         ('--fix', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': "of those, these stay: 'MK*'. Locked and grouped ones do anyway"}),
         ('--near', {'nargs': '+', 'default': [], 'metavar': 'PART=PAD', 'help': 'C5=U3.7: belongs there, whatever the netlist says'}),
         ('--turn', {'nargs': '+', 'default': [], 'metavar': 'PART[.PAD][=STEP]', 'help': "'MK*' MIC1.3=45: these keep their place, the origin or that pad, and may turn, in steps of 90 (or 45, 15) degrees; what belongs to them goes along"}),

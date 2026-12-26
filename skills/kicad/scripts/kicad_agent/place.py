@@ -21,7 +21,7 @@ from .board import BoardEdit, crossing, from_segment, on_layers, reach, within
 from .boardio import MM, flat, lay, pasted, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .look import side_by_side, widened
-from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, listed, outline_area, placement, planes_of, put, result_of, roles_on
+from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, dear_ground, listed, outline_area, placement, planes_of, put, result_of, roles_on
 from .schematic import natural
 from .session import Problem
 
@@ -76,6 +76,9 @@ def chosen(board, a):
     if lights := [p for p in asked if is_light(Part(p.item)) and not beside(p) and p.ref not in a.parts]:
         left.append(f'lights, which a person wants to see where they are, so they stay: {some(sorted((p.ref for p in lights), key=natural))}. To move them name them in full')
         asked = [p for p in asked if p not in lights]
+    if over := [p for p in asked if p.ref not in a.parts and outline and hangs_over(Part(p.item), outline)]:
+        left.append(f'their body hangs over the edge of the board, so they stay: {some(sorted((p.ref for p in over), key=natural))}. To move them name them in full')
+        asked = [p for p in asked if p not in over]
     locked = [p.ref for p in asked if p.item.locked and not fits(p, a.fix)]
     grouped = {i.value for g in board.api.get_groups() for i in g.proto.items}
     in_group = [p.ref for p in asked if p.item.id.value in grouped and not p.item.locked and not fits(p, a.fix)]
@@ -328,8 +331,11 @@ def bound(parts, was, places, sorry):
 
 def few(tries):
     """The tries to be routed: the best, and then rather another number of kinds of units than one more of the same. None that leaves a part
-    lying on something, if there are others"""
+    lying on something, if there are others; but one that mends is always among them, as its parts can go back to where they were"""
+    mended = [t for t in tries if t[2]['kept'] == '1']
     tries = [t for t in tries if t[2]['lying'] == '0'] or tries
+    if mended and not any(t in mended for t in tries):
+        tries = [*tries, mended[0]]
     out = tries[:1]
     out += [t for t in tries[1:] if t[2]['kept'] == '1' != tries[0][2]['kept']][:1]  # one that began with the places as they are
     for t in sorted((t for t in tries[1:] if t not in out), key=lambda t: sum(t[2]['kinds'] == o[2]['kinds'] for o in out)):
@@ -548,6 +554,11 @@ def work(c, a, d):
     known = *roles_on(api, parts, near, a.anew, a.at), parts  # of all parts: which one serves which pin
     pins = {parts[i].id: pad_at(parts, *pin) for i, role in known[1].items() if parts[i].id in ids and (pin := role.pin or role.asked)}
     window = needed(edge, every, ids, nets, box, pins.values(), pins) if edge else None
+    clear = [box_of(x, '--keep-free') for x in a.keep_free]
+    lanes = dear_ground(api, parts, lambda p: p.id in ids, nets, window)
+    near_by = lambda x, y: not window or window[0] < x < window[2] and window[1] < y < window[3]
+    if edges := [words for *_, line, words in lanes if words.startswith('before') and any(near_by(*q) for q in line)]:
+        notes.append('the ground was left to lines where parts had another place: ' + ', '.join(edges[:6]) + f' and {len(edges) - 6} more' * (len(edges) > 6))
     if window:
         joined = cut_out(api, every, window, ids, nets, poured)
         notes.append('looked at x {}..{}, y {}..{} only, all that these lines can need: what lies outside was not there for the search, the rule check and the proof'.format(*(round(window[k]) for k in (0, 2, 1, 3))))
@@ -556,7 +567,7 @@ def work(c, a, d):
     there, base = copper(api), judged(board)
     ours = ids | {q.item.id.value for p in moving for q in p.pads}
     may_go = free(api, nets)
-    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, turns, a.anew, a.at, through, joined, known)
+    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, turns, a.anew, a.at, through, joined, known, clear, lanes)
     # What begins from nothing needs the lines out of its way; what is mended keeps those that others use too
     wide, wide_text = set(), None
     if a.unroute and not a.anew:
@@ -579,6 +590,7 @@ def work(c, a, d):
     text, parts, told = ground()
     # On a board that somebody placed only what was asked for is brought to its pin at any price
     asked = {i for i, role in told.items() if parts[i].ref in near or role.of in a.at}
+    must = {i for i, p in enumerate(parts) if p.id in ids and p.body for x0, y0, x1, y1 in clear if covers(in_board(p.item, p.body), [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])}  # lie in a strip that is to be free
     eased = text if a.anew else ''.join(line if not line.startswith('term ') or int(line.split()[2]) in asked else line.rpartition(' ')[0] + ' 0\n' for line in text.splitlines(True))
     for name, words in (('board', eased), ('bare', wide_text or text)):
         with open(f'{d}/{name}', 'w') as f:
@@ -666,12 +678,14 @@ def work(c, a, d):
                     return 0  # farther from its pin: whatever the lines save, nobody wants that
                 sum_ += 2 * (far[0] - far[1])
             return sum_
-        good = {i: better(i, to) for i in to if shifted(was[i], to[i]) and i not in asked}  # what was asked for has nothing to prove
-        sorry = {i for i in good if good[i] < EARNS or not shifted(was[i], to[i], HAIR)}
+        good = {i: better(i, to) for i in to if shifted(was[i], to[i]) and i not in asked | must}  # what was asked for has nothing to prove
+        lying = set(tries[k][2]['lying'].split()[1:])
+        sorry = {i for i in good if good[i] < EARNS or not shifted(was[i], to[i], HAIR) or parts[i].ref.replace(' ', '_') in lying}
         if not sorry and (laid[k + 1][0], laid[k + 1][1] + VIA * laid[k + 1][2]) > (first[0], (1 + SAME) * (first[1] + VIA * first[2])):  # each good for itself, but not together
             sorry = set(sorted(good, key=good.get)[:(len(good) + 1) // 2])
         together = {i: bound(parts, was, to, {i}) for i in sorry}  # one that makes room for others is worth what they gain
-        sorry = {i for i in sorry if len(together[i]) < 2 or sum(good.get(j, EARNS) for j in together[i]) < EARNS * len(together[i])}
+        sorry = {i for i in sorry if parts[i].ref.replace(' ', '_') in lying or len(together[i]) < 2 or sum(good.get(j, EARNS) for j in together[i]) < EARNS * len(together[i])}
+        sorry = {i for i in sorry if not together[i] & must}
         gone_back = bound(parts, was, to, sorry)
         if not gone_back:
             break
@@ -747,6 +761,12 @@ def work(c, a, d):
         lines.append('DRC: no new error by the places of the parts')
     if runs:
         lines += [f'SOLDER WOULD RUN INTO VIAS that stay, which KiCad does not check ({PASTE} mm at least): move the via or the part', *('  ' + x for x in runs)]
+    room = bodies(footprints)
+    for _, sides, own, (a_, b_, c_, d_), words in lanes:
+        band = [tuple((3 * x + y) / 4 for x, y in zip(p, q)) for p, q in ((a_, d_), (b_, c_), (c_, b_), (d_, a_))]  # half as wide: a corner beside the tracks is no matter
+        way = [p.ref for i, p in enumerate(footprints) if p.id in ids and sides >> p.side & 1 and not set(own) & set(p.nets) and (q := [room[i]] if i in room else p.yards.get(p.side)) and any(covers(in_board(p.item, y), band) for y in q)]
+        if way and words.startswith('on the way'):
+            lines.append(f'IN THE WAY OF A PAIR that is not laid yet: {some(sorted(way, key=natural))}, {words}')
     if crowded:
         lines.append(f'no free place beside the part for the text of {some(sorted(set(crowded), key=natural))}: move or hide it')
     if silk:
@@ -873,7 +893,7 @@ def in_the_way(parts, i, places, told):
             at = places[k][:3] if k in places else (p.x, p.y, p.angle)
             c, s = math.cos(math.radians(at[2])), math.sin(math.radians(at[2]))
             body = [(at[0] + u * c + v * s, at[1] - u * s + v * c) for u, v in p.body]
-            if min(from_segment((x, y), a, b) for a, b in zip(body, body[1:] + body[:1])) < told[i].within:
+            if min(from_segment((x, y), a, b) for a, b in zip(body, body[1:] + body[:1])) < told[i].within or covers([(x, y), (x + 0.02, y), (x, y + 0.02)], body):
                 out.append(p.ref)
     return sorted(out, key=natural)
 
@@ -891,6 +911,12 @@ def on_board(p, edge):
     """The box of a part, None if it lies beside the board"""
     (x0, y0), (x1, y1) = (tuple(map(f, zip(*(in_board(p.item, p.body) if p.body else [(p.x, p.y)])))) for f in (min, max))
     return (x0, y0, x1, y1) if edge and x0 < edge[2] and x1 > edge[0] and y0 < edge[3] and y1 > edge[1] else None
+
+
+def hangs_over(p, edge):
+    """Whether all of its pads are on the board and its body is not, by more than a mm"""
+    out = lambda points, by: any(x < edge[0] - by or x > edge[2] + by or y < edge[1] - by or y > edge[3] + by for x, y in in_board(p.item, points))
+    return bool(p.pads and p.body) and out(p.body, 1) and not out([c for q in p.pads for x in q.padstack.layers[:1] for c in corners(q, x)], 0)
 
 
 def near_of(text):
