@@ -80,6 +80,7 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
   room for their vias ("keep room"; the search takes its seconds again then), if that leaves fewer lines open all in all. `FOR THAT`:
   what it cost the lines you named. Those vias are not in the plan: lay that net next. `CLOSES IN`: no such way was found; then lay it
   first, or all together. Not looked at with `--pairs` or `--match`: lay ground first there.
+  `--no-keep-room` leaves all of that out: for a quick look, or if ground lies already where it matters.
 - The hole of a via stays 0.1 mm from any pad with solder paste, 0.15 where there is room, as with `e.via(near=)`; not at the price of a line that
   stays open. Those that are nearer are counted and the first ones named.
 - Vias: how many of them the nets could do without as the other lines lie, and for how much more track.

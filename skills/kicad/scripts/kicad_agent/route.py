@@ -605,7 +605,7 @@ def lay_open(c, a, d):
         refill(api)
 
     # Open nets with a zone that are not asked for: their pads still need a via, and new lines may close them in
-    room_for = {n for n in poured if was_open[n]} - names
+    room_for = set() if a.no_keep_room else {n for n in poured if was_open[n]} - names
     nets = {n.name: n for n in api.get_nets()}
 
     def only_near(cells, text, numbers, but=()):
@@ -699,6 +699,7 @@ def lay_open(c, a, d):
         *_, result = lay_all(api, pairs, turn, lambda: judged(board), bare_places(api, of_pairs), steps.append, seconds=a.seconds)
         with open(result) as f:
             heed([line.split() for line in f], job()[1])
+    searched = [0, 0]  # seconds: for the lines asked for; for the room of others' vias
     freed = closed = paid = 0  # lines of `room_for`: with room after all, and shut in; lines of `names` that this leaves open
     ended = collections.Counter()  # mm of single tracks in nets of pairs, for pads that both can't reach side by side
     as_it_was = Room(api, [p.item for p in board.parts()]) if room_for and not pairs and not groups and cells(step) > SMALL else None
@@ -717,7 +718,10 @@ def lay_open(c, a, d):
             text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
             result = search(k, text, a.seconds / (1 if k in (0, 'free') else 4), SEEDS if k in (0, 'free') and cells(step) <= SMALL else 1, *(['gentle=1'] if laid else []), aside=aside)
             return result, numbers, lay(api, f'{d}/result{k}', numbers, 'Route', gone), sum(int(w[2]) for w in result if w[0] == 'open')
+        t = time.time()
         result, numbers, new, opened_ = once(k)
+        searched[0] += time.time() - t
+        t = time.time()
         near = cells_round(p for t in new for p in along(t)) if not k and room_for and not groups else ()
         if near and (shut := shut_in(*(doubt := in_doubt(near)))):
             back()
@@ -733,6 +737,7 @@ def lay_open(c, a, d):
                 closed = shut - already
             else:
                 lay(api, f'{d}/result0', numbers, 'Route', gone)
+        searched[1] += time.time() - t
         heed(result, numbers)
         for x in new:
             if x.net.name in ends_of and not isinstance(x, Via):
@@ -851,6 +856,8 @@ def lay_open(c, a, d):
         lines.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(more.items())))
     if joins:
         lines.append('also new, where the tracks cut zones apart: ' + some(f'{n} ({len(items)} tracks and vias)' for n, items in sorted(joins.items())))
+    if searched[1] >= 3:
+        lines.append(f'{searched[0]:.0f} s to lay these lines, {searched[1]:.0f} s more to see that pads of {some(sorted(room_for))} keep room for their vias: --no-keep-room leaves that out')
     if freed > 0:
         lines.append(f'laid so that {freed} lines of {some(sorted(room_for))}, still open, keep room for their vias, which the shortest way would have closed in: lay them next' + (f'. FOR THAT {paid} more of the lines asked for stay open' if paid > 0 else ''))
     if closed > 0:
