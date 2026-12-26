@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|plans|person|boards|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|sensors|plans|person|boards|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -19,7 +19,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'plans', 'person', 'boards', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'sensors', 'plans', 'person', 'boards', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -83,7 +83,7 @@ def check(what, ok, more=''):
 
 class Project:
     def __init__(self, demo, env=ENV):
-        self.env, self.dir = env, f'{TMP}/{demo}'
+        self.env, self.dir = env, os.path.join(TMP, demo)
         opened.append(self)
         if not os.path.exists(self.dir):
             shutil.copytree(f'{args.source}/demos/{demo}', self.dir, ignore=shutil.ignore_patterns('*.step', '*.wrl', '*-backups'))
@@ -189,9 +189,12 @@ def plans():
     x1, y1, x2, y2 = json.loads(pic.py('\nprint(json.dumps(pcb.outline()))'))
     check('--new: those beside the board, and they come onto it', not code and {p['ref'] for p in made['parts']} == {'R1', 'R3', 'D9', 'R14'} and all(
         x1 < p['to'][0] < x2 and y1 < p['to'][1] < y2 for p in made['parts']) and 'beside the board' in out, out)
-    pic.fresh()
-    code, out, made, d = pic.place('--at', 'U5', '--unroute', '--seconds', '4', '--routing', '4')
-    check('--at: what belongs to the chip', not code and 'C6' in made['asked'] and len(made['asked']) < 8 and any(p['ref'] == 'C6' for p in made['parts']), out)
+    shutil.copytree(f'{args.source}/demos/pic_programmer', f'{TMP}/untouched', ignore=shutil.ignore_patterns('*-backups'))
+    whole = Project(f'{TMP}/untouched')
+    whole.kc('start', '--convert')
+    code, out, made, d = whole.place('--at', 'U5', '--unroute', '--seconds', '4', '--routing', '4')
+    why = next((p['why'] for p in made['parts'] if p['ref'] == 'C6'), '') if made else ''
+    check('--at: brings what belongs to the chip, also if the lines get longer', not code and len(made['asked']) < 8 and '->' in why and float(why.split()[-2]) < 6, out)
     # Silkscreen errors that the plan told of itself do not keep it off the board
     pic.fresh()
     pic.py('''
@@ -223,10 +226,10 @@ def paste():
     d = tempfile.mkdtemp(dir=TMP)
     edges = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
     for drill in (False, True):
-        lines = ['placement 3', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+        lines = ['placement 4', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -1 1 -1 1 1 -1 1', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1',
                  'part 1 0 1 16 10 0 C1 1 1', 'yard 1 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', 'pad 1 1 1 -0.6 0 0.3 0.4 0 0 1', 'pad 1 0 1 0.6 0 0.3 0.4 0 0 1',
-                 'copper 1 3 0.3 11.5 10 11.5 10', *(['drill 11.5 10 0.15'] if drill else []), 'term 4 1 0 0 0']
+                 'copper 1 3 0.3 11.5 10 11.5 10', *(['drill 11.5 10 0.15'] if drill else []), 'term 4 1 0 0 0 0']
         with open(f'{d}/board', 'w') as f:
             f.write('\n'.join(lines) + '\n')
         done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=1', 'threads=1'], capture_output=True, text=True)
@@ -242,6 +245,66 @@ def paste():
             check('a pad with paste keeps off the hole of a via of its own net, and still lies near its pin', min(far) > 0.095 and near < 3, f'{x} {y} {a}: {far}, {near:.2f} mm\n{done.stderr}')
         else:
             check('(without the hole told it would lie there: the case is one)', min(far) < 0.095, f'{x} {y} {a}: {far}')
+
+
+def slot():
+    """The placer alone: at the pin is room for one part. A capacitor that should be within 3 mm of it gets that, not the resistor that is drawn there more"""
+    d = tempfile.mkdtemp(dir=TMP)
+    edges = [(0, 0), (40, 0), (40, 20), (0, 20), (0, 0)]
+    full = [(2, 2, 24, 9.2), (2, 10.8, 24, 18), (13.8, 9.2, 24, 10.8), (2, 9.2, 8.6, 10.8)]  # no parts there: only a slot east of the chip is left, and the rest of the board
+    for steep in (0, 10):
+        lines = ['placement 4', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+                 'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -0.7 1 -0.7 1 0.7 -1 0.7', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1']
+        for i, name in ((1, 'C1'), (2, 'R1')):
+            lines += [f'part {i} 0 1 {28 + 4 * i} 10 0 {name} {i} {i}', f'yard {i} 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', f'pad {i} 1 1 -0.6 0 0.3 0.4 0 0 1', f'pad {i} 0 1 0.6 0 0.3 0.4 0 0 1']
+        lines += [f'keep -1 p 3 4 {a} {b} {c} {b} {c} {e} {a} {e}' for a, b, c, e in full] + ['term 1 1 0 0 0 3', 'term 4 2 0 0 0 0']
+        with open(f'{d}/board', 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=1', 'threads=1', f'steep={steep}'], capture_output=True, text=True)
+        far = {w[5]: math.dist(map(float, w[2:4]), (10.7, 10)) for w in map(str.split, open(f'{d}/out')) if w[0] == 'part'}
+        if steep:
+            check('what has to be near its pin gets the room there, and the other goes elsewhere', far['C1'] < 3 < far['R1'], f'{far}\n{done.stderr}')
+        else:
+            check('(without the limit the other part would lie there: the case is one)', far['R1'] < 3 < far['C1'], f'{far}')
+
+
+def sensors():
+    """A board of sensors at fixed points, buffers that drive them through resistors, all but the sensors beside the board: the buffers alone first"""
+    d = f'{TMP}/sensors'
+    subprocess.run([sys.executable, f'{ROOT}/agent-loop/routing/synth.py', d, '--parts', '24', '--disc', '27'], check=True, capture_output=True)
+    board = Project(d)
+    board.kc('start', '--convert')
+    board.py("""
+import re
+pcb.api.remove_items([*pcb.api.get_tracks(), *pcb.api.get_vias()])
+with pcb.edit('aside') as e:
+    for q in pcb.parts():
+        if not re.fullmatch(r'M\\d+|U1|J1', q.ref):
+            e.move(q, by=(300, 0), angle=0)""")
+    code, out, made, _ = board.place('B[0-9]*', '--seconds', '6', '--routing', '4')
+    middle = json.loads(board.py("""
+import re
+parts = {p.ref: p for p in pcb.parts()}
+nets = lambda r: {q.net for q in parts[r].pads if q.net}
+out = {}
+for b in (r for r in parts if re.fullmatch(r'B\\d+', r)):
+    lines = {n for r in parts if r.startswith('RC') and nets(r) & nets(b) for n in nets(r)}
+    of = [parts[r].at for r in parts if re.fullmatch(r'M\\d+', r) and nets(r) & lines]
+    out[b] = [sum(at[k] for at in of) / len(of) for k in (0, 1)]
+print(json.dumps(out))""").split('\n')[-1])
+    far = {p['ref']: math.dist(p['to'][:2], middle[p['ref']]) for p in made['parts']} if made else {}
+    check('a buffer goes amid the sensors that it drives through resistors not placed yet', not code and len(far) == 2 and max(far.values()) < 25, f'{far}\n{out}')
+    check('and the answer says through which', re.search('lines go on through RC', out), out)
+    told = json.loads(board.py("""
+from kicad_agent import placeio
+parts = sorted((placeio.Part(f) for f in pcb.api.get_footprints()), key=lambda p: (p.ref, p.id))
+for p in parts:
+    if p.is_c:
+        p.value = '10uF'  # so all are large ones
+terms, told = placeio.roles(parts, {}, {})
+i = next(i for i, r in told.items() if r.what == 'decouples' and r.of == 'B0')
+print(json.dumps([told[i].within, max(t[0] for t in terms if t[1] == i)]))""").split('\n')[-1])
+    check('the only capacitor of a chip belongs near its pin, also a large one', told[0] >= 3 and told[1] >= 3, f'{told}')
 
 
 def person():
@@ -347,7 +410,7 @@ def bed():
 
 
 try:
-    for part in (paste, plans, person, boards, bed):
+    for part in (paste, slot, sensors, plans, person, boards, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

@@ -31,8 +31,11 @@ One seed of the router says little: on StickHub the same placement gives 0 or 2 
 2. The same moves again with real ways: every net is laid on a raster of half a track's pitch round the pads that are there, over others
    where it has no way of its own, at a price; pads on planes get a way to the next place for a via. After a move only what it touches is
    laid again, by joining what is left of the old way. Of lines over 15 mm only the way out of either end is laid.
-   Every fourth try begins with the board as it lies, cooler, and there each part that leaves its place costs (`stay`), more in a row with its like (`row`).
+   Some tries begin with the board as it lies, cooler, and there each part that leaves its place costs (`stay`), more in a row with its like (`row`).
+   A part that has to be near its pin (`Role.within`) pays ten times as much for each mm beyond that, but not in a unit: there it would break up the copies.
 3. What still lies on something goes to the nearest free place: units as a whole first, then the large parts, then the others.
+4. What is still too far from its pin gets the best place round the pin, if need be another's, which then looks for a new one (`tighten`). When mending, only what was asked
+   for with `--near` or `--at`.
 
 Parts that belong alike to chips of one footprint share one place in the chip's frame (`Units`), from the first move on: a move of it moves
 all copies. Half of the tries have one kind of unit, the others two or three, by the side where the lines leave.
@@ -99,6 +102,7 @@ What a judge without a stake found and no number had shown:
 - A part that moves for nothing is a fault. So each has to earn its move by the router's result.
 - Carrying a capacitor 40 mm to the pin that the netlist speaks for is guessing at what the person meant: ask instead.
 - Connectors have odd names (`MCU_PORT201`): go by the footprint.
+- Chips placed before the resistors at their pins are blind: a buffer lay at the board's edge, 60 mm from its sensors, until nets were seen through such resistors.
 - A pad on a via of its own net is no error to KiCad, but the solder runs into the hole.
 - A line for each part, how far from its pin before and after, shows bad moves that every sum hides.
 

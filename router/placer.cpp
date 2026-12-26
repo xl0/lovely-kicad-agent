@@ -23,7 +23,7 @@
 //   drill X Y R                    the hole of a via that stays: paste would run into it, also of the same net
 //   copper NET LAYERS R X Y X Y    a track or via (then a point twice) that stays, R: half its width
 //   keep PART KINDS LAYERS N X Y ...           p: no parts, t: no tracks, v: no vias. PART -1: in board coordinates
-//   term WEIGHT PART PAD PART PAD  the first belongs near the second
+//   term WEIGHT PART PAD PART PAD WITHIN   the first belongs near the second; from WITHIN mm on, from middle to middle, that is dear. 0: no such limit
 //
 // Parts that belong alike to chips of one footprint (LIKE of the part, KIN of the chip, the pads that join them) are placed as one:
 // where one lies to its chip, all do. A chip with all of these round it is a unit. Of some tries the units are of two or three kinds,
@@ -48,7 +48,7 @@
 #include <omp.h>
 
 using namespace std;
-const int VERSION = 3;
+const int VERSION = 4;
 map<string, double> P = { { "moves", 500 }, /* for each part that may move */ { "seeds", 0 }, { "seed", 1 }, { "grid", 0.1 }, { "hot", 4 }, { "cold", 0.02 },
     { "room", 0.01 },    // mm more round each courtyard
     { "over", 20 },      // a mm of overlap, in mm of track
@@ -69,6 +69,7 @@ map<string, double> P = { { "moves", 500 }, /* for each part that may move */ { 
     { "kinds", 0 },      // of units; 0: one in half of the tries, two and three in the others
     { "seconds", 0 },    // the time for a try; 0: no limit
     { "firm", 5 },       // so many times dearer both are at the end
+    { "steep", 10 },     // for each mm that a part is farther from its pin than it should be
     { "wire", 1 }, { "term", 1 }, { "threads", 0 }, { "test", 0 } };
 
 struct V { double x, y; };
@@ -78,7 +79,7 @@ struct Part { int side; bool free; V at; double a; string name; vector<Poly> yar
     bool real = true; /* not a track or a keep-out */ int head = -1, tribe = -1; /* the part it belongs to, and all those that belong so to one of its kind */
     double step = 0; V pivot = { 0, 0 }; /* only turns, about this point of its frame, by so much */ double turn = 0; /* 180: joined the other way round than its tribe */ };
 struct Net { bool plane = false, pour = false, laid = false; double width = 0.2, clear = 0.2, via = 0.6, edge = 0.3, hole = 0.25; string name; vector<int> pads; int first = 0; };
-struct Term { double w; int a, b; };
+struct Term { double w; int a, b; double within = 0; };
 struct Keep { bool p, t, v; unsigned layers; Poly poly; };
 vector<Pad> pads; vector<Part> parts; vector<Net> nets; vector<Term> terms; vector<Keep> keeps; vector<array<V, 2>> edges;
 map<array<int, 2>, vector<array<double, 3>>> drills; const double DRILLS = 2, PASTE = 0.1;   // holes of vias, by squares of so many mm; and how far paste keeps from them
@@ -281,7 +282,7 @@ void read( const char* path )
             if( i >= 0 ) { if( parts[i].free && !parts[i].step ) continue; if( parts[i].step ) q.p = false; for( V& v : q.poly ) { v = turned( v, parts[i].a ); v.x += parts[i].at.x; v.y += parts[i].at.y; } }
             keeps.push_back( q );
         }
-        else if( what == "term" ) { Term t; int a, j, b, k; s >> t.w >> a >> j >> b >> k;
+        else if( what == "term" ) { Term t; int a, j, b, k; s >> t.w >> a >> j >> b >> k >> t.within;
             if( j >= (int) parts.at( a ).pads.size() || k >= (int) parts.at( b ).pads.size() ) { cerr << "term: " << parts[a].name << " or " << parts[b].name << " has no such pad\n"; exit( 1 ); }
             t.a = parts[a].pads[j]; t.b = parts[b].pads[k]; terms.push_back( t ); }
     }
@@ -631,8 +632,10 @@ struct State
     double termCost( int t ) const
     {
         const Term& q = terms[t]; double dx = max( 0.0f, fabs( px[q.a] - px[q.b] ) - pw[q.a] - pw[q.b] ), dy = max( 0.0f, fabs( py[q.a] - py[q.b] ) - ph[q.a] - ph[q.b] );
-        return q.w * hypot( dx, dy );
+        return q.w * hypot( dx, dy ) + ( parts[pads[q.a].part].tribe >= 0 ? 0 : cSteep * strain( t ) );   // in a unit the pull of all copies is enough: more would break it up
     }
+    double cSteep = P["steep"];
+    double strain( int t ) const { const Term& q = terms[t]; return q.within ? max( 0.0, hypot( px[q.a] - px[q.b], py[q.a] - py[q.b] ) - q.within ) : 0; }
     double cost() const { return cL * wire + cC * cross + cB * blocks + cV * vias + cO * hard * over + access + cT * term + cG * tight; }
     double hard = 1;
     vector<int> termSeen, padSeen; int mark = 0;
@@ -1135,6 +1138,7 @@ Result anneal( int seed )
         }
     };
     // What lies on something goes to the nearest free place that costs least, a chip with its unit; out of its unit goes only what finds none in it
+    int held = -1;   // this one stays, others make room for it
     auto settle = [&]( auto& s2 )
     {
         s2.hard = 5;
@@ -1173,13 +1177,13 @@ Result anneal( int seed )
         auto lies = [&]( int i ) { double o = s.overlap( i ); for( int j : units.followers[i] ) o += s.overlap( j ); return o; };
         vector<char> hopeless( parts.size() ), pushed( parts.size() ); const double t0 = now();
         vector<int> large = mobile; std::stable_sort( large.begin(), large.end(), []( int a, int b ) { return parts[a].r > parts[b].r; } );   // these find room least
-        for( int round = 0; round < 8; round++ ) for( int i : large ) if( !hopeless[i] && !( limit && now() - t0 > 0.25 * limit + 20 ) )
+        for( int round = 0; round < 8; round++ ) for( int i : large ) if( i != held && !hopeless[i] && !( limit && now() - t0 > 0.25 * limit + 20 ) )
         {
             if( units.of[i] >= 0 ) { if( round < 2 || s.overlap( i, round < 6 ? &light : nullptr ) < 1e-3 ) continue; units.release( i ); }
             if( ( round < 2 ? lies( i ) : s.overlap( i ) ) < 1e-3 ) continue;
             if( round >= 2 && lies( i ) < 1e-3 ) continue;
             const V from = s.at[i]; V bestTo = from; const double turn0 = s.ang[i]; double bestTurn = turn0, low = 1e30, least = lies( i ), asideTurn = 0; int since = 0, tried = 0; V aside = { 1e30, 0 };
-            vector<char> smaller( parts.size() ); for( int j : mobile ) smaller[j] = parts[j].r < 0.8 * parts[i].r && units.of[j] < 0 && units.followers[j].empty() && !parts[j].step;
+            vector<char> smaller( parts.size() ); for( int j : mobile ) smaller[j] = j != held && parts[j].r < 0.8 * parts[i].r && units.of[j] < 0 && units.followers[j].empty() && !parts[j].step;
             auto put = [&]( bool back ) { static thread_local vector<V> at; static thread_local vector<double> ang; if( !back ) { at.clear(); ang.clear(); for( int j : who ) { at.push_back( s.at[j] ); ang.push_back( s.ang[j] ); } }
                 for( int j : who ) s.leave( j );
                 for( size_t k = 0; k < who.size(); k++ ) { s.put( who[k], back ? at[k] : to[k], back ? ang[k] : turn[k] ); s.enter( who[k] ); } };
@@ -1206,6 +1210,47 @@ Result anneal( int seed )
             hopeless[i] = low == 1e30 && round >= 2;
             who = { i }; to = { bestTo }; turn = { bestTurn }; carry(); s2.move( who, to, turn );
             if( push ) s.around( s.at[i], parts[i].r, [&]( int j ) { hopeless[j] = 0; } );
+        }
+    };
+
+    // What is too far from its pin after that: the best place round the pin, if need be one where others have to go, which then find another
+    auto tighten = [&]( auto& s2 )
+    {
+        const double t0 = now(), most = 0.15 * limit + 5;
+        for( int pass = 0; pass < 3; pass++ )
+        {
+            vector<pair<double, int>> far; for( size_t t = 0; t < terms.size(); t++ ) if( const int i = pads[terms[t].a].part; s.strain( t ) > 0.2 && parts[i].free && !parts[i].step && units.of[i] < 0 && units.followers[i].empty() ) far.push_back( { -s.strain( t ), (int) t } );
+            std::sort( far.begin(), far.end() ); bool any = false;
+            for( auto [less, t] : far )
+            {
+                if( now() - t0 > most ) return;
+                const Term& q = terms[t]; const int i = pads[q.a].part; if( s.strain( t ) < 0.2 ) continue;
+                const V pin = { s.px[q.b], s.py[q.b] }; auto worth = [&]() { double c = s2.cost(); for( int j : mobile ) if( parts[j].tribe >= 0 && units.of[j] < 0 ) for( int u : parts[j].terms ) if( pads[terms[u].a].part == j ) c += s.cSteep * s.strain( u ); return c; };
+                const double before = worth(), reach = q.within + parts[i].r;
+                vector<char> others( parts.size() ); for( int j : mobile ) others[j] = j != i && units.of[j] < 0 && units.followers[j].empty() && !parts[j].step;
+                struct Place { double far; V at; double ang; }; vector<Place> free, taken;
+                for( double y = -reach; y <= reach; y += 0.3 ) for( double x = -reach; x <= reach; x += 0.3 ) for( double a : parts[i].angles )
+                {
+                    const V p = snapped( i, { pin.x + x, pin.y + y } ), o = turned( { pads[q.a].x, pads[q.a].y }, a ); const double d = hypot( p.x + o.x - pin.x, p.y + o.y - pin.y ); if( d > q.within ) continue;
+                    const V at = s.at[i]; const double ang = s.ang[i]; s.leave( i ); s.put( i, p, a ); s.enter( i );
+                    if( s.overlap( i ) < 1e-3 ) free.push_back( { d, p, a } ); else if( s.overlap( i, &others ) < 1e-3 ) taken.push_back( { d, p, a } );
+                    s.leave( i ); s.put( i, at, ang ); s.enter( i );
+                }
+                auto nearer = []( const Place& a, const Place& b ) { return a.far < b.far; }; std::sort( free.begin(), free.end(), nearer ); std::sort( taken.begin(), taken.end(), nearer );
+                double low = before - 0.1; const Place* best = nullptr;
+                for( size_t k = 0; k < free.size(); k += 1 + free.size() / 60 )
+                { who = { i }; to = { free[k].at }; turn = { free[k].ang }; s2.move( who, to, turn ); if( const double c = worth(); c < low ) { low = c; best = &free[k]; } s2.back(); }
+                if( best ) { who = { i }; to = { best->at }; turn = { best->ang }; s2.move( who, to, turn ); any = true; continue; }
+                for( size_t k = 0; k < taken.size() && now() - t0 < most; k += 1 + taken.size() / 8 )
+                {
+                    const vector<V> was = s.at; const vector<double> old = s.ang; const Units kept = units;
+                    who = { i }; to = { taken[k].at }; turn = { taken[k].ang }; s2.move( who, to, turn ); held = i; settle( s2 ); held = -1;
+                    if( worth() < low ) { any = true; break; }
+                    units = kept; who.clear(); to.clear(); turn.clear(); for( int j : mobile ) if( s.at[j].x != was[j].x || s.at[j].y != was[j].y || s.ang[j] != old[j] ) { who.push_back( j ); to.push_back( was[j] ); turn.push_back( old[j] ); }
+                    if( !who.empty() ) s2.move( who, to, turn );
+                }
+            }
+            if( !any ) break;
         }
     };
 
@@ -1291,19 +1336,20 @@ Result anneal( int seed )
                 said = f; const double more = pow( P["firm"], min( f, 1.0 ) ); w.cS = P["share"] * more; w.cW = P["wall"] * more; w.again();
                 if( test ) cerr << k << ": " << w.cost() << " length " << w.length << " vias " << w.vias << " shared " << w.shared << " walls " << w.walls << " over " << w.over << " near " << w.term << " at " << now() - began << " s\n";
             } );
-            settle( w );
+            settle( w ); tighten( w );
         }
-        else settle( s );
+        else { settle( s ); tighten( s ); }
         s.sums();
     }
     Result r; r.at = s.at; r.ang = s.ang; r.unit.assign( parts.size(), "-" ); r.kinds = units.kinds;
     for( int i : mobile ) if( units.of[i] >= 0 ) r.unit[i] = to_string( units.of[i] / units.kinds ) + "." + to_string( units.of[i] % units.kinds ); else if( units.alone[i] ) r.unit[i] = "single";
     Laid w( s ); w.cS *= P["firm"]; w.cW *= P["firm"]; for( int k = 0; k < 3; k++ ) w.again();
     int walled = 0, bad = 0, alone = 0; for( size_t k = 0; k < pads.size(); k++ ) if( !pads[k].spots.empty() && nets[pads[k].net].plane && s.way( k ) < 0 ) walled++;
+    double strained = 0; for( size_t t = 0; t < terms.size(); t++ ) strained += s.strain( t );
     string names; for( int i : mobile ) { alone += units.alone[i]; if( s.overlap( i ) > 1e-3 ) { bad++; names += " " + parts[i].name; } }
     s.hard = w.hard = 1; r.cost = w.cost() + 1000 * bad + ALONE * alone;
     ostringstream o; o.precision( 6 );
-    for( auto [name, v] : { pair<const char*, double>{ "cost", r.cost }, { "wire", s.wire }, { "crossings", s.cross }, { "blocked", s.blocks }, { "walled", walled }, { "near", s.term }, { "length", w.length }, { "vias", w.vias }, { "shared", w.shared }, { "walls", w.walls },
+    for( auto [name, v] : { pair<const char*, double>{ "cost", r.cost }, { "wire", s.wire }, { "crossings", s.cross }, { "blocked", s.blocks }, { "walled", walled }, { "near", s.term }, { "strained", strained }, { "length", w.length }, { "vias", w.vias }, { "shared", w.shared }, { "walls", w.walls },
           { "in_line", w.neat }, { "kept", mends }, { "kinds", units.kinds }, { "single", alone }, { "seconds", now() - began } } ) o << "figure " << name << " " << v << "\n";
     o << "figure lying " << bad << names << "\n"; r.figures = o.str(); return r;
 }

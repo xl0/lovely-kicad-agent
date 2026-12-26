@@ -27,7 +27,8 @@ more than a thousand parts over ten. More of both helps on full boards.
 Locked parts, parts in a group and what `--fix` names stay, and lights that lie on the board, unless you name them in full. No part changes its side.
 Connectors, modules with an antenna, lights and switches are for the case and the hand: place them with the person first.
 
-**A board of nothing yet** goes better in two passes, as a person does it: `kc place 'U*' 'Q*'`, look and `--apply`, then the small parts. Of three
+**A board of nothing yet** goes better in two passes, as a person does it: `kc place 'U*' 'Q*'`, look and `--apply`, then the small parts. Leave these beside the
+board meanwhile: where a chip's line goes on through a resistor that isn't placed yet, what lies behind it draws the chip too (`lines go on through R9 R10`). Of three
 boards two routed better so, the crowded one with a third fewer lines open and a fifth fewer vias; a sparse one of two equal channels was better all at once.
 What comes out of nothing routes, but a person who knows the board makes a better one: in a blind comparison the person's was chosen each time. Take it as a start,
 move what looks wrong, and let `kc place` mend from there.
@@ -71,6 +72,8 @@ track, and steps of 45 routed worse than fixed ones, as the search has more to t
   the placement isn't good enough yet. More `--seconds`, a larger area, other parts named too, or another layer for tracks. **Two layers with parts packed on
   both sides, and ground only poured between the tracks, is what it does worst**: use it for single groups (`--at`) there.
 - `takes up ...`: how many tracks and vias of which nets go, and where. Those that others use too stay.
+- `FAR FROM ITS PIN`: of parts placed from nothing the first capacitor of a chip's supply should be within 3 mm of its pin and a resistor in series within 5, or as
+  near as the bodies let it. If there was no room, this says what lies there instead: fix or move that, or give the chip more room.
 - `loops`: from the nearest supply pin over the capacitor and back to that chip's ground, on average and the longest, of all small capacitors named, whatever
   they were taken for.
 - `SOLDER WOULD RUN INTO VIAS`: a pad with paste would lie on or beside the hole of a via that stays. KiCad's check is silent if both are of one net.

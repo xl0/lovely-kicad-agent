@@ -10,15 +10,17 @@ from kipy.proto.board import board_types_pb2 as bt
 from .board import from_segment
 from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, bare_places, flat, in_board, outline_of, pasted, ratsnest, shape_lines
 
-VERSION = 3  # of the text, as router/placer.cpp has it
+VERSION = 4  # of the text, as router/placer.cpp has it
 WIDER = 8  # mm: of a board only the piece round an area counts, wider by that much
 YARD = {bt.BL_F_CrtYd: 0, bt.BL_B_CrtYd: 1}
 FAB, SILK = {bt.BL_F_Fab: 0, bt.BL_B_Fab: 1}, {bt.BL_F_SilkS: 0, bt.BL_B_SilkS: 1}
 GROUND = re.compile(r'(^|[/_])(A|D|P|S|C)?GND|(^|/)VSS|(^|/)(A|D|P)?EARTH', re.I)
+SUPPLY = re.compile(r'(^|.*/)(\+|V(CC|DD|IN|BUS|OUT|SYS|BAT)|\d+V\d*)')
 IN, OUT, PASSIVE, POWER_IN, POWER_OUT = 1, 2, 4, 8, 9  # KiCad's EPT_ numbers of pin types that matter here
 SUPPLIES = re.compile(r'[APD]?V(I|IN|O|OUT|CC|DD|SYS|BUS|BAT)\d*')  # names of pins
 PLUG = re.compile(r'conn(ector)?[_:-]|pin_?(header|socket)|(^|[_:-])(idc|dsub|d-sub|rj45|jst|molex|terminal_?block|barrel_?jack|usb_[abc])', re.I)  # names of footprints of connectors
 PIN = 1.2  # mm: plated pads from this size on are those of wires, not of a chip's holes
+DECOUPLE, SERIES = 3, 5  # mm: no farther from its pin should be the first capacitor of a supply, and a resistor in series
 BESIDE = 8  # mm from a pin: a part lies at it
 FAR = 15  # mm from its pin: a part that lies on the board and so far off may be meant for something else
 REACHES = 1.0  # mm: a connector so near to the edge is plugged from outside
@@ -158,8 +160,9 @@ def planes_of(board, area):
 class Role:
     """What a part is for: `what` it does, `of` which part (reference), `pin`: (part, pad) by their places in the lists"""
 
-    def __init__(self, what, of, pin, text, asked=None):
+    def __init__(self, what, of, pin, text, asked=None, within=0):
         self.what, self.of, self.pin, self.text = what, of, pin, text
+        self.within = within  # mm, from the middle of a pad to that of the other, that it should be no farther from its pin; 0: no such limit
         self.asked = asked  # the pin that the person is asked about
 
     def __str__(self):
@@ -200,6 +203,14 @@ def bodies(parts):
     return {i: parts[i].body for i in out if sum(q != i and holds(i, q) for q in range(len(parts))) < FRAME}
 
 
+def depth(p, k):
+    """mm from the middle of a pad to the nearest edge of the room its part takes, 0 if the pad reaches out of it"""
+    at = p.pads[k].position.x / MM, p.pads[k].position.y / MM
+    room = max(p.yards.get(p.side) or [p.body or []], key=len)
+    inside = sum((a[1] > at[1]) != (b[1] > at[1]) and at[0] < (b[0] - a[0]) * (at[1] - a[1]) / (b[1] - a[1]) + a[0] for a, b in zip(room, room[1:] + room[:1])) % 2
+    return min(from_segment(at, a, b) for a, b in zip(room, room[1:] + room[:1])) if inside else 0
+
+
 def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     """What has to be near what, from the netlist: [(weight, part, pad, part, pad)] by their places in the lists, and {part: Role}. asked:
     {reference: a pad or part} to go by instead. lying: places in the list of those that lie on the board: somebody meant them so.
@@ -215,7 +226,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     chip = lambda i: is_chip(parts[i])
     ground = {n for n in of_net if GROUND.search(n)}
     supply = {n for n, pads in of_net.items() if n not in ground and (n in planes or any(kind(i, k) in (POWER_IN, POWER_OUT) or SUPPLIES.fullmatch(pin(i, k)) for i, k in pads if chip(i))
-                                                                    or re.match(r'(^|.*/)(\+|V(CC|DD|IN|BUS|OUT|SYS|BAT)|\d+V\d*)', n)
+                                                                    or SUPPLY.match(n)
                                                                     or sum(parts[i].is_c and bool(set(parts[i].nets) & ground) for i, _ in pads) > 1)}
     sheet = lambda i: [x.value for x in parts[i].item.proto.symbol_path.path][:-1]
     large = lambda i: (farads(parts[i].value) or 0) >= LARGE or bool(parts[i].body) and size(parts[i].body) > LARGE_BODY
@@ -393,6 +404,22 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
         for path, members in sheets.items():
             head = max((i for i in members if chip(i) and path and parts[i].pads), key=lambda i: (len(parts[i].pads), size(parts[i].body or [(0, 0)]), parts[i].ref), default=None)
             terms += [(SHEET, i, 0, head, 0) for i in members if head is not None and parts[i].pads and i != head and i not in held and parts[i].ref not in asked and not connector(i)]
+    # What a chip can't do without: the first capacitor of each of its supplies, also if it is a large one, and the resistor at a pin that drives a line
+    first = {}
+    for i, role in sorted(told.items(), key=lambda x: (farads(parts[x[0]].value) or 1, parts[x[0]].ref)):
+        if role.what == 'decouples' and role.pin and chip(role.pin[0]):
+            first.setdefault((role.pin[0], parts[role.pin[0]].nets[role.pin[1]]), i)
+    for i in first.values():
+        told[i].within = DECOUPLE
+        ground_ = [k for k, n in enumerate(parts[i].nets) if n in ground]
+        terms = [(max(t[0], 1 if t[2] in ground_ else 3), *t[1:]) if t[1] == i else t for t in terms]
+    for role in told.values():
+        if role.what == 'in series at' or role.of in fetch and role.pin and not role.within:
+            role.within = SERIES
+    for i, role in told.items():  # as near as the bodies let it: a ball lies deep under its package
+        if role.within and parts[role.pin[0]].side == parts[i].side:
+            own = min((depth(parts[i], k) for k, n in enumerate(parts[i].nets) if n == parts[role.pin[0]].nets[role.pin[1]]), default=0)
+            role.within = max(role.within, round(depth(parts[role.pin[0]], role.pin[1]) + own + 0.5, 1))
     # Of those that lie on the board: what is far from the pin that the netlist speaks for is a question to the person, no reason to carry it there
     for i in lying & set(told):
         if told[i].pin and told[i].of not in fetch and (far_ := to_pin(i, told[i].pin)) > FAR:
@@ -409,16 +436,17 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
         m = next((m for m, p in enumerate(parts[j].pads) if p.number == pad), None) if pad else next((m for m, n in enumerate(parts[j].nets) if n and n in parts[i].nets), 0)
         k = next((k for k, n in enumerate(parts[i].nets) if n and n == parts[j].nets[m]), 0)
         terms.append((4, i, k, j, m))
-        told[i] = Role('near', to, (j, m), f'near {to}.{parts[j].pads[m].number}, as you said')
+        told[i] = Role('near', to, (j, m), f'near {to}.{parts[j].pads[m].number}, as you said', within=SERIES)
     return terms, told
 
 
-def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=()):
+def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=()):
     """The text for the placer, the parts in its order, and {place in it: Role} of those that have one.
     free: tells for a Part whether it may move. taken: copper layers without tracks. loose: courtyards may overlap (the board's rules say
     so): then the bodies count, or of the parts that stay without one the pads. area: x0, y0, x1, y1, where the parts that move have to stay. near: {reference: pad}
     ('U3.7', or a part) that say more than the netlist does. turns: {id: ((x, y), step)}: these keep that point of their frame where it is and
-    turn only, to multiples of step degrees. anew: where the parts lie now says nothing. fetch: as for `roles`"""
+    turn only, to multiples of step degrees. anew: where the parts lie now says nothing. fetch: as for `roles`.
+    through: groups of nets that are joined by parts not there yet: for the lines each is one."""
     footprints = board.get_footprints()
     parts = sorted((Part(f) for f in footprints), key=lambda p: (p.ref, p.id))  # KiCad's order changes with every edit
     mobile = [bool(free(p)) for p in parts]
@@ -448,12 +476,16 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
     nets = board.get_nets()
     number = {n.name: i + 1 for i, n in enumerate(sorted(nets, key=lambda n: n.name)) if n.name}
     wanted = {n for p, moves in zip(parts, mobile) if moves for n in p.nets if n}
+    for group in through:
+        number.update(dict.fromkeys(group, number[min(group)]))
+        wanted |= set(group) if wanted & set(group) else set()
+    shown = {i: name for name, i in reversed(number.items())}  # one name for each number
     open_lines = ratsnest(board)
     broken, loose_ends = {e.net.name for e in open_lines}, {end.item.value for e in open_lines for end in (e.start, e.end)}
     rules, classes = Rules(board, layers), board.get_netclass_for_nets(nets)
     mm = lambda v, other: v / MM if v else other
     apart = lambda g, kind, theirs, which: max((rules.row(TRACK, g, (kind, theirs, None), x)[which] or 0 for x in (layers[0], layers[-1])), default=0)
-    for name, i in number.items():
+    for i, name in sorted(shown.items()):
         c, g = classes[name], rules.group.get(name, 0)
         how = planes.get(name, 0) if name in broken or name in wanted else 3
         out.append(f'net {i} {how} {mm(c.track_width, 0.2):g} {apart(g, PAD, g, 0) or mm(c.clearance, 0.2):g} {mm(c.via_diameter, 0.6):g} '
@@ -520,7 +552,8 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
             a, b, c, d = box.pos.x / MM, box.pos.y / MM, (box.pos.x + box.size.x) / MM, (box.pos.y + box.size.y) / MM
             drawn.append((t.layer, [(a, b), (c, b), (c, d), (a, d)]))
     out += [f'keep -1 ptv {1 << index[layer]} {points(line)}' for layer, line in drawn if layer in index and seen(line)]
-    out += [f'term {w} {a} {j} {b} {k}' for w, a, j, b, k in terms]
+    limit = {(i, role.pin): role.within for i, role in told.items() if role.within and role.pin}
+    out += [f'term {w} {a} {j} {b} {k} {limit.get((a, (b, k)), 0)}' for w, a, j, b, k in terms]
     return '\n'.join(out) + '\n', parts, told
 
 
