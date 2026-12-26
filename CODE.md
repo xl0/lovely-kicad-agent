@@ -89,6 +89,20 @@
   - `drop.py`: sparse square cells, only where copper is; links from the copper crossing each face; cells holding a gap narrower
     than themselves are refined, else solved joined and cut (bounds); 4h, 2h, h, then h moved (½, ¼) cell, for the value and
     its error. Direct solve up to 1.5 M unknowns; beyond, and past two minutes, it stops unless `--long` (seeded pyamg).
+- `skills/kicad-review/`: `kr`, a review for what ERC and DRC can't see; stdlib only, runs with the kicad skill's Python. `read.py` runs in `kc py` and gives
+  the whole open design as one JSON (1 s; 15 s for 1500 parts); everything else works on that.
+  - `design.py`: nets that are ground or a supply and their volts (from the name, only if it says one thing), values, part numbers of the common R and C
+    series. `words.py`: the text to read, each pin with what else is on its net. `library.py`: pins against KiCad's own symbol of the same name.
+  - `checks.py`: each check yields faults (true by the design's data alone), odd things (the agent finds out) or numbers. Right or silent: when in doubt nothing.
+    A new one needs a case with and one without the fault in `agent-loop/test_review.py`, and must be quiet or true on the demos.
+  - For what is printed, placed and soldered `read.py` works out per pad: mm² of copper and paste (margins of pad, footprint, board; paste openings of their own),
+    the hole nearest to its mask opening, and for ground the nearest via **in the same piece of copper on its side** (a straight line crosses gaps in the fill).
+    `geometry.py` has the areas and distances. Custom rules are not asked. `screws`: the copper round each mounting hole.
+  - `pins.py`: pin table of a data sheet from `pdftotext -layout`: finds the pages by names that stand beside their number, takes the package's column by
+    agreement. What it can't read it prints as it stands there, never as "agrees". `--typed` compares with a table the agent typed, word for word.
+  - `notes.py`: `PROJECT.review.toml` beside the project: what the person said, and what they accepted with a fingerprint of the parts it hangs on.
+  - Only `kr fetch` and `kr order NUMBER` work without a KiCad. What goes out says what it is (`AGENT`), and a refusal is told, not got round.
+    `kr order` asks skills/kicad-parts first, if it lies beside this one: nothing goes out for what that has.
 - `skills/kicad-parts/`: `kb find|show|check|fetch`, parts JLCPCB can buy and assemble. Standard library only, no venv.
   - `data.py`: the community snapshot (CDFER/jlcpcb-parts-database; data without licence, so downloaded by the person into
     `~/.cache/kicad-parts`, never shipped or committed) and an index built from it once (a minute or two under load, 460 MB): numbers with
@@ -97,7 +111,7 @@
   - `check.py`: reads the design by `kc py read.py` (schematic, and the board's footprint fields, which can differ).
   - `volts.py`: volts of nets by their names, joined through 0 Ohm, beads, fuses; copied from the review skill's `design.py`.
   - The snapshot's stock is two to three months old, and it lacks parts that are on sale. `live.py` asks jlcpcb.com's part
-    page for a few picked numbers only; `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs.
+    page for a few picked numbers only; `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs but for its data sheet pages.
   - `KICAD_PARTS_DB`, `KICAD_PARTS_CACHE`, `KICAD_KC`. Test without KiCad or the real data: `agent-loop/test_parts.py`.
 - `skills/freecad/`: the FreeCAD skill. `scripts/fc` (standard library only) talks to `addon/AgentBridge`, a FreeCAD add-on that
   `fc install` links into the user Mod directory FreeCAD itself names (26.3: `~/.local/share/FreeCAD/v26-3/Mod`).

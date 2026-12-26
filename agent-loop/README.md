@@ -107,6 +107,14 @@ closed forms, `kp calc` against others' examples and measurements, an independen
 (`use`). About 45 s on 8 to 24 CPUs, a minute on 4 (the thermal-relief cases are the longest). `--demo` also runs both commands
 through `kc` on a copy of cm5_minima in a KiCad without a window, a minute.
 
+    skills/kicad/.venv/bin/python agent-loop/test_review.py [--demo [NAME...]]
+
+What the script of skills/kicad-review decides, 1 s: every check on a small design with the fault and on the same without it, part numbers, pin
+tables. `--demo`, a minute, in a KiCad without a window: `kr read` of twelve demos against the netlist of kicad-cli, an unsaved edit it must see, and
+the faults it tells there; in one of them (tiny_tapeout) faults of assembly are written into the file and must be found. Each of those was looked at by hand (`FOUND`): a new one is either true and goes in the list, or a false alarm.
+A new check needs a case with the fault and one without. How well an agent reviews with the skill this doesn't tell: that takes boards with faults
+somebody else has put in, and fresh agents.
+
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 
 A person and an agent in one bed at the same time, 10 s. The person is a viewer inside a second bed.

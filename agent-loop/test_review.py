@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""skills/kicad-review: what its script decides, against cases with known answers.
+
+    skills/kicad/.venv/bin/python agent-loop/test_review.py [--demo [NAME...]]
+
+Without KiCad, 2 s: values, part numbers and volts read from text; every check on a small design with the fault and on the same without it (a
+check must be right or silent); `kr pins` on made-up pin tables. --demo: `kr read` on copies of KiCad's demos in a KiCad without a window,
+its pins and nets against the netlist that kicad-cli writes, an unsaved edit that it must see, and what the checks say of these demos: they are no
+test boards, so each fault told there was looked at by hand (FOUND). A new one is either true and goes in the list, or a false alarm.
+"""
+import argparse
+import copy
+import glob
+import json
+import math
+import contextlib
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEMOS = os.environ.get('KICAD_DEMOS', f'{ROOT}/kicad/demos')
+sys.path.insert(0, f'{ROOT}/skills/kicad-review/scripts')
+from kicad_review import checks, design, geometry, notes, pins, words  # noqa: E402
+
+failed = []
+
+
+def check(name, ok, detail=''):
+    if not ok:
+        failed.append(name)
+    print(f'{"ok  " if ok else "FAIL"} {name}{": " + str(detail) if detail and not ok else ""}')
+
+
+# ---- reading text ----
+
+def reading():
+    for text, want in (('5K1', 5100), ('5.1k 1%', 5100), ('100R', 100), ('470', 470), ('0R05', 0.05), ('10mΩ', 0.01), ('24,9k', 24900), ('27R4', 27.4), ('R0402_10K_1%_0.0625W_100PPM', 1e4),
+                       ('R_0R_0402', 0), ('100kR', 1e5), ('10m / 1W', None), ('R', None), ('0402', None), ('DNP', None), ('NTC 10k B3950', 10000)):
+        got = design.ohms(text)
+        check(f'ohms {text!r}', got == want or want and got and abs(got / want - 1) < 1e-9, got)
+    for text, want in (('0.1uF', 1e-7), ('100n', 1e-7), ('4u7', 4.7e-6), ('22pF_NM', 22e-12), ('2.2uF 4V', 2.2e-6), ('CC0402_100NF_16V_10%_X7R', 1e-7), ('10µF', 1e-5), ('100', None)):
+        got = design.farads(text)
+        check(f'farads {text!r}', got == want or want and got and abs(got / want - 1) < 1e-9, got)
+    for text, want in (('22uF/25V', 25), ('2.2uF 4V', 4), ('10u 6.3V', 6.3), ('10u 6V3', 6.3), ('100n', None), ('5V to 12V', None)):
+        check(f'rating {text!r}', design.rating(text) == want, design.rating(text))
+    for name, want in (('+3V3', 3.3), ('P12V', 12), ('+3,3V_OUT', 3.3), ('/PWR_3,3-5V', None), ('5V_{AON}_EN', None), ('-12V', -12), ('/DCDC/12V_VDD', None), ('VCC_1.8V', 1.8), ('5VPG', None),
+                       ('VBUS_USB2.0', None), ('12V_SENSE', None), ('+5V{slash}+3V3', None), ('Net-(U1-5V)', None), ('LED_5V', None), ('+5VBAT', 5), ('nRF52_VDD', None)):
+        check(f'volts {name!r}', design.volts_in(name) == want, design.volts_in(name))
+    for number, want in (('RC0402FR-0724K9L', ('R', 24900, None, '0402')), ('0402WGF2492TCE', ('R', 24900, None, '0402')), ('0603WAF510JT5E', ('R', 51, None, '0603')), ('0402WGJ0103TCE', ('R', 10000, None, '0402')),
+                         ('CRCW06034K70FKEA', ('R', 4700, None, '0603')), ('ERJ-2RKF1002X', ('R', 10000, None, None)), ('RMCF0603FT10K0', ('R', 10000, None, '0603')),
+                         ('CL05B104KO5NNNC', ('C', 1e-7, 16, '0402')), ('GRM188R61C106KAALD', ('C', 1e-5, 16, '0603')), ('CC0402KRX7R9BB104', ('C', 1e-7, 50, '0402')), ('C1005X6S1A105K050BC', ('C', 1e-6, 10, '0402')),
+                         ('C0603C104K5RACTU', ('C', 1e-7, 50, '0603')), ('06033C104KAT2A', ('C', 1e-7, 25, '0603')), ('0402B104K160CT', ('C', 1e-7, 16, '0402'))):
+        got = [f[:4] for f in design.from_part_number(number)]
+        check(f'part number {number}', len(got) == 1 and got[0][0] == want[0] and abs(got[0][1] / want[1] - 1) < 1e-9 and got[0][2:] == want[2:], got)
+    for number in ('CD4051BE', 'RC4558D', 'CL-GD5429', 'C0G', 'AT24CM02-SSHD-B', 'SMBJ24A', 'CR2032', '0402', 'C1525', 'GRM', 'RT9013-33GB'):
+        check(f'no value in {number}', design.from_part_number(number) == [], design.from_part_number(number))
+
+
+# ---- the checks, on designs of a few parts ----
+
+def made(*parts, board=None, said=None):
+    """A Design of 'REF VALUE | NUMBER[:NAME[:TYPE]]=NET ... | key=value ...'. NET '-': open; 'x': open and marked."""
+    data = {'project': '/t/t', 'documents': ['schematic'], 'sheets': [{'path': '/', 'name': 't', 'page': '1', 'texts': []}], 'parts': {}}
+    for text in parts:
+        head, pin_text, *rest = [t.strip() for t in text.split('|')]
+        ref, _, value = head.partition(' ')
+        extra = dict(i.split('=', 1) for i in rest[0].split()) if rest else {}
+        found = []
+        for w in pin_text.split():
+            pin, net = w.split('=', 1)
+            num, name, kind = (pin.split(':') + ['', ''])[:3]
+            found.append({'num': num, 'name': name, 'type': kind or 'passive', 'net': None if net in '-x' else net, 'nc': net == 'x'})
+        data['parts'][ref] = {'value': value, 'lib': extra.pop('lib', 'T:' + ref.rstrip('0123456789')), 'footprint': extra.pop('fp', 'T:fp'), 'sheet': '/', 'dnp': bool(extra.pop('dnp', '')), 'no_bom': False,
+                              'variants': [], 'datasheet': extra.pop('ds', ''), 'description': '', 'fields': extra, 'units': 1, 'pins': found}
+    if board:
+        data['board'] = {'outline': [0, 0, 50, 50], 'copper': [{'layer': 'F.Cu', 't': 0.035}, {'layer': 'B.Cu', 't': 0.035}], 'thickness': 1.6, 'classes': {}, 'sizes': {'Default': {'track': 0.2, 'clearance': 0.2}},
+                         'footprints': {}, 'tracks': {}, 'vias': {}, 'zones': {}} | board
+        plain = {'middles': {}, 'mount': '', 'dnp': False, 'no_bom': False, 'no_pos': False}
+        data['board']['footprints'] = {ref: plain | f for ref, f in data['board']['footprints'].items()}
+    return design.Design(data, said)
+
+
+def told(d, name=None, level=None):
+    return [(l, n, tuple(w), t) for l, n, w, t in checks.run(d) if l != 'number' and name in (None, n) and level in (None, l)]
+
+
+CHIP = 'U1 X | 1:VCC:power_input=+3V3 2:GND:power_input=GND 3:SDA:bidirectional=/SDA 4:SCL:input=/SCL', 'C1 100n | 1=+3V3 2=GND'
+BUS = 'U2 Y | 1:VCC:power_input=+3V3 2:GND:power_input=GND 3:SDA:bidirectional=/SDA 4:SCL:input=/SCL',
+UP = 'R1 4k7 | 1=+3V3 2=/SDA', 'R2 4k7 | 1=+3V3 2=/SCL'
+SOCKET = lambda n, tvs=True, **k: [f'J{n} USB | 1:VBUS=+5V 2:D-=/U{n}D- 3:D+=/U{n}D+ 4:GND=GND | lib=C:USB_A'] + [f'D{n}{i} TVS | 1:A1=GND 2:A2=/U{n}D{s} | lib=C:TVS' for i, s in enumerate('-+') if tvs or s == '+']
+HUB = 'U9 HUB | ' + ' '.join(f'{2 * n + i}:USB{n}D{s}:bidirectional=/U{n}D{s}' for n in range(1, 6) for i, s in enumerate('-+'))
+
+# name: (check, level, the design with the fault, the same without it)
+CASES = {
+    'value against part number': ('value', 'fault', ['R1 51K | 1=/a 2=GND | MPN=0402WGF5101TCE'], ['R1 5.1K | 1=/a 2=GND | MPN=0402WGF5101TCE']),
+    'value against what the order number buys': ('value', 'fault', ['C1 0.1uF | 1=/a 2=GND | LCSC=C106200 ds=https://x/_100pF-101-5-50V_C106200.html'], ['C1 100pF | 1=/a 2=GND | LCSC=C106200 ds=https://x/_100pF-101-5-50V_C106200.html']),
+    'link of another part': ('value', 'odd', ['C1 22uF | 1=/a 2=GND | LCSC=C6119813 ds=https://x/CL05A105KP5NNNC_C14445.html'], ['C1 1uF | 1=/a 2=GND | LCSC=C6119813 ds=https://x/CL05A105KP5NNNC_C14445.html']),
+    'size against footprint': ('size', 'fault', ['R1 10k | 1=/a 2=GND | MPN=RC0603FR-0710KL fp=R:R_0402_1005Metric'], ['R1 10k | 1=/a 2=GND | MPN=RC0402FR-0710KL fp=R:R_0402_1005Metric']),
+    'capacitor under the volts': ('rating', 'fault', ['C1 10uF/10V | 1=+12V 2=GND'], ['C1 10uF/25V | 1=+12V 2=GND']),
+    'capacitor on volts nobody knows': ('rating', 'fault', None, ['C1 10uF/10V | 1=VPP 2=GND']),
+    'capacitor on volts the person said': ('rating', 'fault', (['C1 10uF/10V | 1=VPP 2=GND'], {'supplies': {'VPP': {'volts': 13}}}), (['C1 10uF/16V | 1=VPP 2=GND'], {'supplies': {'VPP': {'volts': 12}}})),
+    'capacitor under a lithium cell': ('rating', 'odd', ['C1 2.2uF 4V | 1=+BATT 2=GND'], ['C1 2.2uF 6.3V | 1=+BATT 2=GND']),
+    'LED the wrong way round': ('reversed', 'fault', ['D1 red | 1:K=/n 2:A=GND | lib=Device:LED', 'R1 1k | 1=+5V 2=/n'], ['D1 red | 1:K=GND 2:A=/n | lib=Device:LED', 'R1 1k | 1=+5V 2=/n']),
+    'LED to a minus supply': ('reversed', 'fault', None, ['D1 red | 1:K=/n 2:A=GND | lib=Device:LED', 'R1 1k | 1=-12V 2=/n']),
+    'diode across a supply': ('reversed', 'fault', ['D1 1N5819 | 1:K=GND 2:A=+5V'], ['D1 SMAJ5.0A | 1:K=+5V 2:A=GND']),
+    'electrolytic the wrong way round': ('reversed', 'fault', ['C1 100uF | 1:+=GND 2:-=+12V'], ['C1 100uF | 1:+=+12V 2:-=GND']),
+    # KiCad's own symbols of polarised capacitors have no pin names: pin 1 is the plus
+    'KiCad\'s C_Polarized, plus on ground': ('reversed', 'fault', ['C1 100uF | 1=GND 2=+5V | lib=Device:C_Polarized'], ['C1 100uF | 1=+5V 2=GND | lib=Device:C_Polarized']),
+    'C_Polarized_Small_US on VBUS': ('reversed', 'fault', ['C1 100uF | 1=GND 2=VBUS_USB | lib=mine:C_Polarized_Small_US'], ['C1 100uF | 1=VBUS_USB 2=GND | lib=mine:C_Polarized_Small_US']),
+    'CP behind a diode at a regulator': ('reversed', 'fault', ['C1 220uF | 1=GND 2=Net-(D1-K) | lib=mine:CP', 'U1 7805 | 1:VI:input=Net-(D1-K) 2:GND=GND 3:VO=VCC'],
+                                         ['C1 220uF | 1=Net-(D1-K) 2=GND | lib=mine:CP', 'U1 7805 | 1:VI:input=Net-(D1-K) 2:GND=GND 3:VO=VCC']),
+    'CP between two supplies': ('reversed', 'fault', ['C1 10uF | 1=+5V 2=+12V | lib=Device:CP'], ['C1 10uF | 1=+12V 2=+5V | lib=Device:CP']),
+    'CP on a net nobody knows': ('reversed', 'odd', ['C1 10uF | 1=GND 2=/x | lib=Device:CP'], ['C1 10uF | 1=/x 2=GND | lib=Device:CP']),
+    'CP to a minus supply': ('reversed', None, None, ['C1 10uF | 1=GND 2=-12V | lib=Device:CP', 'C2 10uF | 1=GND 2=VEE | lib=Device:CP', 'C3 10uF | 1=GND 2=/x | lib=Device:CP', 'U1 OPA | 4:V-:power_input=/x']),
+    'an unpolarised one': ('reversed', None, None, ['C1 10uF | 1=GND 2=+12V | lib=Device:C']),
+    'ground pin on a supply': ('supply', 'fault', ['J1 IN | 1:VBUS=GND 2:GND=+5V'], ['J1 IN | 1:VBUS=+5V 2:GND=GND']),
+    'data on clock': ('crossed', 'fault', ['U1 X | 1:SDA:bidirectional=/a 2:SCL:input=/b', 'U2 Y | 1:SCL:input=/a 2:SDA:bidirectional=/b'], ['U1 X | 1:SDA:bidirectional=/a 2:SCL:input=/b', 'U2 Y | 2:SCL:input=/b 1:SDA:bidirectional=/a']),
+    'D+ on D-': ('crossed', 'fault', ['U1 X | 1:D+=/a 2:D-=/b', 'J1 Y | 1:D-=/a 2:D+=/b'], ['U1 X | 1:D+=/a 2:D-=/b', 'J1 Y | 1:D+=/a 2:D-=/b']),
+    'one part joins its own pins': ('crossed', 'fault', None, ['J1 USB_C | A6:D+=/a B6:D+=/a A7:D-=/a']),
+    'a pin of several uses': ('crossed', 'fault', None, ['U1 X | 1:SDA/MOSI/PA1=/a', 'U2 Y | 1:SCL:input=/a']),
+    'one pull-up of two': ('pullup', 'fault', [*CHIP, *BUS, UP[1]], [*CHIP, *BUS, *UP]),
+    'pull-up behind a series resistor': ('pullup', None, None, [CHIP[0].replace('=/SDA', '=/SDA_1'), CHIP[1], *BUS, *UP, 'R3 33R | 1=/SDA 2=/SDA_1']),
+    'no pull-ups at all': ('pullup', 'odd', [*CHIP, *BUS], [*CHIP, *BUS, *UP]),
+    'a pull-up that is not fitted': ('pullup', 'fault', [*CHIP, *BUS, UP[1], UP[0] + ' | dnp=1'], [*CHIP, *BUS, *UP]),
+    'CC resistor': ('cc', 'fault', ['J1 USB_C | A5:CC1=/c1 B5:CC2=/c2', 'R1 5.1k | 1=/c1 2=GND', 'R2 51k | 1=/c2 2=GND'], ['J1 USB_C | A5:CC1=/c1 B5:CC2=/c2', 'R1 5.1k | 1=/c1 2=GND', 'R2 5k1 | 1=/c2 2=GND']),
+    'CC joined': ('cc', 'fault', ['J1 USB_C | A5:CC1=/c 1:CC2=/c', 'R1 5.1k | 1=/c 2=GND'], None),
+    'CC with nothing': ('cc', 'odd', ['J1 USB_C | A5:CC1=x B5:CC2=x'], ['J1 USB_C | A5:CC1=/c1 B5:CC2=/c2', 'U1 PD | 1:CC1=/c1 2:CC2=/c2']),
+    'crystal with two values': ('crystal', 'fault', ['Y1 12MHz | 1=/xi 2=/xo', 'C1 12pF | 1=/xi 2=GND', 'C2 47pF | 1=/xo 2=GND'], ['Y1 12MHz | 1=/xi 2=/xo', 'C1 12pF | 1=/xi 2=GND', 'C2 12pF | 1=/xo 2=GND']),
+    'crystal with one capacitor': ('crystal', 'fault', ['Y1 12MHz | 1=/xi 2=/xo', 'C1 12pF | 1=/xi 2=GND'], ['Y1 12MHz | 1=/xi 2=/xo']),
+    'LED resistor far too small': ('led', 'fault', ['D1 red | 1:K=GND 2:A=/n | lib=Device:LED', 'R1 4R7 | 1=+5V 2=/n'], ['D1 red | 1:K=GND 2:A=/n | lib=Device:LED', 'R1 470 | 1=+5V 2=/n']),
+    'LED resistor, volts not known': ('led', 'odd', ['D1 red | 1:K=/n 2:A=/io | lib=Device:LED', 'R1 4R7 | 1=GND 2=/n'], ['D1 red | 1:K=/n 2:A=/io | lib=Device:LED', 'R1 330 | 1=GND 2=/n']),
+    'one of five without its TVS': ('sibling', 'odd', [HUB, *(p for n in range(1, 6) for p in SOCKET(n, n != 3))], [HUB, *(p for n in range(1, 6) for p in SOCKET(n))]),
+    'one series resistor of another value': ('sibling', 'odd', [f'D{n} red | 1:K=GND 2:A=/n{n} | lib=Device:LED' for n in range(1, 6)] + [f'R{n} {"47k" if n == 2 else "470"} | 1=/n{n} 2=/io{n}' for n in range(1, 6)],
+                                             [f'D{n} red | 1:K=GND 2:A=/n{n} | lib=Device:LED' for n in range(1, 6)] + [f'R{n} 470 | 1=/n{n} 2=/io{n}' for n in range(1, 6)]),
+    'supply without a capacitor': ('bare', 'odd', ['U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'U2 REG | 1:OUT:power_output=+3V3'], ['U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'U2 REG | 1:OUT:power_output=+3V3', 'C1 1u | 1=+3V3 2=GND']),
+    'a supply after a chip\'s number': ('unfed', 'odd', ['U1 X | 1:V_{CCA}:power_input=nRF52_VDD 2:GND=GND', 'C1 1u | 1=nRF52_VDD 2=GND'], ['U1 X | 1:V_{CCA}:power_input=nRF52_VDD 2:GND=GND', 'C1 1u | 1=nRF52_VDD 2=GND', 'U2 REG | 1:OUT:power_output=nRF52_VDD']),
+    'supply that nothing feeds': ('unfed', 'odd', ['U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'C1 1u | 1=+3V3 2=GND'], ['U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'C1 1u | 1=+3V3 2=GND', 'L1 2u2 | 1=/sw 2=+3V3']),
+    'enable held by nothing': ('held', 'odd', ['U1 REG | 1:EN:input=/en 2:VIN:power_input=+5V', 'TP1 t | 1=/en'], ['U1 REG | 1:EN:input=/en 2:VIN:power_input=+5V', 'R1 100k | 1=/en 2=GND']),
+    'soft start is no enable': ('held', 'odd', None, ['U1 REG | 1:SS:input=/ss 2:VIN:power_input=+5V', 'C1 10n | 1=/ss 2=GND']),
+    'gate that floats in reset': ('held', 'odd', ['Q1 FET | 1:G=/g 2:S=GND 3:D=/d', 'U1 MCU | 1:PA1:bidirectional=/g'], ['Q1 FET | 1:G=/g 2:S=GND 3:D=/d', 'U1 MCU | 1:PA1:bidirectional=/g', 'R1 100k | 1=/g 2=GND']),
+    'a signal named after its level is no supply': ('reversed', 'fault', None, ['D1 red | 1:K=/LED_ON_3V3 2:A=+3V3 | lib=Device:LED', 'U1 MCU | 1:PA1:bidirectional=/LED_ON_3V3']),
+    'TX on TX': ('uart', 'odd', ['U1 X | 1:TXD:output=/a 2:RXD:input=/b', 'U2 Y | 1:TXD:output=/a 2:RXD:input=/b'], ['U1 X | 1:TXD:output=/a 2:RXD:input=/b', 'U2 Y | 1:RXD:input=/a 2:TXD:output=/b']),
+}
+
+
+def cases():
+    for name, (what, level, bad, good) in CASES.items():
+        for design_of, wanted in ((bad, True), (good, False)):
+            if design_of:
+                parts, said = design_of if isinstance(design_of, tuple) else (design_of, None)
+                got = told(made(*parts, said=said), what, level if wanted else None)
+                check(f'{name}{"" if wanted else ", mended"}', bool(got) == wanted, got)
+
+
+def pad(num, net, x, y, size=(1, 1)):
+    return {'num': num, 'net': net, 'at': [x, y], 'size': list(size), 'pin': '', 'type': 1, 'hole': 0}
+
+
+def on_board():
+    """Those that need the board."""
+    def diode(lib, first, bar):
+        long = (-1, 2) if bar < 1.5 else (1, 4)  # the lines beside it reach to the marked end
+        silk = [[[x, y] for x in long] for y in (-1, 1)] + [[[bar, -1], [bar, 1]]]
+        parts = [f'D1 1N4148 | 1:{first}=/a 2:{"K" if first == "A" else "A"}=/b | fp={lib}']
+        return made(*parts, board={'footprints': {'D1': {'lib': lib, 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'pads': [pad('1', '/a', 0, 0), pad('2', '/b', 3, 0)], 'silk': silk, 'texts': []}}})
+    check('anode at pad 1 of a KiCad footprint', told(diode('Diode_SMD:D_SOD-123', 'A', -1), 'polarity', 'fault'))
+    check('cathode at pad 1 of it', not told(diode('Diode_SMD:D_SOD-123', 'K', -1), 'polarity'))
+    check('a footprint of the project of that name, marked at pad 1', told(diode('mine:D_SOD-123', 'A', -1), 'polarity', 'fault'))
+    check('the same, marked at pad 2: not told', not told(diode('mine:D_SOD-123', 'A', 4), 'polarity'))
+    check('a footprint of another name: not told', not told(diode('mine:SOD123', 'A', -1), 'polarity'))
+    # A SOT-23 whose pads are numbered by function, turned, and seen through the board
+    spots = {'1': (-1, -0.95), '2': (-1, 0.95), '3': (1, 0)}
+    for turned, side in ((0, 'front'), (90, 'front'), (200, 'front'), (0, 'back'), (270, 'back')):
+        a = math.radians(turned)
+        at = {n: ((x if side == 'front' else -x) * math.cos(a) + y * math.sin(a), y * math.cos(a) - (x if side == 'front' else -x) * math.sin(a)) for n, (x, y) in spots.items()}
+        f = {'lib': 'mine:SOT23EBC', 'value': '', 'at': [0, 0], 'angle': turned, 'side': side, 'silk': [], 'texts': [], 'pads': [pad('2', 'b', *at['1']), pad('1', 'e', *at['2']), pad('3', 'c', *at['3'])]}
+        d = made('Q1 3906 | 1:E=e 2:B=b 3:C=c', board={'footprints': {'Q1': f}})
+        check(f'leads of a SOT-23 by place, {turned} degrees, {side}', d.places('Q1') == {'1': '2', '2': '1', '3': '3'}, d.places('Q1'))
+    chip = 'U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'C1 100n | 1=+3V3 2=GND', 'L1 2u2 | 1=/sw 2=+3V3'
+    feet = lambda x: {'U1': {'lib': 'a:b', 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'pads': [pad('1', '+3V3', 0, 0), pad('2', 'GND', 1, 0)], 'silk': [], 'texts': []},
+                      'C1': {'lib': 'a:c', 'value': '', 'at': [x, 0], 'angle': 0, 'side': 'front', 'pads': [pad('1', '+3V3', x, 0), pad('2', 'GND', x + 1, 0)], 'silk': [], 'texts': []}}
+    check('capacitor far from its chip', told(made(*chip, board={'footprints': feet(20)}), 'far', 'odd'))
+    check('capacitor beside its chip', not told(made(*chip, board={'footprints': feet(2)}), 'far'))
+    near = told(made(*chip, 'U2 Y | 1:VCC:power_input=+3V3', board={'footprints': feet(8.5) | {'U2': {**feet(0)['U1'], 'pads': [pad('1', '+3V3', 10, 0)]}}}), 'far')
+    check('the nearest capacitor is another chip\'s', near and 'U1.1' in near[0][3] and 'which stands at U2' in near[0][3] and 'U2.1' not in near[0][3], near)
+    more = {'U1': {**feet(2)['U1'], 'pads': [pad('1', '+3V3', 0, 0), pad('2', 'GND', 1, 0), pad('3', '', 2, 0), pad('4', '', 3, 0)]}}
+    lost = told(made(*chip, board={'footprints': feet(2) | more}), 'pads', 'odd')
+    check('pads the symbol has no pins for', len(lost) == 1 and 'pads 3, 4' in lost[0][3], lost)
+    more['U1']['pads'] = more['U1']['pads'][:2] + [pad('', '', 2, 0)]
+    check('a hole without a number is no such pad', not told(made(*chip, board={'footprints': feet(2) | more}), 'pads'))
+    check('vias without a drill', told(made(*chip, board={'vias': {'GND': {'1e-05': 9}}}), 'drill', 'fault'))
+    check('ordinary vias', not told(made(*chip, board={'vias': {'GND': {'0.2': 9, '0.4': 2}}}), 'drill'))
+    laid = {'tracks': {'+3V3': {'F.Cu': {'0.2': 40, '1': 5}}}, 'classes': {'+3V3': 'Default'}}
+    amps = lambda a: made(*chip, board=laid, said={'supplies': {'+3V3': {'amps': a}}})
+    check('track too narrow for what is said', told(amps(3), 'copper', 'odd'))
+    check('track wide enough', not told(amps(0.3), 'copper'))
+    thin = {'tracks': {'VIN': {'F.Cu': {'0.15': 5}}}, 'classes': {'VIN': 'Default'}}
+    check('supply on a narrow track, amperes not said', told(made('J1 IN | 1=VIN 2=GND', board=thin), 'copper', 'odd'))
+    behind = {'footprints': {'U1': {**feet(2)['U1'], 'pads': [pad('1', 'GND', 0, 0), pad('2', '+3V3', 1, 0)]}}}
+    check('board with other nets', told(made(*chip, board=behind), 'behind', 'odd'))
+    nc = made('U1 X | 1:VDD:power_input=+3V3 2:GND=GND 3:A=x', *chip[1:], board={'footprints': feet(2)})
+    text = words.text(nc)['design.txt']
+    check('dump: nearest capacitor with its distance', 'C1 100n>GND 2.0mm' in text, text)
+    check('dump: no-connect told', 'marked no-connect: 3 A' in text, text)
+
+
+def solder(num, net, x, y, size=(1, 1), copper=1.0, paste=None, **more):
+    return {**pad(num, net, x, y, size), 'copper': copper, 'paste': copper if paste is None else paste, **more}
+
+
+def making():
+    """What is printed, placed and soldered."""
+    all_told = lambda d, name, level=None: [i for i in checks.run(d) if i[1] == name and level in (None, i[0])]
+    circle = [(math.cos(k * math.pi / 50), math.sin(k * math.pi / 50)) for k in range(101)]
+    square = [(0, 0), (2, 0), (2, 1), (0, 1)]
+    for name, shapes, margin, want in (('a square', [(square, None)], 0, 2), ('grown', [(square, None)], 0.1, 2.6 + math.pi * 0.01), ('shrunk', [(square, None)], -0.1, 1.44), ('shrunk to nothing', [(square, None)], -5, 0),
+                                       ('a circle that is a line', [(circle, 0.2)], 0, math.pi * 0.4), ('a dot drawn as a circle', [([(x / 5, y / 5) for x, y in circle], 0.45)], 0, math.pi * 0.425 ** 2),
+                                       ('two that overlap', [(square, None), ([(x + 1, y) for x, y in square], None)], 0, 3)):
+        got = geometry.area(shapes, margin)
+        check(f'area of {name}', abs(got - want) < 0.01, (got, want))
+    check('distance to a circle from its middle', abs(geometry.distance([(circle, 0.2)], (0, 0)) - 0.9) < 0.01)
+    c = geometry.Fill([(0, 0), (10, 0), (10, 10), (6, 10), (6, 2), (4, 2), (4, 10), (0, 10)])  # a U
+    check('in a filled area and beside it', c.has((1, 5)) and c.has((9, 5)) and not c.has((5, 5)) and not c.has((11, 5)))
+    check('a pad that only a spoke reaches', geometry.Fill([(0, 0), (3, 0), (3, 1), (0, 1)]).touches([(2, -1), (6, -1), (6, 3), (2, 3)]))
+
+    def foot(ref='U1', lib='mine:QFN', at=(0, 0), middles=None, pads=(), **more):
+        return {ref: {'lib': lib, 'value': '', 'at': list(at), 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'middles': middles or {'body': [0, 0], 'pads': [0, 0]}, 'mount': 'smd',
+                      'dnp': False, 'no_bom': False, 'no_pos': False, 'pads': list(pads), **more}}
+
+    def design_of(feet, *parts, **board):
+        return made(*(parts or [f'{ref} X | 1=/a 2=GND' for ref in feet]), board={'footprints': feet, **board})
+    off = {'body': [0, -1.2], 'pads': [0, -1.3]}
+    got = all_told(design_of(foot(middles=off) | foot('U2', middles=off)), 'origin', 'odd')
+    check('origin off the middle, two alike in one line', len(got) == 1 and got[0][2] == ['U1', 'U2'] and '1.20 mm' in got[0][3], got)
+    check('origin in the middle of the pads, not of the body', not all_told(design_of(foot(middles={'body': [0, -1.2], 'pads': [0, 0.1]})), 'origin'))
+    for name, more in (('left out of the position file', {'no_pos': True}), ('through-hole', {'mount': 'th'}), ('not fitted', {'dnp': True}), ('a test point', {'lib': 'mine:TestPoint_2Pads'})):
+        check(f'origin of a part {name}: not told', not all_told(design_of(foot(middles=off, **more)), 'origin'))
+    check('origin of a connector: not told', not all_told(design_of(foot('J1', middles=off)), 'origin'))
+
+    edge = [solder(str(n), '/a', 3 * math.cos(n), 3 * math.sin(n), copper=0.3) for n in range(1, 9)]
+    qfn = lambda paste, **more: design_of(foot(pads=[*edge, solder('9', 'GND', 0, 0, (3, 3), 9.0, paste, **more)]))
+    check('large pad with paste all over', all_told(qfn(9.0), 'paste', 'odd'))
+    check('large pad with windows: a number to look up', [i[0] for i in all_told(qfn(5.4), 'paste')] == ['number'] and '60 %' in all_told(qfn(5.4), 'paste')[0][3], all_told(qfn(5.4), 'paste'))
+    check('large pad without paste', 'gets no paste' in all_told(qfn(0), 'paste', 'odd')[0][3])
+    split = design_of(foot(pads=[*edge, solder('9', 'GND', 0, 0, (3, 3), 9.0, 0), *(solder('9', 'GND', x, 0, copper=2.0) for x in (-1, 1))]))
+    check('large pad that gets its paste through smaller ones', not all_told(split, 'paste', 'odd'), all_told(split, 'paste'))
+    check('pads all alike', not all_told(design_of(foot(pads=edge)), 'paste'))
+
+    row = lambda mm, cover: design_of(foot(pads=[solder('1', '/a', 0, 0, via=[mm, 0.5, 0, cover]), solder('2', 'GND', 2, 0)]))
+    for mm, cover, says in ((-0.2, 'open', 'in_pads'), (-0.2, 'tented', 'in_pads'), (-0.2, 'filled', None), (0.1, 'open', 'beside_pads'), (0.1, 'tented', None), (0.3, 'open', None)):
+        got = all_told(row(mm, cover), 'wick')
+        check(f'via {mm} mm from a pad\'s opening, {cover}', [i[2][0] for i in got] == ([says] if says else []), got)
+    check('via under a large pad', not all_told(qfn(5.4, via=[-1, 0, 0, 'tented']), 'wick'))
+    got = all_told(qfn(5.4, via=[0.1, 1, 0, 'tented']), 'wick')
+    check('covered via close to a pad with its own share of paste: a number', [i[0] for i in got] == ['number'], got)
+
+    regulator = 'U1 REG | 1:IN:power_input=VIN 2:GND:power_input=GND 3:OUT:power_output=/x', 'R1 0 | 1=/x 2=/load', 'U2 X | 1:VDD:power_input=/load 2:GND=GND', 'C1 1u | 1=/x 2=GND'
+    both = {'GND': {'F.Cu': 90, 'In1.Cu': 95}}
+    ground = lambda mm, zones: design_of(foot(pads=[solder('1', 'VIN', 0, 0), solder('2', 'GND', 1, 0, ground=mm), solder('3', '/x', 2, 0)]) |
+                                         foot('C1', pads=[solder('1', '/x', 3, 0), solder('2', 'GND', 4, 0, ground=7.0)]), *regulator, zones=zones, outline=[0, 0, 10, 10])
+    got = all_told(ground(8.0, both), 'return', 'odd')
+    check('regulator far from the ground plane', len(got) == 1 and '8.0 mm (C1 7.0 mm)' in got[0][3], got)
+    check('regulator without a way to it', 'none at all' in all_told(ground(-1, both), 'return', 'odd')[0][3])
+    check('regulator with a via beside it', not all_told(ground(1.0, both), 'return'))
+    check('no plane on another layer', not all_told(ground(8.0, {'GND': {'F.Cu': 90}}), 'return'))
+
+    many = lambda pitch, fields=None, **more: design_of({k: v for n in range(1, 13) for k, v in foot(f'U{n}', pads=[solder(str(i), '/a', i * pitch, 0) for i in range(8)]).items()} | more,
+                                                        *(f'U{n} X | 1=/a 2=GND' + (f' | MPN={fields(n)}' if fields and fields(n) else '') for n in range(1, 13)), *(f'{ref} X | 1=/a' for ref in more))
+    check('fine parts, no marks to aim by', all_told(many(0.5), 'fiducials', 'odd'))
+    check('fine parts and marks', not all_told(many(0.5, FID1=foot(lib='Fiducial:Fiducial_1mm')['U1']), 'fiducials'))
+    check('coarse parts', not all_told(many(0.65), 'fiducials'))
+    check('order numbers for all', not all_told(many(0.65, lambda n: f'AB{n}'), 'no_order'))
+    got = all_told(many(0.65, lambda n: n != 3 and f'AB{n}'), 'no_order', 'odd')
+    check('one without its order number', got and got[0][3].endswith(': U3'), got)
+    check('test point in the parts list', all_told(many(0.65, TP1=foot(lib='TestPoint:TestPoint_Pad_D1.0mm')['U1']), 'listed', 'odd'))
+    check('test point that is left out of it', not all_told(many(0.65, TP1=foot(lib='TestPoint:TestPoint_Pad_D1.0mm', no_bom=True)['U1']), 'listed'))
+    check('a connector with holes for mounting is no hole', not all_told(many(0.65, J1=foot(lib='Connector:DSUB-9_MountingHolesOffset9mm')['U1']), 'listed'))
+
+
+def screws():
+    hole = lambda near, name='MountingHole_2.7mm_M2.5', mm=2.7, net='', value='': made('R1 1 | 1=/a 2=GND', board={'screws': [
+        {'ref': 'H1', 'value': value, 'lib': 'MountingHole:' + name, 'at': [0, 0], 'hole': mm, 'net': net, 'near': {'F.Cu': near}}]})
+    got = told(hole({'/a': 1.7, '/b': 3.0}), 'head', 'odd')
+    check('track under the head of a screw', len(got) == 1 and 'H1 F.Cu: a 1.7 mm. ' in got[0][3], got)
+    check('track outside it', not told(hole({'/a': 2.3}), 'head'))
+    check('ground around a hole without a net', not told(hole({'GND': 1.5}), 'head'))
+    check('ground around a hole that is on another net', told(hole({'GND': 1.5}, net='CHASSIS'), 'head'))
+    check('screw by the size of the hole', told(hole({'/a': 2.7}, 'MountingHole_3.2mm', 3.2), 'head') and not told(hole({'/a': 2.8}, 'MountingHole_3.2mm', 3.2), 'head'))
+    check('a hole for a pin: not told', not told(hole({'/a': 1.1}, 'MountingHole_2mm', 2.0, value='pin 2.0'), 'head'))
+
+
+def shared():
+    """Each pin on a net has its own distance to the capacitors, also where the rest is told at the first."""
+    others = [f'U{n} X | 1:A=/v 2=GND 3=/n{n}' for n in range(2, 9)]
+    d = made('U1 X | 1:A=/v 2=GND 3:B=/v', 'C1 100n | 1=/v 2=GND', *others, board={'footprints': {
+        'U1': {'lib': 'a:b', 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [pad('1', '/v', 0, 0), pad('2', 'GND', 1, 0), pad('3', '/v', 20, 0)]},
+        'C1': {'lib': 'a:c', 'value': '', 'at': [21, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [pad('1', '/v', 21, 0), pad('2', 'GND', 22, 0)]}}})
+    text = words.text(d)['design.txt']
+    check('dump: the second pin on a net with its own distance', 'C1 100n>GND 21.0mm' in text and 'as at U1.1; from here: capacitors C1 100n 1.0mm' in text, text)
+
+
+def outside():
+    """What goes out, without going out: `curl` and `kb` are stood in for."""
+    from kicad_review import __main__ as cli
+    real, sent = subprocess.run, []
+
+    def answer(code, end, page='', kb=''):
+        def run(command, **_):
+            sent.append(command)
+            if command[0] == 'curl':
+                with open(command[command.index('-o') + 1], 'w') as f:
+                    f.write(page)
+            return subprocess.CompletedProcess(command, 0, f'{code} {end}' if command[0] == 'curl' else kb, '')
+        return run
+
+    def tried(run, call):
+        out = io.StringIO()
+        cli.subprocess.run = run
+        try:
+            with contextlib.redirect_stdout(out):
+                call()
+        except SystemExit as e:
+            return str(e)
+        finally:
+            cli.subprocess.run = real
+        return out.getvalue()
+    order = lambda *numbers: cli.main(cli.p.parse_args(['order', *numbers]))
+    page = '<title>CL05B104KO5NNNC | Datasheet | Samsung Electro-Mechanics | LCSC Electronics</title>'
+    kb, cli.KB = cli.KB, '/nowhere/kb'
+    try:
+        with tempfile.TemporaryDirectory() as t:
+            tried(answer(200, 'https://x.example/a.pdf'), lambda: cli.get('https://x.example/a.pdf', f'{t}/a'))
+            command = ' '.join(sent[-1])
+            check('a program says that it is one', '-A kicad-review (a program' in command and not re.search(r'mozilla|chrom|safari|firefox|edg|opera|webkit|gecko', command, re.I), command)
+            check('no headers, no origin, no cookies', not re.search(r' (-H|--header|-e|--referer|-b|--cookie|-c|-x|--proxy) ', command), command)
+            got = tried(answer(403, 'https://x.example/a.pdf'), lambda: cli.get('https://x.example/a.pdf', f'{t}/b'))
+            check('a refusal is told as one', 'x.example refuses (403)' in got, got)
+        got = tried(answer(200, 'https://www.lcsc.com/datasheet/C1525.pdf', page), lambda: order('C1525'))
+        check('order number: part and volts', 'CL05B104KO5NNNC by Samsung' in got and '16 V' in got and 'stock not told' in got, got)
+        got = tried(answer(200, 'https://www.lcsc.com/', '<title>LCSC Electronics</title>'), lambda: order('C99999999'))
+        check('order number that LCSC has no page for', 'no page for it' in got, got)
+        cli.KB, before = __file__, len(sent)
+        got = tried(answer(200, '', '', '(first use: building the index)\nC1525  CL05B104KO5NNNC (Samsung)  100nF 16V X7R\n'), lambda: order('C1525'))
+        check('order number: the parts search first, nothing sent', 'CL05B104KO5NNNC (Samsung)' in got and '16 V' in got and [c[0] for c in sent[before:]] == [cli.KB], (got, sent[before:]))
+        before = len(sent)
+        got = tried(answer(200, 'https://www.lcsc.com/datasheet/C1525.pdf', page, 'C1525: not in the snapshot\n'), lambda: order('C1525'))
+        check('order number that the parts search lacks', [c[0] for c in sent[before:]] == [cli.KB, 'curl'] and 'CL05B104KO5NNNC by' in got, (got, sent[before:]))
+    finally:
+        cli.KB = kb
+
+
+def accepted():
+    """What the person accepts is left out until the part changes."""
+    from kicad_review import __main__ as cli  # noqa: F401  (importing runs nothing)
+    parts = ['R1 51K | 1=/a 2=GND | MPN=0402WGF5101TCE']
+    with tempfile.TemporaryDirectory() as t:
+        d = made(*parts)
+        notes.accept(d, f'{t}/x', 'value:R1', ['R1'], 'he said "fine"\nand more')
+        said = notes.read(f'{t}/x')
+        by = cli.told(d, said)
+        check('accepted: not told again', len(by['fault']) == 1 and 'value:R1' in by['accepted'][1], by)
+        changed = made(parts[0].replace('/a', '/b'))
+        by = cli.told(changed, said)
+        check('accepted, but changed since: told again', len(by['fault']) == 2 and 'changed' in by['accepted'][1], by)
+        holes = lambda *refs: made(*(f'{ref} X | 1=/a 2=GND' for ref in ('U1', 'U2')), board={'footprints': {
+            ref: {'lib': 'a:b', 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [solder('1', '/a', 0, 0, via=[-0.2, 0, 0, 'tented'])]} for ref in refs}})
+        notes.accept(holes('U1'), f'{t}/y', 'wick:in_pads', ['in_pads'], 'filled')
+        said = notes.read(f'{t}/y')
+        check('accepted for the whole board: not told again', not any('in_pads' in l for l in cli.told(holes('U1'), said)['odd']))
+        check('accepted for the whole board, one more since: told again', any('in_pads' in l for l in cli.told(holes('U1', 'U2'), said)['odd']))
+
+
+# ---- pin tables ----
+
+TABLE = '''                        MADE-UP DATA SHEET                         FT999
+
+ Pin Functions
+             PIN                      I/O     DESCRIPTION
+ NAME      SOIC    QFN
+ VCC        8       1       P       Supply, 2.7 V to 5.5 V. See the drawing in section 9
+ GND       4, 5     2       P       Ground
+ SDA        3       4      I/O      Serial data. Open drain; needs a pull-up of 1 k to 10 k, see page 7
+ SCL        2       3       I       Serial clock input, up to 400 kHz
+ CS         7       5       I       Chip select, low for access
+ MODE/
+            1       6       I       Selects the address with pin 6
+ ADDR
+ INT        6       7       O       Interrupt output, open drain
+\f
+ Absolute maximum
+ SDA, SCL           -0.3    6     V
+ CS, INT            -0.3    VCC + 0.3    V
+'''
+
+
+def tables():
+    right = {'1': 'MODE/ADDR', '2': 'SCL', '3': 'SDA', '4': 'GND', '5': 'GND', '6': 'INT', '7': '~{CS}', '8': 'VCC'}
+    with tempfile.NamedTemporaryFile('w', suffix='.txt') as f:
+        f.write(TABLE)
+        f.flush()
+
+        def of(names):
+            return pins.compare({'pins': [{'num': n, 'name': a, 'net': '/n' + n} for n, a in names.items()]}, f.name)
+        got = of(right)
+        check('pins: all right but the one written over two lines', got[0].startswith('7 of 8') and not [l for l in got if l.startswith('DIFFERS')] and [l for l in got if l.startswith('READ YOURSELF 1 ')], got)
+        got = of(right | {'2': 'SDA', '3': 'SCL'})
+        check('pins: two swapped', len([l for l in got if l.startswith('DIFFERS')]) == 2, got)
+        got = of(right | {'2': 'SCL', '3': 'CS', '7': 'SDA'})
+        check('pins: swapped ones named', sorted(l.split()[1] for l in got if l.startswith('DIFFERS')) == ['3', '7'], got)
+        got = of({'1': 'VCC', '2': 'GND', '4': 'SDA', '3': 'SCL', '5': 'CS', '7': 'INT', '6': 'MODE/ADDR'})
+        check('pins: the column of the other package', got[0].startswith('6 of 7') and not [l for l in got if l.startswith('DIFFERS')], got)
+        got = of(right | {'2': 'SDA', '3': 'SCL', '9': 'GND'})
+        check('pins: the pad below is left to the reader', [l for l in got if l.startswith('READ YOURSELF 9')], got)
+        f.seek(0), f.truncate()
+        f.write('  X99  Top view\n   VC 1        8 VSW\n   FB 2        7 GND\n  NFB 3   GND S\n  S/S 4        5 VIN\n')
+        f.flush()
+        got = of({'1': 'VC', '2': 'FB', '3': 'NFB', '4': 'S/S', '5': 'VIN', '6': 'GND_S', '7': 'GND', '8': 'VSW'})
+        check('pins: a drawing with both sides in a line', got[0].startswith('6 of 8') and not [l for l in got if l.startswith('DIFFERS')], got)
+        f.seek(0), f.truncate()
+        f.write('# typed\n1 1OUT\n2 1IN-\n3 1IN+\n4 VCC-\n5, 6 GND\n7-8 VCC/VP\n')
+        f.flush()
+        typed = lambda names: pins.compare_typed({'pins': [{'num': n, 'name': a, 'net': 'n'} for n, a in names.items()]}, f.name)
+        fine = {'1': 'OUT', '2': 'IN-', '3': 'IN+', '4': 'V-', '5': 'GND', '6': 'GND', '7': 'VCC', '8': 'VP'}
+        check('pins: a typed table that agrees', typed(fine) == ['8 of 8 pins agree with what was typed'], typed(fine))
+        got = typed({**fine, '2': 'IN+', '3': 'IN-'} | {'9': 'EP'})
+        check('pins: a typed table that differs', [l.split(':')[0] for l in got[1:]] == ['DIFFERS 2', 'DIFFERS 3', 'NOT TYPED 9 EP (n)'], got)
+        f.seek(0), f.truncate()
+        f.write(TABLE)
+        f.flush()
+        got = pins.compare({'pins': [{'num': n, 'name': a, 'net': 'n'} for n, a in right.items()]}, f.name, column=2)
+        check('pins: a column that is named', any(l.startswith('DIFFERS 8') and 'another package' in l for l in got) or 'So few' in got[1], got)
+        f.seek(0), f.truncate()
+        f.write('  X99  Top view\n   VC 1        8 VSW\n')
+        f.flush()
+        got = of({'1': 'FOO', '2': 'BAR', '3': 'BAZ'})
+        check('pins: another part\'s data sheet', 'no table' in got[0], got)
+
+
+# ---- KiCad's demos ----
+
+# demo: its faults, looked at by hand. True ones, as far as the design's data goes
+FOUND = {
+    'pic_programmer/pic_programmer': [],
+    'stickhub/StickHub': [],
+    'royalblue54L_feather/RoyalBlue54L-Feather': ['drill:vias'],  # all 183 have 0.00001 mm in the file
+    'cm5_minima/CM5_MINIMA_3': [],
+    'interf_u/interf_u': [],
+    'complex_hierarchy/complex_hierarchy': [],
+    'multichannel/multichannel_mixer': [],
+    'kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213': [],
+    'tiny_tapeout/tinytapeout-demo': [],
+    'openair-max/One-Air-Max': ['value:C53'],                # 0.1uF by its value, 100 pF by its order number
+    'video/video': ['polarity:D1'],                          # DO-34 with the band at pad 1; the old symbol has the anode there
+    'sonde xilinx/sonde xilinx': ['polarity:D1'],            # the same
+}
+NOT_IN_NETLIST = {'J701.M1'}  # cm5_minima: on GND in KiCad and in `kc describe`; kicad-cli leaves this part's four mounting pins out of the netlist
+EDIT = '''
+r = next(p for p in sch.parts() if p.ref == 'R1')
+with sch.edit('Another value') as e: e.set('R1', value='123k')
+'''
+
+
+def netlist(kicad_cli, sheet, t):
+    """{ref.pin: net} and {ref: value} as kicad-cli writes them, from the files."""
+    subprocess.run([kicad_cli, 'sch', 'export', 'netlist', '--format', 'kicadxml', '-o', f'{t}/n.xml', sheet], check=True, capture_output=True)
+    x = ET.parse(f'{t}/n.xml').getroot()
+    nets = {f'{n.get("ref")}.{n.get("pin")}': net.get('name') for net in x.findall('./nets/net') for n in net.findall('node') if not net.get('name').startswith('unconnected-')}
+    return nets, {c.get('ref'): c.findtext('value') for c in x.findall('./components/comp')}
+
+
+# tiny_tapeout has none of these; put into its file: the outlines and pads of U2 moved off its origin, a via in R1.2 one without mask beside R1.1, a smaller pad at the hole MT2 and a track 2 mm from its middle, no ground via near U3
+PLANTED = 'tiny_tapeout'
+
+
+def plant(path, data):
+    with open(path) as f:
+        text = f.read()
+    feet = data['board']['footprints']
+    start = next(m.start() for m in re.finditer(r'\n\t\(footprint ', text) if '"Reference" "U2"' in text[m.start():text.index('\n\t)', m.start())])
+    end = text.index('\n\t)', start)
+    head = text.index('(at ', start) + 4  # its own place stays
+    moved = re.sub(r'\((at|start|mid|end|center|xy) (-?[\d.]+) ', lambda m: f'({m[1]} {float(m[2]) + 0.9:g} ', text[head:end])
+    text = text[:head] + moved + text[end:]
+    x, y = feet['U3']['at']
+    text = re.sub(r'\n\t\(via\n\t\t\(at (\S+) ([^)]+)\).*?\n\t\)', lambda m: '' if '(net 1)' in m[0] and math.dist((float(m[1]), float(m[2])), (x, y)) < 12 else m[0], text, flags=re.S)
+    one, two = (next(q for q in feet['R1']['pads'] if q['num'] == n) for n in '12')
+    vias = ((one['at'][0] - one['size'][0] / 2 - 0.25, one['at'][1]), two['at'])
+    text = text[:text.rindex(')')] + ''.join(f'\t(via (at {x:.4f} {y:.4f}) (size 0.4) (drill 0.3) (layers "F.Cu" "B.Cu") (tenting (front no) (back no)) (net 1) (uuid "00000000-0000-4000-8000-00000000000{n}"))\n'
+                                             for n, (x, y) in enumerate(vias)) + ')\n'
+    start = next(m.start() for m in re.finditer(r'\n\t\(footprint ', text) if '"Reference" "MT2"' in text[m.start():text.index('\n\t)', m.start())])
+    end = text.index('\n\t)', start)
+    text = text[:start] + text[start:end].replace('(size 6.4 6.4)', '(size 3.6 3.6)') + text[end:]  # else its own pad fills the place of the head
+    x, y = feet['MT2']['at']
+    text = text[:text.rindex(')')] + f'\t(segment (start {x + 2.1:g} {y - 1:g}) (end {x + 2.1:g} {y + 1:g}) (width 0.2) (layer "F.Cu") (net 2) (uuid "00000000-0000-4000-8000-000000000009"))\n)\n'
+    with open(path, 'w') as f:
+        f.write(text)
+
+
+def demos(names):
+    kc, kr = (f'{ROOT}/skills/{s}/scripts/{c}' for s, c in (('kicad', 'kc'), ('kicad-review', 'kr')))
+    prefix = os.environ.get('KICAD_AGENT_PREFIX', f'{ROOT}/dist/lovely-kicad')
+    for name in names or FOUND:
+        name = next(n for n in FOUND if name in n)
+        with tempfile.TemporaryDirectory(prefix='kr') as t:
+            env = dict(os.environ, TMPDIR=t)
+            shutil.copytree(f'{DEMOS}/{os.path.dirname(name)}', f'{t}/d')
+            project = f'{t}/d/{os.path.basename(name)}'
+            run = lambda *a, **o: subprocess.run([*a[:1], '-p', project, *a[1:]], env=env, capture_output=True, text=True, **o)
+            started = run(kc, 'start')
+            if started.returncode:
+                check(f'{name}: start', False, started.stderr)
+                continue
+            try:
+                got = run(kr, 'read')
+                check(f'{name}: read', got.returncode == 0, got.stderr)
+                faults = [l.split()[0] for l in got.stdout.split('ODD:')[0].split('FAULTS:')[-1].split('\n')[1:] if l.startswith('  ')]
+                check(f'{name}: faults told {faults}', faults == FOUND[name], got.stdout[:1500])
+                run(kc, 'py', f'{ROOT}/skills/kicad-review/scripts/kicad_review/read.py', f'{t}/x.json')
+                with open(f'{t}/x.json') as f:
+                    data = json.load(f)
+                nets, values = netlist(f'{prefix}/bin/kicad-cli', project + '.kicad_sch', t)
+                mine = {f'{r}.{q["num"]}': q['net'].replace('{slash}', '/') for r, p in data['parts'].items() for q in p['pins'] if q['net'] and f'{r}.{q["num"]}' not in NOT_IN_NETLIST}
+                nets = {k: v.replace('{slash}', '/') for k, v in nets.items()}
+                check(f'{name}: {len(nets)} pins on the nets of kicad-cli\'s netlist', mine == nets, [(k, mine.get(k), nets.get(k)) for k in {*mine, *nets} if mine.get(k) != nets.get(k)][:8])
+                check(f'{name}: {len(values)} parts with their values', {r: p['value'] or '~' for r, p in data['parts'].items()} == {r: v for r, v in values.items()}, '')
+                if name.startswith('pic_programmer'):
+                    run(kc, 'start', '--convert')
+                    edited = run(kc, 'py', input=EDIT)
+                    got = run(kr, 'again', 'R1')
+                    check('an edit that no file has yet is seen', '123k' in got.stdout, edited.stderr + got.stdout)
+                if name.startswith(PLANTED):
+                    before = design.Design(data)
+                    check('nothing of what is planted is told before', not [i for i in checks.run(before) if i[1] in ('origin', 'return', 'head') or i[1] == 'wick' and 'R1.' in i[3]])
+                    run(kc, 'stop', '--discard')
+                    plant(project + '.kicad_pcb', data)
+                    started = run(kc, 'start')
+                    run(kc, 'py', f'{ROOT}/skills/kicad-review/scripts/kicad_review/read.py', f'{t}/x.json')
+                    found = checks.run(design.load(f'{t}/x.json'))
+                    of = lambda name: [i for i in found if i[1] == name and i[0] == 'odd']
+                    check('planted: origin off the middle', [i[2] for i in of('origin')] == [['U2']] and '0.90 mm' in of('origin')[0][3], started.stderr or of('origin'))
+                    check('planted: no ground via near the regulator', any('U3' in i[2] for i in of('return')), of('return'))
+                    check('planted: track under the head of a screw', len(of('head')) == 1 and 'MT2 F.Cu: ' in of('head')[0][3] and '2.0 mm' in of('head')[0][3], of('head'))
+                    check('planted: via in a pad, via beside a pad', [i[2] for i in of('wick') if 'R1.2' in i[3]] == [['in_pads']] and [i[2] for i in of('wick') if 'R1.1' in i[3]] == [['beside_pads']], of('wick'))
+            finally:
+                run(kc, 'stop', '--discard')
+
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument('--demo', nargs='*', metavar='NAME')
+a = p.parse_args()
+if a.demo is None:
+    reading(), cases(), on_board(), making(), screws(), shared(), outside(), accepted(), tables()
+else:
+    demos(a.demo)
+print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))
+sys.exit(bool(failed))

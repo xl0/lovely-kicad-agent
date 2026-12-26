@@ -35,6 +35,10 @@ There are two parts:
 4. **A third one for FreeCAD**, in [`skills/freecad`](skills/freecad/SKILL.md): the same way of working together, in the model you have
    open, and cases that fit your board, its connectors and their plugs, and follow when the board changes. It takes the ordinary
    FreeCAD 26.3; a small add-on comes with it. Optional.
+5. **One for the review before you order**, in [`skills/kicad-review`](skills/kicad-review/SKILL.md): a script checks what a script can
+   (a value against its part number, a diode against its footprint, the one of seven ports without protection, vias that would drink a pad's solder), the agent compares each
+   chip with its data sheet, then tries to prove its own findings wrong. You get what is left: a short list with sources. Part numbers go to
+   search engines for that. Optional.
 
 A further skill, [`skills/kicad-parts`](skills/kicad-parts/SKILL.md), finds parts that JLCPCB can buy and assemble and
 checks a design's order numbers against what it says. Optional. It uses a community snapshot of JLCPCB's parts list that you
@@ -116,6 +120,9 @@ ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
 /path/to/FreeCAD_26.3-Linux-x86_64.AppImage --appimage-extract && mv squashfs-root dist/freecad
 ln -s ../../../../skills/freecad/addon/AgentBridge dist/freecad/usr/Mod/
 ln -s "$PWD/skills/freecad" ~/.claude/skills/freecad
+
+# optional: the review; it uses the Python of the first one, and pdftotext (poppler-utils) for data sheets
+ln -s "$PWD/skills/kicad-review" ~/.claude/skills/kicad-review
 ```
 
 **3. Switch it on in KiCad**
@@ -175,6 +182,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
 | [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, a calculator, `kp` |
 | [`skills/freecad/`](skills/freecad) | the third: FreeCAD models and cases around boards, `fc` |
+| [`skills/kicad-review/`](skills/kicad-review) | a design review before ordering, `kr` |
 | [`build/`](build/README.md) | builds KiCad in a container |
 | [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
 | [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |
