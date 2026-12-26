@@ -21,7 +21,7 @@ from .board import BoardEdit, crossing, from_segment, on_layers, reach, within
 from .boardio import MM, lay, pasted, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .look import side_by_side, widened
-from .placeio import GROUND, LARGE, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, outline_area, placement, planes_of, put, result_of
+from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, outline_area, placement, planes_of, put, result_of
 from .schematic import natural
 from .session import Problem
 
@@ -38,6 +38,7 @@ DEAR = 5  # an inner layer that zones mostly fill
 SAME = 0.01  # so much more or less copper is no difference
 EARNS = 3  # mm of track that a move has to be good for, by the router's result and by how much nearer the part is to its pin
 WIDEST = 30  # mm: larger chips and plugs are shown only where the parts belong
+STEEP = 10  # mm of track that each mm is worth by which a part is too far from its pin, as in router/placer.cpp
 HAIR = 0.3  # mm: so little is no move worth making
 ROUNDS = 5  # of putting back what does not route
 KIND = 0.03  # each further kind of unit has to route that much better
@@ -469,12 +470,16 @@ def work(c, a, d):
     footprints = [Part(f) for f in api.get_footprints()]
     boxes = [(b, p.id) for p in footprints if p.id in ids and (b := on_board(p, board.outline()))]
 
-    # What lies beside the board and stays there says nothing about it, and no line can go there
+    # What lies beside the board and stays there says nothing about it, and no line can go there; but where its lines go on to counts
+    through = []
     if edge := board.outline():
         beside = [p for p in board.parts() if p.item.id.value not in ids and not (p.box()[0] < edge[2] and p.box()[2] > edge[0] and p.box()[1] < edge[3] and p.box()[3] > edge[1])]
         if beside:
+            through, by = seen_through([Part(p.item) for p in beside], {n for p in board.parts() if p not in beside for n in (q.net for q in p.pads) if n})
             api.remove_items([p.item for p in beside])
             notes.append(f'left out of account, as they lie beside the board and stay there: {some(sorted((p.ref for p in beside), key=natural))}')
+            if by:
+                notes.append(f'but lines go on through {some(sorted(by, key=natural))} of these: what lies behind them draws too. The proof does not lay those lines')
 
     # What is laid to these parts has to go: it leads to where they were
     moving = [p for p in board.parts() if p.item.id.value in ids]
@@ -484,7 +489,7 @@ def work(c, a, d):
     there, base = copper(api), judged(board)
     ours = ids | {q.item.id.value for p in moving for q in p.pads}
     box, may_go = box_of(a.area) if a.area else None, free(api, nets)
-    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box, near, turns, a.anew, a.at)
+    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box, near, turns, a.anew, a.at, through)
     # What begins from nothing needs the lines out of its way; what is mended keeps those that others use too
     wide, wide_text = set(), None
     if a.unroute and not a.anew:
@@ -503,7 +508,10 @@ def work(c, a, d):
     if fast:
         notes.append(f'{len(fast)} tracks and vias that lead to these parts are locked or in a group: they stay, and may lead nowhere')
     text, parts, told = ground()
-    for name, words in (('board', text), ('bare', wide_text or text)):
+    # On a board that somebody placed only what was asked for is brought to its pin at any price
+    asked = {i for i, role in told.items() if parts[i].ref in near or role.of in a.at}
+    eased = text if a.anew else ''.join(line if not line.startswith('term ') or int(line.split()[2]) in asked else line.rpartition(' ')[0] + ' 0\n' for line in text.splitlines(True))
+    for name, words in (('board', eased), ('bare', wide_text or text)):
         with open(f'{d}/{name}', 'w') as f:
             f.write(words)
     was = {i: (p.x, p.y, p.angle) for i, p in enumerate(parts) if p.id in ids}
@@ -519,7 +527,7 @@ def work(c, a, d):
     layers = api.get_copper_layer_count() - len(planes)
     seeds = max(2, min(threads, 8, int(MEMORY / (30 * w * h / 0.15 ** 2 * layers))))
     old_ = run(d, 1, 1, 0, ['moves=0'])[0][2]
-    mends = 0 if a.anew or len(outside) == len(was) else max(1, seeds // 3)
+    mends = 0 if a.anew or outside else max(1, seeds // 3)
     with concurrent.futures.ThreadPoolExecutor(2) as pool:  # some mend what lies there, some begin from nothing
         both = [pool.submit(run, d, n, max(1, min(threads, seeds) * n // seeds), a.seconds, [f'keep={keep}'], name)
                 for n, keep, name in ((mends, 1, 'board'), (seeds - mends, 0, 'bare')) if n]
@@ -562,9 +570,11 @@ def work(c, a, d):
     judge(([] if outside else [(was, False)]) + [(t[1], t[2]['kept'] == '0') for t in tries])
     before = 0 if outside else 1
     first = laid[0] if before else None
+    # What the router can't know: lines that go on through parts not there yet, and what lies too far from its pin
+    unseen = lambda places: sum(tree(parts, group, places) for group in through) + (0 if first and not a.anew else STEEP * sum(over for i, _, over in too_far(parts, places, told) if places[i][3] in ('-', 'single')))
     rank = lambda k: (tries[k][2]['lying'] != '0', bool(solder[k + before]) or any(ours & {i.value for i in m.items} for m in fresh[k + before]), laid[k + before][0],
                       bool(first) and not a.anew and tries[k][2]['kept'] == '0',  # what lies on the board was meant so: all anew only for fewer open lines, or if asked
-                      (laid[k + before][1] + VIA * laid[k + before][2]) * (1 + KIND * (float(tries[k][2]['kinds']) - 1)))
+                      (laid[k + before][1] + VIA * laid[k + before][2] + unseen(tries[k][1])) * (1 + KIND * (float(tries[k][2]['kinds']) - 1)))
     # The router has the last word: after mending, those go back to where they were whose nets it lays worse than before
     worth = lambda v: 1000 * v[0] + v[1] + VIA * v[2]
     k = min((k for k in range(len(tries)) if tries[k][2]['kept'] == '1'), key=rank, default=None)
@@ -586,18 +596,18 @@ def work(c, a, d):
                     return 0  # farther from its pin: whatever the lines save, nobody wants that
                 sum_ += 2 * (far[0] - far[1])
             return sum_
-        good = {i: better(i, to) for i in to if shifted(was[i], to[i])}
+        good = {i: better(i, to) for i in to if shifted(was[i], to[i]) and i not in asked}  # what was asked for has nothing to prove
         sorry = {i for i in good if good[i] < EARNS or not shifted(was[i], to[i], HAIR)}
         if not sorry and (laid[k + 1][0], laid[k + 1][1] + VIA * laid[k + 1][2]) > (first[0], (1 + SAME) * (first[1] + VIA * first[2])):  # each good for itself, but not together
             sorry = set(sorted(good, key=good.get)[:(len(good) + 1) // 2])
         together = {i: bound(parts, was, to, {i}) for i in sorry}  # one that makes room for others is worth what they gain
-        sorry = {i for i in sorry if len(together[i]) < 2 or sum(good[j] for j in together[i]) < EARNS * len(together[i])}
+        sorry = {i for i in sorry if len(together[i]) < 2 or sum(good.get(j, EARNS) for j in together[i]) < EARNS * len(together[i])}
         gone_back = bound(parts, was, to, sorry)
         if not gone_back:
             break
         back = {i: (*was[i], '-', *x[4:]) if i in gone_back else x for i, x in to.items()}
         with open(f'{d}/board', 'w') as f:  # for its figures
-            f.writelines(' '.join([*w[:4], *map(str, back[int(w[1])][:3]), *w[7:]]) + '\n' if (w := line.split())[0] == 'part' and int(w[1]) in back else line for line in text.splitlines(True))
+            f.writelines(' '.join([*w[:4], *map(str, back[int(w[1])][:3]), *w[7:]]) + '\n' if (w := line.split())[0] == 'part' and int(w[1]) in back else line for line in eased.splitlines(True))
         lying = [x for x in tries[k][2]['lying'].split()[1:] if x in {parts[i].ref.replace(' ', '_') for i, to in back.items() if shifted(was[i], to)}]
         tries.append((None, back, {**tries[k][2], 'crossings': run(d, 1, 1, 0, ['moves=0'])[0][2]['crossings'], 'lying': ' '.join([str(len(lying)), *lying])}))
         from_, k = k, len(tries) - 1
@@ -685,6 +695,15 @@ def work(c, a, d):
         ends = [(p.x / MM, p.y / MM) for i in removed for p in ((there[i].position,) if isinstance(there[i], Via) else (there[i].start, there[i].end))]
         (x0, y0), (x1, y1) = (map(f, zip(*ends)) for f in (min, max))
         lines.append(f'takes up {len(removed)} tracks and vias, in x {x0:.0f}..{x1:.0f}, y {y0:.0f}..{y1:.0f}: {by_net(removed)}')
+    seen_ = collections.Counter(places[i][3] for i, *_ in too_far(parts, places, told))
+    for i, far, _ in (x for x in too_far(parts, places, told) if x[0] in moved_):
+        unit = places[i][3]
+        if unit not in ('-', 'single'):  # one line for all copies
+            if seen_.pop(unit, 0):
+                lines.append(f'the unit has {parts[i].ref} {far:.1f} mm from its pin, farther than the {told[i].within:g} it should be, and so its copies')
+            continue
+        lines.append(f'FAR FROM ITS PIN, no room nearer was found: {parts[i].ref}, {told[i]}, {far:.1f} mm; it should be within {told[i].within:g}. '
+                     + (f'Round that pin lie {some(in_the_way(parts, i, places, told), 8)}' if in_the_way(parts, i, places, told) else 'No part lies at that pin: other lines drew it away'))
     why = {i: moved_told(parts, i, was, places, told, first and first[3], laid[best][3], nets - poured) for i in moved_ if parts[i].id not in turns}
     lines += each_moved(parts, places, why)
     lines += notes + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told)
@@ -732,6 +751,61 @@ def each_moved(parts, places, why):
     if len(out) > 3 * FULL:
         out = [*out[:3 * FULL], f'  and {len(out) - 3 * FULL} more: `--show N` has them all']
     return ['what moves (mm from pad to pin' + ', before -> after' * any('->' in x for x in out) + '):', *out] if out else []
+
+
+def seen_through(beside, there):
+    """([{nets}], [references]): nets that are one line but for parts with two pads, resistors in series say, that still lie beside the board. there: the nets of
+    the parts on it. A supply or ground is no line"""
+    groups, by = [], []
+    for p in beside:
+        two = {n for n in p.nets if n}
+        if len(p.pads) == 2 and len(two) == 2 and not any(GROUND.search(n) or SUPPLY.match(n) for n in two):
+            joined = [g for g in groups if g & two]
+            groups = [g for g in groups if not g & two] + [two.union(*joined)]
+            by.append((p.ref, two))
+    groups = [g & there for g in groups if len(g & there) > 1]
+    return groups, [ref for ref, two in by if any(g & two for g in groups)]
+
+
+def tree(parts, nets, places):
+    """mm of the shortest straight lines that join all pads of these nets"""
+    left = [pad_at(parts, i, k, places) for i, p in enumerate(parts) for k, n in enumerate(p.nets) if n in nets]
+    if len(left) < 2:
+        return 0
+    far, sum_ = {i: math.dist(left[0], left[i]) for i in range(1, len(left))}, 0
+    while far:
+        i = min(far, key=far.get)
+        sum_ += far.pop(i)
+        for j in far:
+            far[j] = min(far[j], math.dist(left[i], left[j]))
+    return sum_
+
+
+def too_far(parts, places, told):
+    """[(part, mm from its pin, mm more than it should be)] of those that have to be near one"""
+    out = []
+    for i in places:
+        if i in told and told[i].within and told[i].pin:
+            j, m = told[i].pin
+            far = min((math.dist(pad_at(parts, i, k, places), pad_at(parts, j, m, places)) for k, n in enumerate(parts[i].nets) if n == parts[j].nets[m]), default=0)
+            if far > told[i].within + 0.3:
+                out.append((i, far, far - told[i].within))
+    return sorted(out, key=lambda x: -x[2])
+
+
+def in_the_way(parts, i, places, told):
+    """References of what lies round the pin of part i, nearer than it should be"""
+    j, m = told[i].pin
+    x, y = pad_at(parts, j, m, places)
+    out = []
+    for k, p in enumerate(parts):
+        if k not in (i, j) and p.side == parts[i].side and p.body:
+            at = places[k][:3] if k in places else (p.x, p.y, p.angle)
+            c, s = math.cos(math.radians(at[2])), math.sin(math.radians(at[2]))
+            body = [(at[0] + u * c + v * s, at[1] - u * s + v * c) for u, v in p.body]
+            if min(from_segment((x, y), a, b) for a, b in zip(body, body[1:] + body[:1])) < told[i].within:
+                out.append(p.ref)
+    return sorted(out, key=natural)
 
 
 def shifted(was, to, by=1e-3):

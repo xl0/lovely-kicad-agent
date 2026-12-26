@@ -109,7 +109,8 @@
     `bin/kicad-placer`; the best three tries are routed with `boardio.snapshot`, and the router chooses, never the placer's cost. Some tries mend the board as it
     lies (`mends` in placer.cpp); parts whose move was good for nothing by the router's result go back (`bound`). A part that
     lies far from the pin the netlist speaks for is asked about, not carried there (`roles`, `lying`). Copper: only what serves nothing but parts that move goes
-    (`taken_up`). A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
+    (`taken_up`). Nets that parts beside the board join are one line for the placer (`seen_through`).
+    A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
     directory of their own (`place.ROOT`). `placer.cpp`: annealing on straight lines (`State`), then with each net laid on a coarse raster
     (`Laid`); parts that belong alike to like chips share one place in the chip's frame (`Units`), so copies are exact by construction.
 - `skills/kicad-physics/`: `kp impedance`, `kp drop`, `kp calc` (sums before layout, `calc.py`; its `narrow` is `kp drop --dt`),
