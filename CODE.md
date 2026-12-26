@@ -95,9 +95,12 @@
     units, FTS5 words. A quarter of the parts have no subcategory: it is read off the description.
   - `package.py`: package text against footprint name: yes, probable, unsure, no. Never yes on a name that says too little.
   - `check.py`: reads the design by `kc py read.py` (schematic, and the board's footprint fields, which can differ).
-  - `volts.py`: volts of nets by their names, joined through 0 Ohm, beads, fuses; copied from the review skill's `design.py`.
+  - `volts.py`: volts of nets by their names or `--volts`, joined through 0 Ohm, beads, fuses; name rules copied from the
+    review skill's `design.py`.
+  - Where the names don't settle a leadless package, `package.by_pads` compares pin count and size: probable at most.
   - The snapshot's stock is two to three months old, and it lacks parts that are on sale. `live.py` asks jlcpcb.com's part
-    page for a few picked numbers only; `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs.
+    page for a few picked numbers only (`check --live`: those not in the
+    snapshot or short); `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs.
   - `KICAD_PARTS_DB`, `KICAD_PARTS_CACHE`, `KICAD_KC`. Test without KiCad or the real data: `agent-loop/test_parts.py`.
 - `skills/freecad/`: the FreeCAD skill. `scripts/fc` (standard library only) talks to `addon/AgentBridge`, a FreeCAD add-on that
   `fc install` links into the user Mod directory FreeCAD itself names (26.3: `~/.local/share/FreeCAD/v26-3/Mod`).

@@ -9,7 +9,7 @@ description: >-
 
 # Parts to buy
 
-`scripts/kb` in this directory (not on the PATH: write its absolute path); Python 3.11+. JLCPCB's assembly parts only.
+`scripts/kb` here (not on the PATH: write its absolute path); Python 3.11+. JLCPCB's assembly parts only.
 
 **The database, first use.** `find`, `show` and `check` need a snapshot of JLCPCB's parts list. Without one they say so.
 Ask the person before `kb fetch`: 516 MB into their cache directory (`~/.cache/kicad-parts`, with the index about 1 GB),
@@ -22,6 +22,7 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
     kb find "LDO 3.3V SOT-23-5"          # other parts by words and package; a part number: kb find TPS62902
     kb show C15849 --footprint C_0603_1608Metric     # all the data have, price steps, data sheet link
     kb check --boards 5                  # the whole design as open in KiCad (`kc start` first; in the project, or -p; `KICAD_KC`: another kc)
+    kb check --boards 5 --live --volts VMIC=3.3 --volts SYS=4.5    # today's stock where it is in doubt; volts you know
 
 ## Reading the answers
 
@@ -32,28 +33,27 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
   (not decided, or the design contradicts itself), SHORT OF STOCK, NO ORDER NUMBER, FITS. Go through LOOK with the person, or
   settle it from the data sheet; don't pass it on as a fault, and don't drop it.
 - **FITS is not "right here"**: the number buys what the design says and goes on the footprint. Volts are checked only where
-  nets' names say them (also through 0 Ohm parts, beads, fuses). `v` and "VOLTS NOT KNOWN": trace what feeds those nets with
-  `kc` before the order (a charger's or switch's output, an input behind a diode).
+  nets' names say them (also through 0 Ohm parts, beads, fuses). `v` and "VOLTS NOT KNOWN": trace with `kc` what feeds those
+  nets (a charger's or switch's output, an input behind a diode) and run again with `--volts NET=V`: only what you are sure of.
 - "As good by the data" (BASIC OR CHEAPER): same value and chip size; volts, tolerance, dielectric and power no worse; enough
   stock; basic or preferred, or at least 20 % and $1 cheaper.
 - `?` and "probable" mean just that: an SOIC's width, a QFN's exposed pad, a connector the footprint is only named after.
-  Say so. Compare pads with the data sheet before the order where it matters.
-- **Stock is old**, often two to three months: say each figure's age too. `--live` (`find`, `show`) asks jlcpcb.com for the
-  few parts picked, one every 3 s, 10 at most. Not for whole lists.
+  Say so; also "by the pads" (pin count and size only). Compare pads with the data sheet before the order where it matters.
+- **Stock is old**, often two to three months, and may be far off either way: say each figure's age. `--live` asks jlcpcb.com,
+  one part every 3 s, 10 at most: those `find` and `show` list; in `check` the numbers short or not in the snapshot.
+- "Not in the snapshot" is no verdict. `--live` says stock and what it is: read that text, it is not compared with the design.
 - On the web (data sheets too) go under an honest name, never as a browser; a refusal is an answer: tell the person.
-- "Not in the snapshot" is no verdict: it lacks parts that are on sale. `kb show C.. --live` says stock and what it is.
 
 ## What the data cannot say (tell the person where it matters)
 
-- Lifecycle: nothing on end of life or "not for new designs".
-- A ceramic capacitor's value at its DC bias: only the maker's sheet. Near the rated volts, and in small packages, much less.
+- Lifecycle (end of life); a ceramic's value at its DC bias (much less near the rated volts and in small packages).
 - Pinout, polarity, pin 1 rotation in the assembly, crystal load capacitance, LED current, diode and MOSFET ratings.
-- Microphones and many other parts have few named properties (PDM or analog is mostly not said): pick by part number.
-- The maker: a number may buy another maker's copy of the part the value names. FITS lines name the maker.
+- Much of a microphone and the like: few named properties (PDM or analog mostly not said), so pick by part number.
+- The maker: a number may buy another maker's copy. `find PARTNUMBER` puts that number's first listing first, mostly the
+  original; the data don't say which it is. FITS lines name the maker.
 
 ## Changing the design
 
-`kb` writes nothing. Propose the numbers, and after the person's yes set them with the kicad skill, one undo step, as a
-field: `e.set('C1', LCSC='C1525')` in `kc py`. A new value or footprint likewise. Then `kb check` again. The board's
-footprints have fields of their own, which the assembly files may be made from: where `check` says they differ from the
-schematic, settle with the person which is meant (`kc sync` carries the symbols' fields to the board).
+`kb` writes nothing. Propose the numbers; after the person's yes set them with the kicad skill, one undo step, as a field:
+`e.set('C1', LCSC='C1525')` in `kc py` (a value or footprint likewise), then `kb check` again. Board footprints have fields
+of their own, which assembly files may be made from: where `check` says they differ, settle which is meant (`kc sync`).

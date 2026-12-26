@@ -4,7 +4,7 @@ import textwrap
 from dataclasses import dataclass, field
 
 from . import package, spec
-from .data import KIND, age, count, price
+from .data import KIND, age, count, key, price
 
 CERAMIC = 'Multilayer Ceramic Capacitors MLCC - SMD/SMT'
 # words that say which parts are meant
@@ -152,13 +152,26 @@ def pool(parts, q):
     words = q.words or [w for w in (q.form, q.colour, q.cls == 'led' and 'LED') if w]
     if not words:
         return []
-    named = [p for p in parts.named(''.join(words)) if len(words) == 1]
+    named = parts.named(words[0]) if len(words) == 1 else []
     if named:
         return named
     found = parts.with_words(words)
     if q.volts and q.cls not in RATED:    # "LDO 3.3V": the volts of a part that is no R, C or L are one of its words
         found = [p for p in found if re.search(rf'(?<![\d.]){q.volts:g}V(?![\d])', p['descr'])]
     return [p for p in found if not q.cls or p['cls'] == q.cls]
+
+
+def maker(p):
+    return (p['maker'] or '').split('(')[0].strip()[:24]
+
+
+def numbered(parts, q, found):
+    """For a query that is a part number: those of `found` with that very number, the first listed (lowest C number: mostly
+    the maker whose number it is, which the data do not say) before the others, which keep their order. None otherwise."""
+    if q.cls or len(q.words) != 1 or not (exact := [p for p in found if p['key'] == key(q.words[0])]):
+        return None
+    first = min(exact, key=lambda p: p['lcsc'])
+    return [first] + [p for p in exact if p is not first] + [p for p in found if p not in exact]
 
 
 def search(parts, q, need=1, basic=False, extra=()):
@@ -206,6 +219,5 @@ def specs(p, named=None):
 
 def line(p, need=1, named=None):
     unit = price(p, need)
-    maker = p['maker'].split('(')[0].strip()[:24]
-    return (f'C{p["lcsc"]}  {p["mfr"]}{f" ({maker})" if maker else ""}  {specs(p, named)}  {KIND[p["basic"]]}  '
+    return (f'C{p["lcsc"]}  {p["mfr"]} ({maker(p) or "maker not named"})  {specs(p, named)}  {KIND[p["basic"]]}  '
             f'{"no price" if unit is None else f"${unit:.4g}"}  stock {count(p["stock"])} ({age(p)} d old)')

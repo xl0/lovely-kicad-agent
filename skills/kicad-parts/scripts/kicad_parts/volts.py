@@ -34,7 +34,8 @@ def volts_in(name):
 class Nets:
     """`parts` as read.py writes them: `nets` [names of the nets on its pins], `pins` [[net, pin type]] where KiCad said them."""
 
-    def __init__(self, parts):
+    def __init__(self, parts, told=None):
+        """`told` {net: V}: what the names don't say, by the net's name with or without its sheet. ValueError if there is no such net."""
         fitted = {ref: p for ref, p in parts.items() if not p['dnp']}
         on = {}    # net: [(ref, pin type)]
         for ref, p in fitted.items():
@@ -51,6 +52,13 @@ class Nets:
             ohms = spec.ohms(p['value']) if prefix == 'R' else None
             if len(nets) == 2 and (prefix in ('FB', 'F') or ohms is not None and ohms <= 1) and top(nets[0]) != top(nets[1]):
                 parent[top(nets[0])] = top(nets[1])
+        said = {}    # {net: V}
+        for name, volts in (told or {}).items():
+            nets = [n for n in on if n == name] or [n for n in on if last(n).lower() == name.lstrip('/').lower()]
+            if not nets:
+                close = sorted(n for n in on if name.strip('/').lower() in n.lower())[:5]
+                raise ValueError(f'no net {name}' + (f'; with that in the name: {" ".join(close)}' if close else ''))
+            said.update(dict.fromkeys(nets, volts))
         groups = {}
         for net in on:
             groups.setdefault(top(net), []).append(net)
@@ -65,7 +73,12 @@ class Nets:
                     found[v] = net
             tvs = [(ref, fitted[ref]['value'], float(m[1])) for net in nets for ref, _ in on[net]
                    if (m := TVS.search(fitted[ref]['value'])) and any(map(is_ground, fitted[ref].get('nets', [])))]
-            if any(map(is_ground, nets)):
+            given = {said[n]: n for n in nets if n in said}
+            if len(given) > 1:
+                raise ValueError(f'{" and ".join(given.values())} are one at DC and were told {" and ".join(f"{v:g} V" for v in given)}')
+            if given:
+                (v, name), = given.items()
+            elif any(map(is_ground, nets)):
                 v, name = 0, next(n for n in nets if is_ground(n))
             elif found:
                 v = max(found, key=abs)

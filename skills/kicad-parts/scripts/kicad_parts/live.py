@@ -29,9 +29,9 @@ def read(page, lcsc):
             'package': said('componentSpecificationEn'), 'described': said('describe')}
 
 
-def lines(numbers, unknown=()):
-    """`unknown`: numbers the snapshot lacks, of which the page's own words are told too."""
-    out = [f'Live, from jlcpcb.com, one part every {PAUSE} s:']
+def ask(numbers):
+    """(number, what `read` gives or None, what went wrong or None) for each of the first MOST, one at a time with a pause.
+    After a request that is not answered there are no more."""
     for i, lcsc in enumerate(numbers[:MOST]):
         if i:
             time.sleep(PAUSE)
@@ -39,14 +39,21 @@ def lines(numbers, unknown=()):
             with urllib.request.urlopen(urllib.request.Request(PAGE.format(lcsc), headers={'User-Agent': AGENT}), timeout=30) as r:
                 got = read(r.read().decode(errors='replace'), lcsc)
         except OSError as e:
-            out.append(f'  C{lcsc}: not answered ({e}). Stopped: the person can look at {PAGE.format(lcsc)}')
-            break
-        if got is None:
-            out.append(f'  C{lcsc}: the page does not say (no such part, or the page has changed): {PAGE.format(lcsc)}')
-        else:
-            out.append(f'  C{lcsc}: stock {got["stock"]}' + (f', {got["kind"]}' if got['kind'] else ''))
-            if lcsc in unknown and got['described']:
-                out.append(f'      {got["mfr"] or ""} package {got["package"]}: {got["described"].removesuffix(" ROHS")}')
+            yield lcsc, None, f'not answered ({e}). Stopped: the person can look at {PAGE.format(lcsc)}'
+            return
+        yield lcsc, got, None if got else f'the page does not say (no such part, or the page has changed): {PAGE.format(lcsc)}'
+
+
+def lines(numbers, unknown=()):
+    """`unknown`: numbers the snapshot lacks, of which the page's own words are told too."""
+    out = [f'Live, from jlcpcb.com, one part every {PAUSE} s:']
+    for lcsc, got, wrong in ask(numbers):
+        if wrong:
+            out.append(f'  C{lcsc}: {wrong}')
+            continue
+        out.append(f'  C{lcsc}: stock {got["stock"]}' + (f', {got["kind"]}' if got['kind'] else ''))
+        if lcsc in unknown and got['described']:
+            out.append(f'      {got["mfr"] or ""} package {got["package"]}: {got["described"].removesuffix(" ROHS")}')
     if len(numbers) > MOST:
         out.append(f'  only the first {MOST} of {len(numbers)}: it is for the parts picked, not for lists')
     return out
