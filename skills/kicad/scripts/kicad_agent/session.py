@@ -667,6 +667,8 @@ class Edit:
         self._collect()
         self._open = False
         if not self.edits:
+            if self.changes:  # why nothing was done, such as no room
+                print(f'{self.document.name}: {self.message} (nothing changed)' + ''.join(f'\n  {c}' for c in self.changes))
             return False
         answer, step = self._send()
         responses = list(answer.responses)

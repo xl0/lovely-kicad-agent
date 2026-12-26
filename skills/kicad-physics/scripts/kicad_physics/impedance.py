@@ -310,7 +310,7 @@ def check(d, wanted=(), nets=(), tol=10.0, jobs=None, rise=None, long=False):
         mend = widths(pool, d, samples, todo, tol)
         print(f'mends in {time.time() - t3:.0f} s', file=sys.stderr, flush=True)
     return {'targets': tg, 'skipped': notes['skipped'], 'notes': notes, 'samples': samples, 'board': B, 'sections': len(todo), 'refined': len(more), 'mend': mend,
-            'returns': returns(d, samples), 'crossings': crossings(d, B, samples), 'times': (t_cut, t_solve, time.time() - t0 - t_cut - t_solve), 'rise': rise}
+            'returns': returns(d, samples, B), 'crossings': crossings(d, B, samples), 'times': (t_cut, t_solve, time.time() - t0 - t_cut - t_solve), 'rise': rise}
 
 
 W_MIN, W_MAX = 0.075, 3.0   # mm: the widths a mend may propose
@@ -498,9 +498,10 @@ def crossings(d, B, samples):
     return out
 
 
-def returns(d, samples):
+def returns(d, samples, B):
     """Where a checked route changes layer: the planes it runs over before and after, and how far the return current has to go
-    between them: to the nearest via of the plane net, or the nearest capacitor between two plane nets"""
+    between them: to the nearest via or plated hole of the plane net, or the nearest capacitor between two plane nets.
+    `e.return_vias` of the kicad skill (kicad_agent/room.py, Room.changes) goes by the same planes"""
     vias_of = defaultdict(list)
     for v in d['vias']:
         vias_of[v['net']].append((np.array(v['at']), set(v['layers'])))
@@ -508,6 +509,8 @@ def returns(d, samples):
     by_ref = defaultdict(list)
     for p in d['pads']:
         by_ref[p['ref']].append(p)
+        if p.get('drill'):
+            vias_of[p['net']].append((np.array(p['at']), set(B.order)))
     for ref, ps in by_ref.items():
         if len(ps) == 2 and ps[0]['net'] and ps[1]['net'] and ps[0]['net'] != ps[1]['net']:
             caps[frozenset((ps[0]['net'], ps[1]['net']))].append((ref, (np.array(ps[0]['at']) + np.array(ps[1]['at'])) / 2))
@@ -523,7 +526,7 @@ def returns(d, samples):
             if (s['net'] == v['net'] or s['pair'] == v['net']) and np.linalg.norm(np.array(s['at']) - at) < 2.0:
                 rs = [tuple(r) for r in s['refs'] if r]
                 if rs:
-                    votes[s['layer']][min(rs, key=lambda r: abs(order.index(r[0]) - order.index(s['layer'])))] += 1
+                    votes[s['layer']][min(rs, key=lambda r: abs(B.layer_y[r[0]][0] - B.layer_y[s['layer']][0]))] += 1
         if len(votes) < 2:
             continue
         (l1, v1), (l2, v2) = sorted(votes.items(), key=lambda kv: order.index(kv[0]))[:2]

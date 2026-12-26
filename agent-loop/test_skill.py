@@ -4,8 +4,8 @@ undone, and in one without.
 
     test_skill.py [--gui | --headless] [--out DIR] [--film]
 
-The demos are those of the source tree, kicad/demos: pic_programmer, and complex_hierarchy for a sheet used twice. DIR gets a
-screenshot of each step. Both at once by default, three KiCads. Ends with 1 if something failed.
+The demos are those of the source tree, kicad/demos: pic_programmer, and complex_hierarchy for a sheet used twice, cm5_minima for tracks and vias on six layers. DIR gets a
+screenshot of each step. Both at once by default, four KiCads. Ends with 1 if something failed.
 """
 import argparse
 import contextlib
@@ -24,6 +24,7 @@ import bed as beds
 DEMOS = f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/kicad/demos'
 PROJECT = f'{DEMOS}/pic_programmer/pic_programmer.kicad_pro'
 BOARD_DOC = f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/skills/kicad/references/board.md'
+VIA_BOARD = f'{DEMOS}/cm5_minima/CM5_MINIMA_3.kicad_pro'
 TWICE = f'{DEMOS}/complex_hierarchy/complex_hierarchy.kicad_pro'
 
 STATE = r'''
@@ -899,6 +900,68 @@ def pictures(told):
     return [f for f in re.findall(r'^/.*\.png$', told, re.M) if os.path.getsize(f)]
 
 
+VIA_ERRORS = '''
+from kipy.proto.common.types.base_types_pb2 import RuleSeverity
+print('errors', sum(m.severity == RuleSeverity.RS_ERROR and not m.excluded for m in pcb.drc()[0]))
+'''
+VIA_GROUND = '''
+with pcb.edit('Ground C503') as e:
+    v = e.via(near='C503.2')
+    e.track('C503.2', v)
+'''
+VIA_TOO_NEAR = '''
+with pcb.edit('In the way') as e:
+    e.via((110, 50), net='/CC2')
+    e.track((88, 40), (92, 44), net='/CC1', layer='In2.Cu')
+    e.delete(e.via((109, 50), net='/CC2'))
+'''
+VIA_ONTO = '''
+with pcb.edit('Over C503') as e: e.track(pcb.pad('C503.2').at, (84.61, 75.3), net='/CC1', layer='B.Cu')
+'''
+VIA_AWAY = '''
+with pcb.edit('C503 away, and a track where it was') as e:
+    here = pcb.pad('C503.2').at
+    e.move('C503', by=(0, 60), stubs=True)
+    e.track(here, (84.61, 75.3), net='/CC1', layer='B.Cu')
+'''
+VIA_NO_ROOM = '''
+with pcb.edit('No room') as e: e.via(near=(20, 20), net='GND', within=1)
+'''
+VIA_RETURNS = '''
+with pcb.edit('Return vias') as e: e.return_vias('HDMI_PI.D?_?', 'PCIE_PI.CLK_?', 'PCIE_PI.?X_?', 'USB_C.D_?')
+'''
+
+
+def six_layers(out):
+    """A dense demo: what new tracks and vias come too near to, and places for vias."""
+    run, directory = scratch(VIA_BOARD, out, False)
+    try:
+        run.kc('start')
+        errors = run.kc('py', stdin=VIA_ERRORS)
+        r = run.kc('py', stdin=VIA_GROUND)
+        run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.15,73.98, 0.54 mm from C503.2, a straight track fits; on the zone of', '+ track GND B.Cu')
+        run.check('and nothing to warn of', '!' not in r, r)
+        r = run.kc('py', stdin=VIA_RETURNS)
+        run.says('return vias where there is room', r, ' 4 had a via within 1 mm, + ', 'no room at ', '/CM5/HDMI_PI.D0_N at 94.15,62.85 (GND: the nearest place is ')
+        run.check('none of them too near to anything', '! via' not in r, r)
+        run.says('KiCad finds no new error', run.kc('py', stdin=VIA_ERRORS), errors)
+        there = 4 + int(re.search(r'\+ (\d+) vias GND', r)[1])
+        run.says('a second time there is nothing to do', run.kc('py', stdin=VIA_RETURNS), f'{there} had a via within 1 mm\n')
+        r = run.kc('py', stdin=VIA_TOO_NEAR)
+        run.says('what a via and a track come too near to is told', r, '! via /CC2 at 110,50: touches via GND; 0.05 mm from via /CM5/DPHY0_P.D3_N (0.2 asked); room at ',
+                 "! track /CC1 In2.Cu 88,40 - 92,44: crosses the board's edge at ")
+        run.says('and that one took the net of what it lies on', r, '! via /CC2 at 110,50 is of GND now')
+        run.says('which KiCad says of', run.kc('drc', code=None), 'edge_clearance')
+        run.says('a track over a part', run.kc('py', stdin=VIA_ONTO), 'touches pad C503.2 (GND)')
+        r = run.kc('py', stdin=VIA_AWAY)
+        run.check('a part that goes in the same block is in no one\'s way', 'pad C503' not in r and '+ track /CC1' in r, r)
+        run.says('no room: nothing is done', run.kc('py', code=1, stdin=VIA_NO_ROOM), 'no room for a via GND of ')
+    finally:
+        run.kc('stop', '--discard', code=None)
+        shutil.rmtree(directory)
+    return run
+
+
 def sheet_twice(out):
     """A demo whose amplifier sheet is used twice, in a KiCad that never ran."""
     run, directory = scratch(TWICE, out, False)
@@ -1041,14 +1104,14 @@ def one(kind):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     try:
-        runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else sheet_twice(out)).failed)
+        runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else six_layers(out) if kind == 'layers' else sheet_twice(out)).failed)
     except BaseException:
         runs.append(1)
         raise
 
 
 kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless)]
-threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice'] * ('headless' in kinds)]
+threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'layers'] * ('headless' in kinds)]
 for t in threads:
     t.start()
 for t in threads:

@@ -62,6 +62,7 @@ kp names everything nobody told it in its `ASSUMED` line. Pass that line on, and
 - `±` is the solver's own error estimate. Say it along with the number.
 - A mend is a proposal. Ask before changing the board; then the `kc route` it gives (kc tells the stretches that stayed
   narrower, at tight pads), and `kp impedance` again.
+- Layer changes without a return via: the answer ends with the call that sets them (`e.return_vias(...)` of the kicad skill, one undo step). Ask before.
 - Problems many nets share are one line ("FP_IO0, FP_IO1 and 29 more on L5 ...").
 - The picture shows each cut coloured by how far its impedance is off, numbered as the answer. View it.
 - `--all`: every problem, the crosstalk table and each net's impedance per layer.

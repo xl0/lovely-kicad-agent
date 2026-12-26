@@ -55,7 +55,10 @@
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
-  Overlaps and `near=` go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
+  What new tracks and vias come too near to is worked out in `room.py` before the block is sent (`BoardEdit._too_near`), on the board as the block leaves it: afterwards KiCad
+  may have given them another net. It goes by `boardio.Rules`, tells what KiCad's DRC would (its slack, its way with slots too) and finds places for vias by quartering squares, as
+  a place that lacks x mm rules out all within x. `agent-loop/routing/test_room.py` compares it with the DRC.
+  Overlaps and `near=` of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
   (`schematic.sheet_key`): a sheet used twice has the same ids twice. A part's own values are those of the

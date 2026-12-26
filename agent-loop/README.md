@@ -93,11 +93,11 @@ failed, and opens no window on your display.
 
     agent-loop/test_skill.py [--gui | --headless] [--out DIR] [--film]
 
-The skill step by step on scratch copies of two KiCad demos (pic_programmer; complex_hierarchy, whose one sheet is used
+The skill step by step on scratch copies of KiCad demos (pic_programmer; complex_hierarchy, whose one sheet is used
 twice), about 3 minutes. In a bed the person takes part (selects, turns a part, presses ctrl+z), and each step is undone at the
 end with `kc undo`: the documents must then be what they were before it, and the files untouched. Without a window: library
-tables, saving, renaming nets, sync, older formats. Pictures of every step in DIR. Three KiCads at once, two with `--headless`,
-one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
+tables, saving, renaming nets, sync, older formats; on cm5_minima (6 layers) what new tracks and vias come too near to, places for vias.
+Pictures of every step in DIR. Four KiCads at once, three with `--headless`, one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
 
     skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py [--demo] [--part NAME[:K]] [--jobs N]
 

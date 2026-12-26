@@ -16,6 +16,8 @@ built on it; here it is measured, on whole boards and with rules made for that. 
                                                            # change to the router or boardio.py: they are content with their own mistakes
     $P test_rules.py [--demo NAME] [FILE.kicad_dru ...]    # custom rules of all kinds, on a demo: does `kc route` lay it, does the DRC agree?
                                                            # Ten seconds a file. After every change to `Rules` or to GetRoutingRules
+    $P test_room.py [--boards BOARD ...] [--rules F.kicad_dru ...] [--show]   # what e.track, e.via and e.via(near=) say against KiCad's DRC, at
+                                                           # random places of the demos: after every change to room.py or `Rules`. 20 s a board, vme-wren minutes
     $P test_pairs.py [--source KICAD_TREE] [PROJECT ...]   # differential pairs and the rest from nothing, what the way back gains
     $P lab.py strip BOARD.kicad_pro OUT                    # OUT/original, and OUT/bare without tracks
     $P lab.py batch OUT/bare OUT/B --costs In1:4,In2:3 seconds=60 tidy=15 threads=6

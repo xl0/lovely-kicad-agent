@@ -28,6 +28,8 @@ from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, desc
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
 LONG = 1800  # seconds that a fill may take
+FEW = 20  # so many places are told
+POWER = (8, 9)  # EPT_POWER_INPUT, EPT_POWER_OUTPUT: pins of supplies
 
 
 def layer_name(layer):
@@ -328,10 +330,13 @@ class BoardEdit(Edit):
 
     def __init__(self, document, message):
         super().__init__(document, message)
-        self._parts = {p.ref: p for p in document.parts()}
+        self._every = document.parts()  # some have no reference, or one twice
+        self._parts = {p.ref: p for p in self._every}
         self._flips = []
         self._left = {}  # part's id: (reference, its pads as they were, take along what hangs there)
         self._tracks = document.api.get_tracks()
+        self._gone = set()  # ids of what is deleted
+        self._around = None  # (the Room, of what state), see _room
 
     def _part(self, ref):
         if isinstance(ref, Footprint):
@@ -349,7 +354,30 @@ class BoardEdit(Edit):
         raise Problem(f'{ref} has no pad {number!r}')
 
     def _point(self, p):
-        return self._pad(p).at if isinstance(p, str) else (p[0], p[1])
+        return self._pad(p).at if isinstance(p, str) else mm(p.position) if isinstance(p, Via) else (p[0], p[1])
+
+    def delete(self, item, scope=None):
+        super().delete(item, scope)
+        self._gone |= {item.id.value} - {''}  # none: made in this block
+
+    def _room(self):
+        """What is on the board as the block leaves it so far (room.py)"""
+        from .room import Room
+        changed = [i for _, i in (*self.touched.values(), *self.updated.values()) if i.id.value not in self._gone]
+        made = [i for _, i in (*self.new.values(), *self.created)]
+        parts = [p.item for p in self._every if p.item.id.value not in self._gone]
+        moved = {p.id.value for p in parts if any(p is i for i in changed)}
+        redrawn = [i for i in changed if i.id.value not in moved]
+        state = self._gone | {i.id.value for i in redrawn}, [(p.id.value, *mm(p.position), p.orientation.degrees) for p in parts if p.id.value in moved], \
+            {p.item.id.value for p in self._flips}, [i.proto.SerializeToString() for i in redrawn + made]
+        room, known = self._around or (None, None)
+        if not room or known[:3] != state[:3] or known[3] != state[3][:len(known[3])] or not all(isinstance(i, (Track, ArcTrack, Via)) for i in (redrawn + made)[len(known[3]):]):
+            room = Room(self.document.api, parts, moved, state[2], state[0], redrawn + made)
+        else:
+            for i in (redrawn + made)[len(known[3]):]:
+                room.add(i)
+        self._around = room, state
+        return room
 
     def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False, pad=None):
         """Moves a part: `to` a point, `by` (dx, dy), or to the free place `near`est a point; turns it to `angle`.
@@ -503,15 +531,82 @@ class BoardEdit(Edit):
         self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))
         self.changes += warned
 
-    def via(self, at, net=None, diameter=None, drill=None):
-        net = self._net([at], net)
-        c = self._class(net)
-        v = Via()
-        v.position, v.net = vec(self._point(at)), net
-        v.diameter = round(diameter * 1e6) if diameter else c.via_diameter
-        v.drill_diameter = round(drill * 1e6) if drill else c.via_drill
-        self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}')
+    def via(self, at=None, net=None, diameter=None, drill=None, near=None, within=5):
+        """A via `at` a point, or at the free place nearest to `near`, at most `within` mm away: legal by the board's rules, in no pad for
+        soldering, and if `near` is such a pad of its net, where a straight track from there fits too."""
+        if (at is None) == (near is None):
+            raise Problem('a via goes `at` a point, or `near` one: e.via((x, y), net=...) or e.via(near=...)')
+        net = self._net([near if at is None else at], net)
+        v = self._new_via(net, diameter, drill)
+        if at is None:
+            from .room import New
+            point, pad, lead = self._point(near), self._pad(near) if isinstance(near, str) else None, None
+            room = self._room()
+            if pad and pad.net == net.name and len(layers := on_layers(pad.item) & set(room.copper)) == 1:
+                lead = Track()
+                lead.net, lead.layer, lead.width = net, *layers, self._class(net).track_width
+                lead.start = lead.end = vec(point)
+            at = room.free(New(v, room.copper), point, within, lead and New(lead, room.copper))
+            if not at:
+                raise Problem(f'no room for a via {net.name} of {v.diameter / 1e6:g} mm within {within:g} mm of {near}' + (', or none that a straight track from there reaches' if lead else '') +
+                              ''.join(f'; {x}' for x in room.limits(New(v, room.copper), None)))
+            on = [layer_name(l) for l, areas in room.fills(net.name).items() if any(a.has(at) for *_, a in areas)]
+            told = f', {math.dist(at, point):.2f} mm from {near if pad else "there"}' + (', a straight track fits' if lead else '') + (f'; on the zone of {" ".join(on)}' if on else '')
+        else:
+            at, told = self._point(at), ''
+        v.position = vec(at)
+        self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}{told}')
         return self.create(v, say=False)
+
+    def _new_via(self, net, diameter=None, drill=None):
+        c, v = self._class(net), Via()
+        v.net, v.diameter, v.drill_diameter = net, round(diameter * 1e6) if diameter else c.via_diameter, round(drill * 1e6) if drill else c.via_drill
+        return v
+
+    def return_vias(self, *nets, within=1):
+        """Where a track of these nets ('CLK*'; '*': all but supplies) changes layers and its return current planes: a via between the two planes,
+        if none is `within` mm. Says where there is no room, and where the planes are of two nets, which no via joins."""
+        from .room import Area, New
+        from .route import matching
+        room, api = self._room(), self.document.api
+        if not nets:
+            raise Problem("name the nets: e.return_vias('CLK*', 'USB_*'), or '*' for all but supplies")
+        supplies = {z.net.name for z in room.zones if z.net} | {p.net for part in self._every for p in part.pads if p.item.proto.symbol_pin.type in POWER}
+        changes = room.changes(matching(nets, {n.name for n in api.get_nets() if n.name} - supplies))
+        room.read([(x - r, y - r, x + r, y + r) for r in [3 * within + 1] for x, y in (c.at for c in changes)])
+        there, made, fills = 0, collections.Counter(), {}
+        tight, apart = [], collections.defaultdict(list)
+        for c in changes:
+            where, planes = f'{c.net} at {c.at[0]:g},{c.at[1]:g}', collections.defaultdict(list)
+            for layer, net in c.planes:
+                planes[net].append(layer)
+            if len(planes) > 1:
+                apart[' / '.join(sorted(planes))].append(where)
+            for name, layers in planes.items():
+                if len(layers) < 2:
+                    continue
+                if room.joins(name, layers, c.at, within):
+                    there += 1
+                    continue
+                if name not in fills:
+                    fills[name] = {l: Area([s for *_, a in areas for s in a.all]) for l, areas in room.fills(name).items()}
+                v = self._new_via(self._net([], name))
+                at = room.free(New(v, room.copper), c.at, 3 * within, areas=[fills[name][l] for l in layers])
+                if at and math.dist(at, c.at) <= within:
+                    v.position = vec(at)
+                    self.create(v, say=False)
+                    room.add(v)
+                    made[name] += 1
+                else:
+                    tight.append(f'{where} ({name}' + (f': the nearest place is {math.dist(at, c.at):.2f} mm off)' if at else ')'))
+        self.changes.append(f'{len(changes)} places where the return current changes planes: {there} had a via within {within:g} mm' +
+                            ''.join(f', + {n} via{"s" if n > 1 else ""} {name}' for name, n in made.items()))
+        if tight:
+            self.changes.append(f'  ! no room at {len(tight)}: ' + '; '.join(tight[:FEW]) + (f'; and {len(tight) - FEW} more' if len(tight) > FEW else ''))
+        if apart:
+            pairs = sorted(apart.items(), key=lambda x: -len(x[1]))
+            self.changes.append(f'  {sum(map(len, apart.values()))} between planes of two nets, which a capacitor joins there, not a via: ' + '; '.join(
+                f'{nets}: {len(where)} ({", ".join(where[:2])}{" ..." if len(where) > 2 else ""})' for nets, where in pairs[:5]) + (' ...' if len(pairs) > 5 else ''))
 
     def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None):
         """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
@@ -578,11 +673,21 @@ class BoardEdit(Edit):
         if name is None:
             raise Problem('name the net, or a pad to take it from')
         net = Net()
-        net.name = self.document.net(name)
+        net.name = self._full(name)
         return net
 
+    @functools.cache  # each asks KiCad, which takes up to 20 ms
+    def _full(self, name):
+        return self.document.net(name)
+
     def _class(self, net):
-        return self.document.api.get_netclass_for_nets(net)[net.name]
+        return self._class_of(net.name)
+
+    @functools.cache
+    def _class_of(self, name):
+        net = Net()
+        net.name = name
+        return self.document.api.get_netclass_for_nets(net)[name]
 
     def unroute(self, net, what=(Track, ArcTrack, Via)):
         """Removes a net's tracks and vias."""
@@ -718,14 +823,59 @@ class BoardEdit(Edit):
             self.changes.append(f'  removed with {ref}: {counted(items)} of {net}' if stubs else
                                 f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
         self._judged()
+        self._too_near()
         for part in self._flips:
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
+
+    def _too_near(self):
+        """Tells what the new tracks and vias come too near to"""
+        from .room import New
+        self._drawn = [i for _, i in (*self.new.values(), *self.created) if isinstance(i, (Track, ArcTrack, Via))]
+        if not self._drawn:
+            return
+        try:
+            room = self._room()
+        except ApiError as e:
+            self.changes.append(f'! what the new tracks and vias come near to was not looked at: {e}')
+            return
+        told, judged, sizes, news = [], set(), collections.defaultdict(list), [New(i, room.copper) for i in self._drawn]
+        room.read([room.reaches(new) for new in news])
+        for i, new in zip(self._drawn, news):
+            wrong = room.objections(new, judged)
+            judged.add(id(i))
+            size = set(room.limits(new, None))  # that of its class, most often: told once for all
+            for x in size:
+                sizes[x].append(i)
+            if wrong := [x for x in wrong if x not in size]:
+                words = wrong[:3] + [f'and {len(wrong) - 3} more'] * (len(wrong) > 3)
+                if new.drill and len(told) < FEW:
+                    at = room.free(new, new.line[0], 2)
+                    words.append(f'room at {at[0]:g},{at[1]:g}' if at else 'no room within 2 mm')
+                told.append(f'! {drawn(i)}: ' + '; '.join(words))
+        self.changes += [f'! {x}: ' + (drawn(which[0]) if len(which) == 1 else counted(which)) for x, which in sizes.items()]
+        self.changes += told[:FEW] + [f'! and {len(told) - FEW} more that are too near to something'] * (len(told) > FEW)
+        if unseen := room.unseen():
+            self.changes.append(f'not looked at, `kc drc` does: {", ".join(unseen)}')
+
+    def report(self):
+        if self._drawn:  # one that hangs on nothing of its net takes that of the copper it lies on, and no rule check says so
+            place = lambda i: (type(i), *([i.position.x, i.position.y] if isinstance(i, Via) else [i.layer, *sorted(((i.start.x, i.start.y), (i.end.x, i.end.y)))]))
+            now = {place(i): i.net.name for i in (*self.document.api.get_tracks(), *self.document.api.get_vias())}
+            for i in self._drawn:
+                if (net := now.get(place(i), i.net.name)) != i.net.name:
+                    self.changes.append(f'! {drawn(i)} is of {net or "no net"} now: it joins that, and no pad of {i.net.name}. Join it in the same block')
 
     def _flipped(self, part, response):
         result, = FlipItemsResponse.FromString(response.value).flipped_items
         if result.status.code == ItemStatusCode.ISC_OK:
             part.item = self.document.api._item_from_message(result.item)
             self.changes.append(f'{part.ref} to the {part.side}, now {part.angle:g}°')
+
+
+def drawn(item):
+    if isinstance(item, Via):
+        return f'via {item.net.name} at {mm(item.position)[0]:g},{mm(item.position)[1]:g}'
+    return f'track {item.net.name} {layer_name(item.layer)} ' + ' - '.join(f'{x:g},{y:g}' for x, y in (mm(item.start), mm(item.end)))
 
 
 def on_layers(pad):

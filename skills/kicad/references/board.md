@@ -10,6 +10,9 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
         e.track('C5.1', (118, 80), (116, 78), 'U2.1')   # from pad to pad, through points
         e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=
+        v = e.via(near='C5.1')                      # the nearest place where one fits, and a straight track from that pad too; or near=(x, y), net=; within=5 mm
+        e.track('C5.1', v)                          # a via is a point as well
+        e.return_vias('CLK*', 'USB_*')              # vias between the planes where these change layers and have none within=1 mm; '*': all but supplies
         e.unroute('SCL')                            # its tracks and vias
         e.remove('TP3', stubs=True)
         e.assign(pcb.no_net(), 'SCL')               # tracks, vias, zones: here those without a net
@@ -29,8 +32,19 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
   "open now at x,y" and keeps those tracks; a via there closes it.
 - `near` looks at courtyards (their corners, so parts at odd angles are no wider than they are) and stays inside the outline, not at
   tracks: look at the result. A point outside the outline finds nothing, and it says so.
-- `track` draws straight lines where told and checks nothing: `kc drc` does. For more than short hops: `kc route`,
-  [routing.md](routing.md).
+- `track` and `via` go where told. What they come too near to is told when the block ends, by the rules that hold there (net classes, custom
+  rules, holes, edge, keep-outs), and for a via the nearest place with room:
+  `! via /CC2 at 110,50: touches via GND; 0.05 mm from via /D3_N (0.2 asked); room at 109.78,49.49`. No `!` means that `kc drc` finds nothing too
+  near either. Zones of other nets are no hit: they are filled anew round it. `kc drc` keeps the last word, on what is not looked at: what a custom
+  `physical_clearance` asks to silkscreen, creepage, solder mask that is open over two nets, lengths, pairs, and the parts you move onto tracks.
+  Rules that KiCad can't tell the place of are taken to hold everywhere, and named.
+- `! via /CC1 at 85.45,73.98 is of GND now`: KiCad gives a track or via that joins no pad of its net the net of the copper it lies on (a zone will do), and
+  no rule check says so. Draw a via and the track that joins it in one block.
+- `e.via(near=)` keeps out of pads that are soldered and bare copper, and says which zones of its net it lands on. No room: nothing is done, the block ends.
+- `e.return_vias`: a signal's return current runs in the nearest plane; where the signal goes to a layer with another plane of the same net, a via beside it
+  joins the two. It names places without room (and how far the nearest is: `within=2`), and those between planes of two nets, where a capacitor
+  belongs. `kp impedance` (kicad-physics) names the same places and prints the call. For fast nets: a slow one needs none.
+- For more than short hops: `kc route`, [routing.md](routing.md).
 - Zones that an edit touches are filled anew in the same undo step. What else is out of date `kc drc` and `kc export gerbers`
   fill, and say so; `kc undo` takes it back with your last edit. Before a picture of the copper: `kc refill`.
 
