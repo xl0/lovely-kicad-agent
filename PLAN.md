@@ -38,8 +38,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [x] `skills/freecad`: a FreeCAD model together, cases around boards; reviewed three times by a newcomer. Not yet: a case printed for real
 - [x] `skills/kicad-review`, a design review before a board is ordered; measured by fresh agents on boards with faults put in by others, and on real ones
 - [ ] Heat, later
-- [ ] `skills/kicad-parts`: parts to buy (JLCPCB). Built and tried by a newcomer. Then: one
-      reader of volts and values with the review skill; lifecycle if a source for it turns up
+- [x] `skills/kicad-parts`: parts to buy (JLCPCB). Then: one reader of volts and values with the review skill;
+      lifecycle if a source for it turns up
 
 ## TODO
 
@@ -55,7 +55,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       schematic. Read-only and conversion as KiCad says
 - [x] Skill: `kc route`, a plan with picture and DRC first; `--apply` puts it on the board as one undo step
 - [x] Skill: `kc place`, places for parts by the netlist, routed as a proof (`router/placer.cpp`). To do: places from nothing that a person
-      would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing, swaps of equivalent pins as a suggestion
+      would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, `lovely-kicad`, on top of the bug-fix project's `fixes`, tested as a whole before each publication (`agent-loop/all.sh`)
       Until then its new `fixes` is not merged into ours
@@ -64,13 +64,16 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       person. 1. (done) A whole edit in one request, all or nothing, refused if the person
       changed one of its items meanwhile. 2. (done) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
-- [ ] Routing by an agent: our own router (`router/`), with pairs that make way and nets of one length. To do: meanders as
+- [ ] Routing by an agent: our own router (`router/`), with pairs that make way, nets of one length, buses side by side (`--bundle`)
+      and lines that choose their pad on an FPGA (`--swap`). To do: meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)
 - [ ] API: a request to delete a rule check's markers; after `kc drc`/`kc erc` with findings `kc look` can only plot
+- [ ] Clicks count where they were made, also when KiCad is late, and edits wait for the person's hand. To do: a click whose
+      release KiCad gets to after the next press is lost; touchpads and Wayland were not tried
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
