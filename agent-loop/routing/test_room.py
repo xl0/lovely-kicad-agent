@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""What `e.track`, `e.via` and `e.via(near=)` say (kicad_agent/room.py) against KiCad's rule check: tracks and vias at random places of a
+board, most of them beside something, with any net and at any angle, half of them at the very limit; then vias where it says there is room. Counts what only one of the two finds.
+
+    KICAD_AGENT_PREFIX=dist/NAME test_room.py [--source KICAD_SOURCE_TREE] [--seed N] [--tracks 400] [--free 100] [--rules FILE.kicad_dru ...] [--show] [--boards BOARD ...]
+
+BOARD: a project below the demos. Ends with 1 if the two differ in more than one of a hundred places or a place called free is none."""
+import argparse
+import collections
+import concurrent.futures
+import math
+import os
+import random
+import shutil
+import sys
+import tempfile
+import time
+
+import lab
+from kicad_agent.board import within
+from kicad_agent.boardio import MM
+from kicad_agent.room import New, Room, xy
+from kipy.board_types import Track, Via
+from kipy.geometry import Vector2
+from kipy.proto.board import board_rules_pb2, board_types_pb2 as bt
+
+BOARDS = ['stickhub/StickHub', 'interf_u/interf_u', 'pic_programmer/pic_programmer', 'cm5_minima/CM5_MINIMA_3', 'royalblue54L_feather/RoyalBlue54L-Feather',
+          'tiny_tapeout/tinytapeout-demo', 'openair-max/One-Air-Max', 'kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213', 'video/video', 'vme-wren/vme-wren',
+          'jetson-agx-thor-baseboard/jetson-agx-thor-baseboard']
+# What is judged. All else that the check says of a new item is counted by kind, for what is not seen
+KINDS = 'CLEARANCE SHORTING_ITEMS TRACKS_CROSSING HOLE_CLEARANCE DRILLED_HOLES_TOO_CLOSE DRILLED_HOLES_COLOCATED EDGE_CLEARANCE ALLOWED_ITEMS TRACK_WIDTH VIA_DIAMETER ' \
+    'ANNULAR_WIDTH DRILL_OUT_OF_RANGE COPPER_OUTSIDE_BOARD'.split()
+KINDS = {getattr(board_rules_pb2, f'DRCET_{x}') for x in KINDS}
+SIZES = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('VIA_DIAMETER', 'ANNULAR_WIDTH', 'DRILL_OUT_OF_RANGE')}  # no matter of the place
+LIMIT = 199  # errors of a kind that KiCad's check tells (ERROR_LIMIT, drc_engine.cpp)
+JOINING = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('DANGLING_TRACK', 'DANGLING_VIA', 'UNCONNECTED_ITEMS')}  # new items lead nowhere: of course
+
+
+def kind_name(k):
+    return board_rules_pb2.DrcErrorType.Name(k)[6:].lower()
+
+
+class Bed:
+    def __init__(self, board, seed):
+        self.board, self.random = board, random.Random(seed)
+        self.nets = sorted((n for n in board.get_nets() if n.name), key=lambda n: n.name)
+        self.classes = board.get_netclass_for_nets(self.nets)
+        self.layers = [x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')]
+        r = self.random
+        spots = [xy(p.position) for p in board.get_pads()] + [xy(v.position) for v in board.get_vias()]
+        spots += [(xy(t.start)[0] + k * (xy(t.end)[0] - xy(t.start)[0]), xy(t.start)[1] + k * (xy(t.end)[1] - xy(t.start)[1])) for t in board.get_tracks() for k in [r.random()]]
+        edges = [b for s in board.get_shapes() if s.layer == bt.BL_Edge_Cuts for b in [s.bounding_box()]]
+        spots += [(b.pos.x / MM + r.random() * b.size.x / MM, b.pos.y / MM + r.random() * b.size.y / MM) for b in edges for _ in range(max(1, len(spots) // 20 // len(edges)))]
+        self.spots = spots
+
+    def beside(self, far):
+        r, (x, y) = self.random, self.random.choice(self.spots)
+        d, a = far * r.random(), 2 * math.pi * r.random()
+        return x + d * math.cos(a), y + d * math.sin(a)
+
+    def item(self):
+        r = self.random
+        net = r.choice(self.nets)
+        c = self.classes[net.name]
+        if r.random() < 0.4:
+            v = Via()
+            v.net, v.position, v.diameter, v.drill_diameter = net, vector(self.beside(1)), c.via_diameter, c.via_drill
+            if r.random() < 0.1:
+                v.diameter, v.drill_diameter = round(v.diameter * 0.7), round(v.drill_diameter * 0.7)
+            return v
+        t = Track()
+        a, length, angle = self.beside(1.2), 0.2 * 40 ** r.random(), r.choice((r.random() * 360, 45 * r.randrange(8)))
+        t.net, t.layer, t.width = net, r.choice(self.layers), round(c.track_width * r.choice((0.5, 1, 1, 1, 1, 1, 1, 1, 1, 2)))
+        t.start, t.end = vector(a), vector((a[0] + length * math.cos(math.radians(angle)), a[1] + length * math.sin(math.radians(angle))))
+        return t
+
+
+def grazing(item, room, r):
+    """Moves it to where, along some way, it begins or ceases to fit, give or take a few micrometres"""
+    a, way = New(item, room.copper), r.random() * 2 * math.pi
+    there = lambda d: [(x + d * math.cos(way), y + d * math.sin(way)) for x, y in a.line]
+    fits = lambda d: not room.objections(a.at(*there(d)))
+    first = fits(0)
+    high = next((k / 10 for k in range(1, 40) if fits(k / 10) != first), None)
+    if high:
+        low = high - 0.1
+        while high - low > 0.0005:
+            middle = (low + high) / 2
+            low, high = (middle, high) if fits(middle) == first else (low, middle)
+        line = there(low + r.uniform(-0.004, 0.004))
+        if isinstance(item, Via):
+            item.position = vector(line[0])
+        else:
+            item.start, item.end = map(vector, line)
+
+
+def vector(p):
+    return Vector2.from_xy(round(p[0] * MM), round(p[1] * MM))
+
+
+def checked(board, items, each_other=False, blind=()):
+    """[{the other item's id: marker}] of KINDS for each of the items put on the board, and what other kinds those have that have none of these. each_other: also what is between them.
+    blind: kinds that tell nothing, as the board has too many of them by itself"""
+    made = board.create_items(items) if items else []
+    board.refill_zones(poll_interval_seconds=0.05)
+    place, out, others, kinds = {m.id.value: k for k, m in enumerate(made)}, [{} for _ in made], collections.defaultdict(set), collections.Counter()
+    now = {x.id.value: x.net.name for x in (*board.get_tracks(), *board.get_vias())}
+    for k, (m, x) in enumerate(zip(made, items)):
+        if now[m.id.value] != x.net.name:  # it hangs on nothing of its net, so KiCad gives it that of what it touches: no error then, and wrong all the same
+            out[k]['net'] = None
+    for m in board.run_drc(report_all_track_errors=True):
+        kinds[m.error_type] += 1
+        ids = [i.value for i in m.items]
+        for i in ids:
+            if sum(x in place for x in ids) > 1 and not each_other:
+                continue
+            if i in place and m.error_type in KINDS - blind:
+                out[place[i]].setdefault(next((place.get(x, x) for x in ids if x != i), ''), m)
+            elif i in place and m.error_type not in JOINING:
+                others[place[i]].add(kind_name(m.error_type))
+    if made:
+        board.remove_items(made)
+    if len(items) > 1 and any(kinds[k] >= LIMIT for k in KINDS - blind):  # KiCad stops there
+        half = len(items) // 2
+        (a, x), (b, y) = checked(board, items[:half], each_other, blind), checked(board, items[half:], each_other, blind)
+        return a + b, x + y
+    return out, collections.Counter(kind for k, found in others.items() if not out[k] for kind in found)
+
+
+def describe(new):
+    return f'{"via" if len(new.line) == 1 else "track"} {new.net} ' + ' - '.join(f'{x:.4f},{y:.4f}' for x, y in new.line) + (
+        '' if len(new.line) == 1 else f' {bt.BoardLayer.Name(new.item.layer)}')
+
+
+def tried(name, rules, a):
+    demo = f'{a.source}/demos/{name}.kicad_pro'
+    out = tempfile.mkdtemp(prefix='b', dir=lab.LAB)
+    shutil.copytree(os.path.dirname(demo), out, dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.kicad_sch', '*-backups', '*.step', '*.wrl', '*.kicad_prl', '*.png', '.git'))
+    pcb = f'{out}/{os.path.basename(name)}.kicad_pcb'
+    if rules:
+        shutil.copy(rules, pcb.replace('.kicad_pcb', '.kicad_dru'))
+    lab.cli('pcb', 'upgrade', pcb)
+    lines, bad, taken, zoned, unknown, wrong = [], 0, 0, 0, 0, collections.Counter()
+    with lab.opened(pcb) as board:
+        bed = Bed(board, a.seed)
+        board.refill_zones(poll_interval_seconds=0.05)
+        blind = {None}
+        while blind:  # KiCad tells no more than LIMIT of a kind: what breaks the rules by itself goes until there are fewer
+            markers = board.run_drc(report_all_track_errors=True)
+            blind = {k for k, n in collections.Counter(m.error_type for m in markers).items() if n >= LIMIT} & KINDS
+            bad_ones = {i.value for m in markers if m.error_type in blind for i in m.items}
+            gone = [x for x in (*board.get_tracks(), *board.get_vias()) if x.id.value in bad_ones]
+            if not gone:
+                break
+            board.remove_items(gone)
+            board.refill_zones(poll_interval_seconds=0.05)
+        items = [bed.item() for _ in range(a.tracks)]
+        t0 = time.time()
+        room = Room(board, board.get_footprints())
+        read = time.time() - t0
+        for x in items[::2]:
+            grazing(x, room, bed.random)
+        t1, news = time.time(), [New(x, room.copper) for x in items]
+        room.read([room.reaches(n) for n in news])
+        ours = [room.objections(n) for n in news]
+        t2 = time.time()
+        found, others = [], collections.Counter()
+        for k in range(0, len(items), 50):  # few, as they are not judged against each other
+            f, o = checked(board, items[k:k + 50], blind=blind)
+            found, others = found + f, others + o
+        for new, theirs, words in zip(news, found, ours):
+            taken += 'net' in theirs
+            if 'net' in theirs and not words:  # that of a zone: no matter of room
+                zoned += 1
+                continue
+            if words and not theirs and blind:
+                unknown += 1
+                continue
+            if theirs and not words or words and not theirs:
+                m = next((x for x in theirs.values() if x), None)
+                wrong['MISSED' if theirs else 'FALSE'] += 1
+                if a.show:
+                    lines.append(f'    {"MISSED" if theirs else "FALSE"} {describe(new)}: {m.description + " " + kind_name(m.error_type) if m else "; ".join(words)}')
+        lines.insert(0, f'{name}{" with " + os.path.basename(rules) if rules else ""}: {len(items)} at random, {sum(map(bool, found))} with errors by KiCad ({taken} of them took another net, {zoned} of these that of a zone and are not judged); {wrong["MISSED"]} missed, {wrong["FALSE"]} false; '
+                     f'read {read:.2f} s, judged {t2 - t1:.2f} s; but for these: {dict(others)}' + f'; {unknown} not judged, KiCad stops at {LIMIT} of {", ".join(map(kind_name, blind))}' * bool(blind))
+        bad += wrong.total() > len(items) / 100
+
+        # Vias where there is room, one after the other, and the zones filled round them
+        vias, far, t = [], [], time.time()
+        for _ in range(a.free):
+            point, v = bed.beside(0.5), Via()
+            net = bed.random.choice([z.net for z in room.zones if z.net and within(point, z)] or bed.nets)
+            v.net, v.diameter, v.drill_diameter = net, bed.classes[net.name].via_diameter, bed.classes[net.name].via_drill
+            v.position = vector(point)
+            if at := room.free(New(v, room.copper), point, 3):
+                v.position = vector(at)
+                vias.append(v)
+                room.add(v)
+                far.append(math.dist(at, point))
+        t = time.time() - t
+        found, others = checked(board, vias, True, blind)
+        taken = {k for k, x in enumerate(found) if 'net' in x}  # by a zone of another net, whose rules hold then
+        found = [{} if k in taken else {i: m for i, m in x.items() if i not in taken and m.error_type not in SIZES} for k, x in enumerate(found)]
+        lines.insert(1, f'    {len(vias)} of {a.free} vias put where there is room within 3 mm, {sum(far) / max(1, len(far)):.2f} mm away on average: {sum(map(bool, found))} with errors, {len(taken)} took another net; '
+                     f'searched {t:.2f} s; but for these: {dict(others)}')
+        bad += any(found)
+        for v, theirs in zip(vias, found):
+            for m in list(theirs.values())[:1]:
+                len(lines) < 60 and lines.append(f'    NOT FREE {v.net.name} {xy(v.position)}: {kind_name(m.error_type)} {m.description}: ' + ' '.join(map(str, theirs)))
+    return lines, bad
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--boards', nargs='+', default=BOARDS)
+    p.add_argument('--source', default=f'{lab.HERE}/../../kicad')
+    p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--tracks', type=int, default=400)
+    p.add_argument('--free', type=int, default=100)
+    p.add_argument('--rules', nargs='+', default=[None], help='custom rules instead of those of the board')
+    p.add_argument('--show', action='store_true', help='each place where the two differ')
+    p.add_argument('--jobs', type=int, default=2)
+    a = p.parse_args()
+    bad = 0
+    with tempfile.TemporaryDirectory(prefix='kl-') as lab.LAB, concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
+        for lines, n in pool.map(lambda x: tried(*x, a), [(b, r) for b in a.boards for r in a.rules]):
+            print('\n'.join(lines), flush=True)
+            bad += n
+    sys.exit(bool(bad))
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,557 @@
+"""How near a new track or via comes to what is on the open board, by the board's rules (`boardio.Rules`), and where there is room for a
+via. Millimetres. It is to find what KiCad's rule check finds, no less and no more: agent-loop/routing/test_room.py counts both."""
+import collections
+import heapq
+import math
+
+from kipy.board_types import ArcTrack, BoardText, Pad, Track, Via, Zone
+from kipy.proto.board import board_routing_rules_pb2 as rr, board_rules_pb2, board_types_pb2 as bt
+from kipy.proto.common.commands import base_commands_pb2
+from kipy.proto.common.types.base_types_pb2 import GFT_UNFILLED, RuleSeverity
+
+from .boardio import EDGE, HOLE, MM, PAD, SHAPE, TRACK, VIA, Rules, arc_line, copperless, distance, exact, flat, in_board, outline_of, shape_lines
+
+EPSILON = 0.0005  # KiCad's rule check lets so much go
+GRID, ROUND = 0.01, 0.005  # places for vias are on it; KiCad takes round edges by so much too large
+BESIDE, STEP = 2, 0.25  # so far along a track from its via the plane is looked for that carries its return current, at places so far apart
+ANTIPAD = 0.6  # round a via: no plane is looked for there
+STRIP = 0.25
+AHEAD = 5  # pads so far around are read along with those that are asked for
+OTHERWISE = 'length)', 'skew)', 'uncoupled)', 'count)', 'path)', 'ratio)', 'depth)'  # kinds of rules that no place for a track or via breaks
+THE_HOLE, HOLES, ITS_HOLE = 'the hole of ', 'hole to hole of ', 'its hole to '
+Hit = collections.namedtuple('Hit', 'short thing gap asked at how')  # short: how much is missing; how: what was measured, if not copper to copper
+Change = collections.namedtuple('Change', 'net at planes')  # a via where a track changes layers; planes: [(layer, net)] that carry its return current
+
+
+class Thing:
+    """What is there: copper, a hole, an edge, a keep-out. core: a point, two for a line, more for a filled polygon; r: what lies round it.
+    hole: which of THE_HOLE (to copper) and HOLES (to other holes) are measured from it, () for all but holes.
+    rule: (kind, net group, item group) as `Rules.row` takes it; for a keep-out the set of kinds that may not be there; None for what is only
+    bare of solder mask."""
+    __slots__ = 'item', 'name', 'rule', 'net', 'layers', 'core', 'r', 'hole', 'places'
+
+    def __init__(self, item, name, rule, net, layers, core, r, hole=()):
+        self.item, self.name, self.rule, self.net, self.layers, self.core, self.r, self.hole = item, name, rule, net, frozenset(layers), core, r, hole
+        self.places = None
+
+
+class New:
+    """A track or via to judge, made from kicad-python's object"""
+
+    def __init__(self, item, copper):
+        self.item, self.net, self.kind, self.line, self.drill = item, item.net.name, VIA if isinstance(item, Via) else TRACK, line_of(item), None
+        self.r, self.layers = radius(item), frozenset([item.layer]) if self.kind == TRACK else spanned(item, copper)
+        if self.kind == VIA:
+            self.drill = item.drill_diameter / MM / 2
+
+    def at(self, *line):
+        """The same elsewhere"""
+        new = object.__new__(New)
+        new.__dict__.update(self.__dict__, line=list(line))
+        return new
+
+
+class Area:
+    """Polygons, as their sides by strips of the board"""
+
+    def __init__(self, sides):
+        self.all, self.strips = list(sides), collections.defaultdict(list)
+        for a, b in self.all:
+            for k in range(math.floor(min(a[1], b[1]) / STRIP), math.floor(max(a[1], b[1]) / STRIP) + 1):
+                self.strips[k].append((a, b))
+
+    def has(self, p):
+        return inside(self.strips.get(math.floor(p[1] / STRIP), ()), p)
+
+    def sides(self, box):
+        """Those that meet a box"""
+        x1, y1, x2, y2 = box
+        return list({s for k in range(math.floor(y1 / STRIP), math.floor(y2 / STRIP) + 1) for s in self.strips.get(k, ())
+                     if min(s[0][0], s[1][0]) < x2 and max(s[0][0], s[1][0]) > x1})
+
+
+def xy(v):
+    return v.x / MM, v.y / MM
+
+
+def spanned(via, copper):
+    return frozenset(x for x in via.padstack.layers if x in copper) or frozenset(copper)
+
+
+def line_of(item):
+    if isinstance(item, Via):
+        return [xy(item.position)]
+    return arc_line(*map(xy, (item.start, item.mid, item.end))) if isinstance(item, ArcTrack) else [xy(item.start), xy(item.end)]
+
+
+def radius(item):
+    return (item.diameter if isinstance(item, Via) else item.width) / MM / 2
+
+
+def meet(a, b):
+    return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def around(points, r=0):
+    x, y = [p[0] for p in points], [p[1] for p in points]
+    return min(x) - r, min(y) - r, max(x) + r, max(y) + r
+
+
+def partner(net):
+    """The other net of a differential pair by KiCad's names: the last P and N, or + and -, digits and _ after it aside. '' for other names"""
+    base = net.rstrip('0123456789_')
+    return base[:-1] + {'P': 'N', 'N': 'P', '+': '-', '-': '+'}[base[-1]] + net[len(base):] if base.endswith(('P', 'N', '+', '-')) else ''
+
+
+def crossing(a, b, c, d):
+    """Where two lines cross, or None"""
+    ux, uy, vx, vy = b[0] - a[0], b[1] - a[1], d[0] - c[0], d[1] - c[1]
+    if not (n := ux * vy - uy * vx):
+        return None
+    s, t = ((c[0] - a[0]) * vy - (c[1] - a[1]) * vx) / n, ((c[0] - a[0]) * uy - (c[1] - a[1]) * ux) / n
+    return (a[0] + s * ux, a[1] + s * uy) if 0 <= s <= 1 and 0 <= t <= 1 else None
+
+
+def inside(sides, p):
+    odd, (x, y) = False, p
+    for (ax, ay), (bx, by) in sides:
+        if (ay > y) != (by > y) and x < (bx - ax) * (y - ay) / (by - ay) + ax:
+            odd = not odd
+    return odd
+
+
+def sides(core):
+    return list(zip(core, core[1:] + core[:1])) if len(core) > 2 else [(core[0], core[-1])]
+
+
+def apart(line, core):
+    """(distance, where) from a point or line to a core. Of a point in a polygon: less than 0, how deep it is"""
+    if len(line) == 1:
+        if len(core) < 3:
+            return math.dist(line[0], core[0]) if len(core) == 1 else distance(line[0], *core), line[0]
+        d = min(distance(line[0], *side) for side in sides(core))
+        return (-d if inside(sides(core), line[0]) else d), line[0]
+    if len(core) > 2 and inside(sides(core), line[0]):
+        return 0, line[0]
+    best = math.inf, None
+    for a, b in zip(line, line[1:]):
+        for c, d in sides(core):
+            if at := crossing(a, b, c, d):
+                return 0, at
+            best = min(best, (distance(c, a, b), c), (distance(d, a, b), d), (distance(a, c, d), a), (distance(b, c, d), b))
+    return best
+
+
+class Room:
+    """What is on a board. footprints: all, as they are to be; moved: the ids of those that KiCad still has elsewhere; flipped: of those yet
+    to be put on the other side; gone: ids of tracks, vias, drawings and zones not to look at; made: items that KiCad has not got yet."""
+
+    def __init__(self, board, footprints, moved=(), flipped=(), gone=(), made=()):
+        self.board = board
+        self.copper = sorted((x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')), key=lambda x: (x == bt.BL_B_Cu, x))
+        self.rules = Rules(board, self.copper)
+        settings = board.get_design_rules().rules.proto
+        self.ignored, self.opening = {x.rule_type for x in settings.severities if x.severity == RuleSeverity.RS_IGNORE}, max(0, settings.solder_mask_paste.mask_expansion.value_nm)
+        self.reach = self.rules.farthest() + 0.01
+        self.footprints, self.flipped, self.other_side = footprints, set(flipped), dict(zip(self.copper, self.copper[::-1]))
+        self.entries, self.edges, self.known, self.filled = [], [], {}, {}  # an entry: [box, its things or None as long as nobody has asked, item]
+        tracks = [x for x in (*board.get_tracks(), *board.get_vias()) if x.id.value not in gone]
+        bare = [x for x in tracks if isinstance(x, Via) and x.padstack.proto.unconnected_layer_removal > bt.ULR_KEEP]
+        self.rings = {v.id.value: {x for x, there in found.items() if there} for v, found in board.check_padstack_presence_on_layers(bare, self.copper).items()} if bare else {}
+        for x in (*tracks, *made):
+            self.add(x)
+        self._drawings(gone, made)
+        zones = [z for z in (*board.get_zones(), *(x for x in made if isinstance(x, Zone))) if z.id.value not in gone]
+        self.zones = [z for z in zones if not z.is_rule_area()]
+        for z, f in [(z, None) for z in zones] + [(z, f) for f in footprints for z in f.definition.items if isinstance(z, Zone)]:
+            if z.is_rule_area():
+                self._keep_out(z, f)
+        self._pads(moved)
+        ends = [p for line in self.edges if math.dist(line[0], line[-1]) > 1e-6 for p in (line[0], line[-1])]
+        # An outline that isn't closed tells nobody what is outside
+        self.outline = Area([side for line in self.edges for side in zip(line, line[1:])]) if self.edges and all(sum(math.dist(p, q) < 0.02 for q in ends) > 1 for p in ends) else None
+
+    # What is there
+
+    def add(self, item):
+        if isinstance(item, (Track, ArcTrack, Via)):
+            self.entries.append([around(line_of(item), radius(item)), None, item])
+
+    def _put(self, *args):
+        thing = Thing(*args)
+        self.entries.append([around(thing.core, thing.r), [thing], thing.item])
+
+    def _rule(self, kind, item, net=''):
+        return kind, self.rules.group.get(net, 0), self.rules.item.get(item.id.value)
+
+    def _placed(self, f, points):
+        """Points of a footprint's child on the board"""
+        points, x0 = in_board(f, points), f.position.x / MM if f else 0
+        return [(2 * x0 - x, y) for x, y in points] if f and f.id.value in self.flipped else points
+
+    def _on(self, f, layers):
+        return {self.other_side[x] for x in layers} if f and f.id.value in self.flipped else layers
+
+    def _track(self, x):
+        """The things that a track or via is"""
+        name, net, line = f'{"via" if isinstance(x, Via) else "track"} {x.net.name or "without a net"}', x.net.name, line_of(x)
+        if not isinstance(x, Via):
+            return [Thing(x, name, self._rule(TRACK, x, net), net, [x.layer], [a, b], radius(x)) for a, b in zip(line, line[1:])]
+        rule, layers, hole = self._rule(VIA, x, net), spanned(x, self.copper), x.drill_diameter / MM / 2
+        ring = layers & self.rings.get(x.id.value, layers)
+        return [Thing(x, name, rule, net, on, line, r) for on, r in ((ring, radius(x)), (layers - ring, hole)) if on] + \
+            [Thing(x, name, rule, net, layers, line, hole, (THE_HOLE, HOLES))]
+
+    def _shape(self, item, name, rule, net, layers, shape, lines, edge=False):
+        """A graphic shape, its lines on the board. Of an edge only its middle counts, for KiCad"""
+        r = 0 if edge else shape.attributes.stroke.width.value_nm / MM / 2
+        for line in lines:
+            full = not edge and len(line) > 3 and line[0] == line[-1] and shape.attributes.fill.fill_type != GFT_UNFILLED
+            for core in [line[:-1]] if full else map(list, zip(line, line[1:])):
+                self._put(item, name, rule, net, layers, core, r)
+
+    def _drawings(self, gone, made):
+        """What is drawn or written on copper, and the edges"""
+        masks = {bt.BL_F_Mask: bt.BL_F_Cu, bt.BL_B_Mask: bt.BL_B_Cu}
+        there = {*self.copper, *masks, bt.BL_Edge_Cuts, bt.BL_Margin}
+        drawn = [(x, None) for x in (*self.board.get_shapes(), *self.board.get_text(), *made) if x.id.value not in gone]
+        drawn += [(x, f) for f in self.footprints for x in f.definition.items]
+        drawn, letters, boxed = [(x, f) for x, f in drawn if getattr(x, 'layer', None) in there and not isinstance(x, (Track, ArcTrack))], [], []
+        for s, f in drawn:
+            if not hasattr(s.proto, 'shape'):
+                if s.layer in self.copper:
+                    (boxed if f or not isinstance(s, BoardText) or s.knockout else letters).append(s)
+                continue
+            if s.layer in masks:
+                self._shape(s, 'an opening of the solder mask', None, None, self._on(f, [masks[s.layer]]), s.proto.shape, [self._placed(f, line) for line in shape_lines(s.proto.shape)])
+                continue
+            edge = s.layer not in self.copper
+            net = s.net.name if getattr(s, 'net', None) and not edge else ''
+            name, rule = "the board's edge" if edge else 'a drawing' + (f' of {reference(f)}' if f else '') + f' ({net})' * bool(net), self._rule(EDGE if edge else SHAPE, s, net)
+            lines = [self._placed(f, line) for line in shape_lines(s.proto.shape)]
+            if s.layer == bt.BL_Edge_Cuts:
+                self.edges += lines
+            self._shape(s, name, rule, net, self.copper if edge else self._on(f, [s.layer]), s.proto.shape, lines, s.layer == bt.BL_Edge_Cuts)
+        asked = base_commands_pb2.GetTextAsShapes(text=[base_commands_pb2.TextOrTextBox(text=t.proto.text) for t in letters])
+        for t, found in zip(letters, self.board.client.send(asked, base_commands_pb2.GetTextAsShapesResponse).text_with_shapes if letters else ()):
+            for g in found.shapes.shapes:
+                self._shape(t, 'a text', self._rule(SHAPE, t), None, [t.layer], g, shape_lines(g))
+        for t, box in zip(boxed, self.board.get_item_bounding_box(boxed) if boxed else []):
+            if box:
+                (a, b), (c, d) = xy(box.pos), xy(box.pos + box.size)
+                self._put(t, 'a text', self._rule(SHAPE, t), None, [t.layer], [(a, b), (c, b), (c, d), (a, d)], 0)
+
+    def _keep_out(self, z, f):
+        s, layers = z.proto.rule_area_settings, [x for x in z.layers if x in self.copper]
+        kinds = {kind for kind, no in ((TRACK, s.keepout_tracks), (VIA, s.keepout_vias)) if no}
+        for q in z.proto.outline.polygons if kinds and layers else ():
+            name = 'a keep-out' + (f' {z.name!r}' if z.name else '') + (f' of {reference(f)}' if f else '')
+            self._put(z, name, kinds, None, self._on(f, layers), self._placed(f, flat(q.outline)), 0)
+
+    def _pads(self, moved):
+        pads = self.board.get_pads()
+        self.twice = {i for i, n in collections.Counter(p.id.value for p in pads).items() if n > 1}  # KiCad tells the first one's outline for all
+        self.part = {i.id.value: f for f in self.footprints for i in f.definition.items if isinstance(i, Pad)}
+        self.was = {f.id.value: self.board._item_from_message(f._as_read) for f in self.footprints if f.id.value in moved}
+        for p, box in zip(pads, self.board.get_item_bounding_box(pads) if pads else []):
+            if f := self.part.get(p.id.value):  # else its part goes with this edit
+                (a, b), (c, d) = xy(box.pos), xy(box.pos + box.size)
+                points = [(a, b), (c, b), (c, d), (a, d)] + (outline_of(p, self.copper[0]) if p.id.value in self.twice else [])
+                self.entries.append([around(self._moved(f, points)), None, p])
+
+    def _moved(self, f, points):
+        """Points of a pad as KiCad has it, where they are to be"""
+        if was := self.was.get(f.id.value):
+            a, (x0, y0), (x1, y1) = math.radians(f.orientation.degrees - was.orientation.degrees), xy(was.position), xy(f.position)
+            points = [(x1 + (x - x0) * math.cos(a) + (y - y0) * math.sin(a), y1 - (x - x0) * math.sin(a) + (y - y0) * math.cos(a)) for x, y in points]
+        return [(2 * f.position.x / MM - x, y) for x, y in points] if f.id.value in self.flipped else points
+
+    def read(self, boxes):
+        """Asks KiCad for the outlines of the pads in these boxes that were not asked for yet: at once, as each request takes it up to 20 ms"""
+        entries = [e for e in self.entries if e[1] is None and isinstance(e[2], Pad) and any(meet(e[0], box) for box in boxes)]
+        pads, shapes = [e[2] for e in entries], [collections.defaultdict(set) for _ in entries]
+        asked = collections.defaultdict(list)  # by layer: [(pad, what is found of it, the layers it is the same on)]
+        for p, found in zip(pads, shapes):
+            on = [x for x in self.copper if x in p.padstack.layers or p.proto.type == bt.PT_PTH]
+            alike = p.padstack.type == bt.PST_NORMAL and p.padstack.proto.unconnected_layer_removal <= bt.ULR_KEEP
+            for x in on[:1] if alike else on:
+                asked[x].append((p, found, on if alike else [x]))
+        for layer, some in asked.items():
+            for (p, found, on), polygon in zip(some, self.board.get_pad_shapes_as_polygons([p for p, *_ in some], layer)):
+                twice = p.id.value in self.twice
+                if (polygon or twice) and not copperless(p, layer):
+                    outline = outline_of(p, layer) if twice else flat(polygon.proto.outline)
+                    if len(outline) > 2:
+                        core, r = exact(p, layer, outline)
+                        found[tuple(core), r].update(on)
+        for e, p, found in zip(entries, pads, shapes):
+            f, net, drill = self.part[p.id.value], p.net.name if p.net and p.proto.type != bt.PT_NPTH else '', p.padstack.drill.diameter
+            name = f'pad {reference(f)}.{p.number}' + f' ({net})' * bool(net) if found else f'a hole of {reference(f)}'
+            rule = self._rule(PAD if found else HOLE, p, net)
+            e[1] = [Thing(p, name, rule, net, self._on(f, layers), self._moved(f, core), r) for (core, r), layers in found.items()]
+            if drill.x:
+                w, h, a = drill.x / MM, (drill.y or drill.x) / MM, math.radians(p.padstack.angle.degrees)
+                (x, y), long, r = xy(p.position), abs(w - h) / 2, min(w, h) / 2
+                u, v = (long * math.cos(a), -long * math.sin(a)) if w > h else (long * math.sin(a), long * math.cos(a))
+                core = self._moved(f, [(x - u, y - v), (x + u, y + v)] if long else [(x, y)])
+                if p.proto.type == bt.PT_PTH and (rest := set(self.copper).difference(*found.values())):  # there its barrel is its copper
+                    e[1].append(Thing(p, name, rule, net, self._on(f, rest), core, r))
+                # From hole to hole KiCad takes a slot that lies along its pad's x axis for a round hole as wide as it is long
+                round_ = [(self._moved(f, [(x, y)]), w / 2, (HOLES,)), (core, r, (THE_HOLE,))] if w > h else [(core, r, (THE_HOLE, HOLES))]
+                e[1] += [Thing(p, name, rule, net, self.copper, *hole) for hole in round_]
+
+    def near(self, box):
+        """The things in the entries whose boxes meet this one"""
+        found = [e for e in self.entries if meet(e[0], box)]
+        if any(e[1] is None and isinstance(e[2], Pad) for e in found):
+            self.read([around([box[:2], box[2:]], AHEAD)])
+        for e in found:
+            if e[1] is None:
+                e[1] = self._track(e[2])
+        return [t for e in found for t in e[1]]
+
+    # What the rules ask
+
+    def places(self, line, r, slack=0):
+        """The regions of the rules that a track or via is in, None for the rest of the board: on a border both. slack: how far it may yet move"""
+        found = []
+        for i, (_, lines, reach) in enumerate(self.rules.regions):
+            border = [side for q in lines for side in sides(q)]
+            within, d = inside(border, line[0]), min(apart(line, side)[0] for side in border)
+            crosses = d < r + slack
+            if within and not crosses or crosses and (slack or reach != rr.RRR_INSIDE):
+                found.append(i)
+            if crosses and (slack or reach == rr.RRR_BOTH):
+                found.append(None)
+        return tuple(dict.fromkeys(found)) or (None,)
+
+    def _in(self, places, layer):
+        return [p for p in places if p is None or layer in self.rules.regions[p][0]] or [None]
+
+    def _distances(self, new, thing, places):
+        """(copper, hole to copper, hole to hole) that hold between the two, None for those that don't"""
+        relation = rr.RNR_SAME if new.net == thing.net else rr.RNR_PARTNERS if thing.net and partner(new.net) == thing.net else rr.RNR_OTHER
+        worst = [None] * 3
+        for layer in new.layers & thing.layers:
+            for mine in self._in(places, layer):
+                for theirs in self._in(thing.places, layer):
+                    row = self.rules.row(new.kind, self.rules.group.get(new.net, 0), thing.rule, layer, mine, theirs, relation)
+                    worst = [b if a is None else a if b is None else max(a, b) for a, b in zip(worst, row)]
+        return worst
+
+    def needs(self, new, thing, places, any_of=False):
+        """[(how far its middle has to be from the thing, what the rules ask, what is measured)]. any_of: in the most lenient of the places"""
+        if thing.rule is None:
+            return []
+        if isinstance(thing.rule, set):
+            return [(new.r, 0, '')] if new.kind in thing.rule and new.layers & thing.layers else []
+        if new.net in self.rules.tied.get(thing.item.id.value, ()):
+            return []
+        if thing.places is None:
+            thing.places = self.places(thing.core, thing.r) if self.rules.regions and thing.rule[0] in (TRACK, VIA) else (None,)
+        key = new.net, new.kind, new.layers, places, any_of, thing.net, thing.rule, thing.layers, thing.places
+        if key not in self.known:
+            found = [self._distances(new, thing, x) for x in (((p,) for p in places) if any_of else (places,))]
+            self.known[key] = [None if None in x else min(x) for x in zip(*found)]
+        copper, hole, holes = self.known[key]
+        asked = ((new.r, hole, THE_HOLE), (new.drill, holes, HOLES)) if thing.hole else ((new.r, copper, ''), (new.drill, hole, ITS_HOLE))
+        # What asks for nothing is still not to be in a hole or over the edge
+        return [(r + x, x, how) for r, x, how in asked if None not in (r, x) and (x or how in (THE_HOLE, ITS_HOLE) or thing.rule[0] == EDGE) and (how in thing.hole or not thing.hole)]
+
+    def hits(self, new):
+        """[Hit]: what it is too near to by the rules that hold where it is, one for each item, the worst first"""
+        out, places = {}, self.places(new.line, new.r)
+        for t in self.near(self.reaches(new)):
+            if t.item is not new.item and (needs := self.needs(new, t, places)):
+                d, at = apart(new.line, t.core)
+                for need, asked, how in needs:
+                    short = need + t.r - d
+                    if short > EPSILON and self.asked_of(t, how) not in self.ignored and (id(t.item) not in out or short > out[id(t.item)].short):
+                        out[id(t.item)] = Hit(short, t, asked - short, asked, at, how)
+        return sorted(out.values(), key=lambda h: -h.short)
+
+    def asked_of(self, thing, how):
+        """KiCad's kind of error for it"""
+        return getattr(board_rules_pb2, 'DRCET_' + ('ALLOWED_ITEMS' if isinstance(thing.rule, set) else 'EDGE_CLEARANCE' if thing.rule[0] == EDGE else
+                                                    'DRILLED_HOLES_TOO_CLOSE' if how == HOLES else 'HOLE_CLEARANCE' if how else 'CLEARANCE'))
+
+    def limits(self, new, place):
+        """What the rules say against such a track or via in a region, wherever it lies there, in words"""
+        out = []
+        for layer in new.layers:
+            s = self.rules.size(self.rules.group.get(new.net, 0), layer, place)
+            what = {'wide': ('TRACK_WIDTH', s.track_width, 2 * new.r)} if new.kind == TRACK else {
+                'wide': ('VIA_DIAMETER', s.via_diameter, 2 * new.r), 'of drill': ('DRILL_OUT_OF_RANGE', s.via_drill, 2 * new.drill),
+                'of ring': ('ANNULAR_WIDTH', s.annular_width, new.r - new.drill)}
+            for word, (error, limit, mm) in what.items():
+                if getattr(board_rules_pb2, f'DRCET_{error}') in self.ignored:
+                    continue
+                if limit.HasField('min') and mm < limit.min / MM - 1e-6:
+                    out.append(f'{number(mm)} mm {word} ({number(limit.min / MM)} at least)')
+                if limit.HasField('max') and mm > limit.max / MM + 1e-6:
+                    out.append(f'{number(mm)} mm {word} ({number(limit.max / MM)} at most)')
+            if s.no_tracks if new.kind == TRACK else s.no_vias:
+                out.append(f'the rules allow {new.net} no {"tracks" if new.kind == TRACK else "vias"} on {bt.BoardLayer.Name(layer)[3:].replace("_", ".")} there')
+        return list(dict.fromkeys(out))
+
+    def unseen(self):
+        """The rules about places that nothing here goes by, in words, and those that are kept to everywhere"""
+        out = [x for x in self.rules.unheeded if not x.endswith(OTHERWISE)] + [f'{u.rule or "a rule without a name"} (a size)' for _, u in self.rules.limits]
+        return list(dict.fromkeys(out)) + [f'where {x} holds: taken to hold everywhere' for x in dict.fromkeys(self.rules.everywhere)]
+
+    def outside(self, new):
+        """Whether it is wholly off the board"""
+        return bool(self.outline) and not self.outline.has(new.line[0]) and all(
+            apart(new.line, side)[0] > new.r for side in self.outline.sides(around(new.line, new.r + 0.01)))
+
+    def reaches(self, new):
+        """The box that what it could be too near to meets"""
+        return around(new.line, new.r + self.reach)
+
+    def objections(self, new, but=()):
+        """What speaks against it, in words, the worst first. [] if it fits. but: id() of items not to look at"""
+        out = ['outside the board'] * self.outside(new) + [x for p in self.places(new.line, new.r) for x in self.limits(new, p)]
+        for h in self.hits(new):
+            if id(h.thing.item) in but:
+                continue
+            layers = '' if new.kind == TRACK or len(h.thing.layers) > 1 else f' on {bt.BoardLayer.Name(*h.thing.layers)[3:].replace("_", ".")}'
+            where = f' at {number(h.at[0])},{number(h.at[1])}' if new.kind == TRACK else ''
+            line = len(h.thing.core) == 2 and new.kind == TRACK and h.short - h.asked >= new.r + h.thing.r - 1e-9
+            out.append((f'in {h.thing.name}' if isinstance(h.thing.rule, set) else f'crosses {h.thing.name}{layers}' if line else
+                        f'touches {h.how}{h.thing.name}{layers}' if h.gap <= 0 else f'{number(h.gap)} mm from {h.how}{h.thing.name}{layers} ({number(h.asked)} asked)') + where)
+        return list(dict.fromkeys(out))
+
+    def free(self, new, point, within, lead=None, areas=()):
+        """The place nearest `point` for a via, or None if there is none so near: legal, on the board and not in a pad for soldering.
+        lead: a track (New) that starts at its line's first point and has to fit as well, straight to the via. areas: each an Area it has to be in."""
+        areas = [(a, a.sides(around([point], within + 1))) for a in (*areas, *[self.outline] * bool(self.outline))]
+        things = [(new, None, t) for t in self.near(around([point], within + new.r + self.reach))]
+        if lead:
+            things += [(lead, lead.line[0], t) for t in self.near(around([point, lead.line[0]], within + lead.r + self.reach))]
+        all_places = (None, *range(len(self.rules.regions)))
+        ever = set(self.limits(new, None)).intersection(*(self.limits(new, p) for p in all_places))  # a matter of its size, not of the place
+        banned = {p: not ever.issuperset(self.limits(new, p)) for p in all_places}
+        needed = {}
+
+        def needs(places):
+            """How far the middle has to be from each thing, at least"""
+            if places not in needed:
+                needed[places] = [max([-math.inf] + [x + t.r + ROUND for x in [*(x for x, *_ in self.needs(what, t, places, any_of=True)), *[new.r + self.bare(t)] * (what is new)]])
+                                  for what, _, t in things]
+            return needed[places]
+
+        n = 2 ** math.ceil(math.log2(2 * within / GRID + 2))
+        start = [round(x / GRID) - n // 2 for x in point], range(len(things)), [False] * len(areas)
+        heap, count = [(0, 0, 0, *start), (0, 1, n, *start)], 1
+        while heap:  # squares of n x n places, the nearest first: dropped as a whole or cut in four. 0 x 0 is the point itself
+            d, _, n, (i, j), left, sure = heapq.heappop(heap)
+            if d > within:
+                return None
+            half = max(0, n - 1) / 2 * GRID
+            at, corner = (i * GRID + half, j * GRID + half) if n else point, half * math.sqrt(2) + 1e-9
+            places = self.places([at], new.r, corner) if self.rules.regions else (None,)
+            if all(banned[p] for p in places):
+                continue
+            kept, need = [], needs(places)
+            for k in left:
+                _, pad, t = things[k]
+                if (short := need[k] - apart([pad, at] if pad else [at], t.core)[0]) > corner:
+                    break
+                if short > -corner:
+                    kept.append((-short, k))
+            else:
+                kept, inner = [k for _, k in sorted(kept)], []  # what is most in the way first
+                for (area, border), known in zip(areas, sure):
+                    if not known:
+                        far = min((distance(at, *side) for side in border), default=math.inf) > corner
+                        if not area.has(at) and (far or n < 2):
+                            break
+                        known = far
+                    inner.append(known)
+                else:
+                    if n < 2:
+                        at = round(at[0], 4), round(at[1], 4)
+                        if ever.issuperset(self.objections(new.at(at))) and not (lead and self.hits(lead.at(lead.line[0], at))):
+                            return at
+                        continue
+                    n //= 2
+                    for a, b in ((i, j), (i + n, j), (i, j + n), (i + n, j + n)):
+                        d = math.hypot(*(max(low * GRID - p, 0, p - (low + n - 1) * GRID) for low, p in ((a, point[0]), (b, point[1]))))
+                        heapq.heappush(heap, (d, count := count + 1, n, (a, b), kept, inner))
+        return None
+
+    def bare(self, thing):
+        """How far round it there is no solder mask, where a via would drink the solder"""
+        if thing.rule is None:
+            return 0
+        if isinstance(thing.item, Pad) and thing.item.proto.type in (bt.PT_SMD, bt.PT_EDGE_CONNECTOR):
+            stack = thing.item.padstack.proto
+            return max([self.opening, *(x.solder_mask_settings.solder_mask_margin.value_nm for x in (stack.front_outer_layers, stack.back_outer_layers))]) / MM
+        return -math.inf
+
+    # Planes
+
+    def fills(self, net=None):
+        """{layer: [(net, box, Area)]} of the zones, of a net or of all, as they are filled now"""
+        if net in self.filled:
+            return self.filled[net]
+        out = self.filled[net] = collections.defaultdict(list)
+        for z in self.zones:
+            if z.net and (net is None or z.net.name == net):
+                for layer, polygons in z.filled_polygons.items():
+                    for q in polygons:
+                        line = flat(q.proto.outline)
+                        out[layer].append((z.net.name, around(line), Area([side for l in (line, *map(flat, q.proto.holes)) for side in sides(l)])))
+        return out
+
+    def changes(self, nets):
+        """[Change] of these nets where the return current changes planes: the plane of a layer is the nearest filled zone over or under the
+        tracks there. As `kp impedance` has it (skills/kicad-physics, impedance.returns)."""
+        height, y = {}, 0
+        for l in self.board.get_stackup().layers:
+            if l.proto.enabled:
+                height[l.layer] = y
+                y += l.thickness
+        fills, tracks, out = self.fills(), collections.defaultdict(list), []
+
+        def plane(layer, p):
+            """The nearest above and the nearest below, and of these the nearer"""
+            k, found = self.copper.index(layer), []
+            for way in (self.copper[:k][::-1], self.copper[k + 1:]):
+                found += next(([(x, net)] for x in way for net, (a, b, c, d), area in fills.get(x, ()) if a < p[0] < c and b < p[1] < d and area.has(p)), [])
+            return min(found, key=lambda x: abs(height[x[0]] - height[layer]), default=None)
+        for *_, x in self.entries:
+            if isinstance(x, (Track, ArcTrack)) and x.net.name in nets:
+                line = line_of(x)
+                tracks[x.net.name, x.layer] += zip(line, line[1:])
+        for *_, v in self.entries:
+            if not isinstance(v, Via) or v.net.name not in nets:
+                continue
+            at, planes = xy(v.position), {}
+            for layer in self.copper:
+                pieces = tracks[v.net.name, layer]
+                if any(distance(at, a, b) < radius(v) for a, b in pieces):
+                    votes = collections.Counter()
+                    for a, b in pieces:
+                        n = max(1, math.ceil(math.dist(a, b) / STEP)) if distance(at, a, b) < BESIDE else 0
+                        for p in ((a[0] + (b[0] - a[0]) * (k + 0.5) / n, a[1] + (b[1] - a[1]) * (k + 0.5) / n) for k in range(n)):
+                            if radius(v) + ANTIPAD < math.dist(p, at) < BESIDE and (found := plane(layer, p)):
+                                votes[found] += 1
+                    if votes:
+                        planes[layer] = votes.most_common(1)[0][0]
+            if len(set(planes.values())) > 1:
+                out.append(Change(v.net.name, at, sorted(set(planes.values()))))
+        return out
+
+    def joins(self, net, layers, at, within):
+        """Whether a via or plated hole of the net is so near that goes through all these layers"""
+        return any(math.dist(at, xy(x.position)) <= within + 1e-6 for *_, x in self.entries if isinstance(x, (Via, Pad)) and x.net and x.net.name == net and (
+            set(layers) <= spanned(x, self.copper) if isinstance(x, Via) else x.proto.type == bt.PT_PTH))
+
+
+def reference(footprint):
+    return footprint.reference_field.text.value
+
+
+def number(mm):
+    return f'{mm:.3f}'.rstrip('0').rstrip('.')

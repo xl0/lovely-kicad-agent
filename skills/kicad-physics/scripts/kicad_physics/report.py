@@ -259,7 +259,9 @@ def findings(r, d, tol):
         worst, text = xs[0], xs[0][4]
         if text.startswith('change'):
             where = places(xs, lambda x: f"{x[1]} at {at(x[2])}: " + (f'nearest {x[3]:.2f} mm' if x[3] is not None else 'none'))
-            one.append((worst[0], f"{names(x[1] for x in xs)}: {text}. {where}", worst[2]))
+            nets = sorted({n for x in xs for n in x[1].split(' / ')})
+            mend = '' if 'capacitor' in text else ". `kc py` sets them where there is room, in a block: e.return_vias(" + ', '.join(f'{n!r}' for n in nets) + ')'
+            one.append((worst[0], f"{names(x[1] for x in xs)}: {text}. {where}{mend}", worst[2]))
         else:
             one.append((worst[0], f"{names(x[1] for x in xs)} {text}", worst[2]))
     return sorted(one, key=lambda f: -f[0])

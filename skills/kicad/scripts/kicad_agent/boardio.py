@@ -39,7 +39,8 @@ class Rules:
             if not s.vias:
                 general = self.spokes.setdefault(s.zone.value, [s, {}])
                 general[1].update({p.value: s for p in s.pads})
-        self.rows, self.known = collections.defaultdict(dict), {}
+        self.tied = {x.value: set(g.tied_nets) for g in table.items if g.tied_nets for x in g.items}  # nets that a net tie joins to an item: these may touch it
+        self.rows, self.known = {r: collections.defaultdict(dict) for r in (rr.RNR_OTHER, rr.RNR_PARTNERS, rr.RNR_SAME)}, {}
         self.floor, self.limits, self.everywhere, self.unheeded = collections.Counter(), [], [], []
         self.holes_within = collections.Counter()  # hole to hole in one net, where that is a matter of its own: by what is there
         named = lambda rule: rule or 'a rule without a name'
@@ -52,11 +53,10 @@ class Rules:
                 which = c.b.WhichOneof('which')
                 key = c.b.kind, which, getattr(c.b, which) if which else 0
                 self.holes_within[key] = max(self.holes_within[key], c.hole_to_hole.value_nm / MM)
-            if c.relation == rr.RNR_OTHER:
-                which = c.b.WhichOneof('which')
-                for layer in c.layers or layers:
-                    self.rows[c.a.kind, c.a.group, region(c.a), c.b.kind, region(c.b)][which, getattr(c.b, which) if which else 0, layer] = tuple(
-                        getattr(c, k).value_nm / MM if c.HasField(k) else None for k in ('copper', 'hole', 'hole_to_hole'))
+            which = c.b.WhichOneof('which')
+            for layer in c.layers or layers:
+                self.rows[c.relation][c.a.kind, c.a.group, region(c.a), c.b.kind, region(c.b)][which, getattr(c.b, which) if which else 0, layer] = tuple(
+                    getattr(c, k).value_nm / MM if c.HasField(k) else None for k in ('copper', 'hole', 'hole_to_hole'))
         for u in table.unresolved:
             kind = board_rules_pb2.CustomRuleConstraintType.Name(u.type)[5:]
             if kind in LIMITS:
@@ -74,18 +74,28 @@ class Rules:
     def size(self, group, layer, region=None):
         return self.sizes[group].get((self.on(region, layer), layer)) or self.sizes[group][None, layer]
 
-    def row(self, kind, group, other, layer, region=None, theirs_in=None):
+    def farthest(self):
+        """No rule asks for more than this"""
+        return max([*(v for table in self.rows.values() for rows in table.values() for row in rows.values() for v in row if v), *self.floor.values()], default=0)
+
+    def row(self, kind, group, other, layer, region=None, theirs_in=None, relation=rr.RNR_OTHER):
         """(copper, hole, hole to hole), None where there is no such distance, from a new track or via of a net group in a region to
-        other: (kind, net group, item group or None), if new in a region too"""
+        other: (kind, net group, item group or None), if new in a region too. relation: of another net, of the partner in a differential
+        pair, or of the same net"""
         region, theirs_in = self.on(region, layer), self.on(theirs_in, layer)
-        key = kind, group, other, layer, region, theirs_in
+        key = kind, group, other, layer, region, theirs_in, relation
         if key not in self.known:
             what, theirs, item = other
-            rows = self.rows.get((kind, group, region, what, theirs_in)) or self.rows.get((kind, group, None, what, None), {})
-            found = next((x for which, k in (('item_group', item), ('group', theirs), (None, 0)) if k is not None
-                          if (x := rows.get((which, k, layer)))), (None, None, None))
+
+            def find(table):
+                rows = table.get((kind, group, region, what, theirs_in)) or table.get((kind, group, None, what, None), {})
+                return next((x for which, k in (('item_group', item), ('group', theirs), (None, 0)) if k is not None if (x := rows.get((which, k, layer)))), None)
+            found = find(self.rows[relation]) or find(self.rows[rr.RNR_OTHER]) or (None, None, None)
             floor = max(self.floor['EDGE_CLEARANCE' if what == EDGE else 'CLEARANCE'], self.floor['PHYSICAL_CLEARANCE'])
             hole = max(self.floor['HOLE_CLEARANCE'], self.floor['PHYSICAL_HOLE_CLEARANCE'])
+            if relation == rr.RNR_SAME and what != EDGE:  # nothing but holes keeps apart from its own net, unless a rule says so
+                found, floor, hole = (*(find(self.rows[relation]) or (None, None))[:2], found[2]), 0, 0
+                found = found[0] or None, found[1] or None, found[2]
             self.known[key] = tuple(None if v is None else max(v, f) for v, f in zip(found, (floor, hole, self.floor['HOLE_TO_HOLE'])))
         return self.known[key]
 
@@ -395,11 +405,6 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
         key_of[k] = pad.id.value + (f'#{count[pad.id.value]}' if count[pad.id.value] > 1 else '')
     where = collections.defaultdict(int)
 
-    def copperless(pad, layer):
-        """An unplated hole as large as its pad: KiCad tells an outline, but nothing is left of it"""
-        s = next((x for x in pad.padstack.proto.copper_layers if x.layer == layer), pad.padstack.proto.copper_layers[0])
-        d, round_ = pad.padstack.drill.diameter, (bt.PSS_CIRCLE, bt.PSS_OVAL)
-        return pad.proto.type == bt.PT_NPTH and s.shape in round_ and not s.offset.x_nm and not s.offset.y_nm and d.x >= s.size.x_nm and (d.y or d.x) >= s.size.y_nm
     polygons = collections.defaultdict(dict)
     for layer, i in index.items():
         for k, (pad, polygon) in enumerate(zip(pads, board.get_pad_shapes_as_polygons(pads, layer))):
@@ -664,6 +669,13 @@ def bare_places(board, nets):
             a, b, c, d = box.pos.x / MM, box.pos.y / MM, (box.pos.x + box.size.x) / MM, (box.pos.y + box.size.y) / MM
             out.append((layer, [(a, b), (c, b), (c, d), (a, d)]))
     return out
+
+
+def copperless(pad, layer):
+    """An unplated hole as large as its pad: KiCad tells an outline, but nothing is left of it"""
+    s = next((x for x in pad.padstack.proto.copper_layers if x.layer == layer), pad.padstack.proto.copper_layers[0])
+    d, round_ = pad.padstack.drill.diameter, (bt.PSS_CIRCLE, bt.PSS_OVAL)
+    return pad.proto.type == bt.PT_NPTH and s.shape in round_ and not s.offset.x_nm and not s.offset.y_nm and d.x >= s.size.x_nm and (d.y or d.x) >= s.size.y_nm
 
 
 def simple(pad, layer, center=None):

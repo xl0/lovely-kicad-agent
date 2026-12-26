@@ -182,7 +182,11 @@ def boards():
         d = board(change=dist)
         r = impedance.check(d, jobs=JOBS)
         hit = [f[1] for f in report.findings(r, d, 10) if 'via within' in f[1]]
-        check(f'layer change, GND via {dist or "none"}', bool(hit) == named, hit[0] if hit else 'not named')
+        check(f'layer change, GND via {dist or "none"}', bool(hit) == named and (not hit or "e.return_vias('D_N', 'D_P')" in hit[0]), hit[0] if hit else 'not named')
+    d = board(change=0)                 # a plated hole of the plane's net joins the planes as a via does
+    d['pads'] = [{'ref': 'J1', 'num': '1', 'net': 'GND', 'at': [10, -(S + W) / 2 - 0.5], 'power': False, 'drill': 0.3, 'shapes': {}}]
+    hit = [f[1] for f in report.findings(impedance.check(d, jobs=JOBS), d, 10) if 'via within' in f[1]]
+    check('layer change beside a plated GND hole', not hit, hit[0] if hit else 'not named')
     d = board(width_rule=0.2)            # rules ask 0.2 mm, tracks are 0.13: within target, so only the rule is named
     hit = [f[1] for f in report.findings(impedance.check(d, jobs=JOBS), d, 10) if 'the rules ask' in f[1]]
     check('width against the rules', bool(hit), hit[0] if hit else 'not named')

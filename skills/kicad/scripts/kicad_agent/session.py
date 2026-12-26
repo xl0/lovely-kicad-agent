@@ -245,6 +245,16 @@ def filesystem(path):
     return best[1]
 
 
+def hidden():
+    """Why processes may run that are not seen from here, or None."""
+    try:
+        init = open('/proc/1/comm').read().strip()
+    except OSError:
+        return 'the processes are not visible (/proc/1)'
+    if init not in ('systemd', 'init') or os.path.exists('/.dockerenv') or os.path.exists('/run/.containerenv'):
+        return f'this seems to run in a container or sandbox (process 1 is {init!r}), where not all processes are visible'
+
+
 def unclear(project, files):
     """Why it is not certain that no KiCad owns the lock files of `project`, or None if it is. Certain is: the lock is of this user on this host,
     on a local disk; all processes can be seen; and none of this user's KiCads can be the owner: each either started after the lock was
@@ -261,12 +271,8 @@ def unclear(project, files):
             return f'{os.path.basename(f)} is of {who}, this is {me}'
     if (kind := filesystem(os.path.realpath(os.path.dirname(project)))) not in LOCAL_FILESYSTEMS:
         return f'the project is on a {kind} file system, perhaps a network drive: another computer may have it'
-    try:
-        init = open('/proc/1/comm').read().strip()
-    except OSError:
-        return 'the processes are not visible (/proc/1)'
-    if init not in ('systemd', 'init', 'launchd') or os.path.exists('/.dockerenv') or os.path.exists('/run/.containerenv'):
-        return f'this seems to run in a container or sandbox (process 1 is {init!r}), where not all processes are visible'
+    if why := hidden():
+        return why
     written = max(os.stat(f).st_mtime for f in files)
     ticks, boot = os.sysconf('SC_CLK_TCK'), next(float(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime'))
     owners = {}  # process: where it answers
@@ -281,10 +287,10 @@ def unclear(project, files):
             name = os.path.basename(os.readlink(f'/proc/{pid}/exe')).removesuffix(' (deleted)')
         except OSError:
             continue  # gone since
-        if started > written:
+        if started > written + 60:  # the clock may have been set meanwhile
             continue
         if pid not in owners:
-            return f'process {pid} ({name}) started before the lock was written, and does not answer at a socket in {SOCKETS}'
+            return f'process {pid} ({name}) started before the lock was written or within a minute, and does not answer at a socket in {SOCKETS}'
         if os.path.realpath(project) in open_here.get(owners[pid], {}):
             return f'process {pid} ({name}) has the project open'
     return None
@@ -405,8 +411,10 @@ def stop(project=None, discard=False, asked=False):
             time.sleep(0.1)
         if os.path.exists(f'/proc/{pid}'):
             raise Problem(f'KiCad (process {pid}) is still there 15 s after TERM: the person closes it')
-    if told := clear_locks(session.project):
-        print(told)
+    try:
+        print(clear_locks(session.project) or 'KiCad ended')
+    except Problem as e:
+        print(f'KiCad ended, but its lock stays. {e}')
 
 
 class Session:
@@ -768,6 +776,8 @@ class Edit:
         self._collect()
         self._open = False
         if not self.edits:
+            if self.changes:  # why nothing was done, such as no room
+                print(f'{self.document.name}: {self.message} (nothing changed)' + ''.join(f'\n  {c}' for c in self.changes))
             return False
         answer, step = self._send()
         responses = list(answer.responses)
