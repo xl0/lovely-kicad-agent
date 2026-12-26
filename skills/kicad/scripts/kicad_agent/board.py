@@ -715,11 +715,12 @@ class BoardEdit(Edit):
         v.net, v.diameter, v.drill_diameter = net, round(diameter * 1e6) if diameter else c.via_diameter, round(drill * 1e6) if drill else c.via_drill
         return v
 
-    def vias_in(self, pad, pitch=None, count=None, diameter=None, drill=None):
+    def vias_in(self, pad, pitch=None, count=None, diameter=None, drill=None, in_paste=False):
         """Vias in a large pad on one side, as under a chip ('U26.6'): a grid along the pad, `pitch` mm apart (1), or at most `count`
         spread over it. Size of the net's class, or diameter=, drill=. Each via lies wholly in the pad, its hole off the pad's paste
         windows, and is legal by the board's rules with what is on every side of the board; a place that is not is moved, by at most
-        half the way to the next, or left out and said."""
+        half the way to the next, or left out and said. `in_paste`: the holes may be under the paste too, as KiCad's `ThermalVias`
+        footprints have them, where the windows leave no room."""
         from .boardio import outline_of
         from .room import PASTE, New, apart, inside, sides
         if pitch is not None and count is not None:
@@ -766,7 +767,7 @@ class BoardEdit(Edit):
             """What speaks against a via at q, a place as KiCad has the pad, in words; None if nothing does"""
             if not inside(sides(outline), q) or apart([q], outline)[0] > -r + 1e-4:
                 return 'outside the pad'
-            if any(apart([q], w)[0] < hole for w in windows):
+            if not in_paste and any(apart([q], w)[0] < hole for w in windows):
                 return 'on a paste window'
             at = moved(q)
             if any(math.dist(at, m) < 2 * r for m in made):
@@ -796,11 +797,15 @@ class BoardEdit(Edit):
                 else:
                     missed[why] += 1
         refused = '; '.join(f'{k} {"places" if k > 1 else "place"}: {why}' for why, k in missed.most_common(3))
+        under = 'in_paste=True (holes under the paste too)' if windows and not in_paste else None
         if not made:
             raise Problem(f'no room for a via of {2 * r:g} mm with a {2 * hole:g} mm hole in {pad} ({wide[0]:g} x {wide[1]:g} mm' +
-                          (f', {len(windows)} paste windows' if windows else '') + f'): {refused}. A smaller diameter= and drill=, another '
-                          'pitch=, or `e.via` by hand where it may be')
-        self.changes.append(f'+ {len(made)} via{"s" if len(made) > 1 else ""} {target.net} in {pad}' + (f'; none at {refused}' if missed else ''))
+                          (f', {len(windows)} paste windows' if windows else '') + f'): {refused}. ' + (f'{under}, ' if under else '') +
+                          'a smaller diameter= and drill=, another pitch=, or `e.via` by hand where it may be')
+        self.changes.append(f'+ {len(made)} via{"s" if len(made) > 1 else ""} {target.net} in {pad}' + (f'; none at {refused}' if missed else '') +
+                            (f': {under} has room for more' if under and missed and len(made) == 1 else '') +
+                            ('; solder runs into open holes under paste: small ones (0.2 to 0.3 mm), closed or tented on the other side, or '
+                             'filled by the fab' if in_paste else ''))
 
     def return_vias(self, *nets, within=1):
         """Where a track of these nets ('CLK*'; '*': all but supplies) changes layers and its return current planes: a via between the two planes,
