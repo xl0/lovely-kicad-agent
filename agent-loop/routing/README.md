@@ -13,6 +13,7 @@ built on it; here it is measured, on whole boards and with rules made for that. 
                                                            # has both, a part for each case (`CASES`).
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
+    $P torn_router.py NET -- ARGUMENTS OF kc               # `kc` with a router that does not know of NET at first and brings it back open: what then?
     $P test_router.py [ROUTER]                             # the router alone, no KiCad, seconds: a pad outside the outline, does it keep its time.
                                                            # After every change to router.cpp
     $P bench.py [--seconds 40] ROUTER ROUTER -- SNAPSHOT ...   # two of them on the same text: `kc route` leaves `snapshot0` with each plan

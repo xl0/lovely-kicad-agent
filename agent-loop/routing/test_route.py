@@ -118,6 +118,34 @@ class Dense(Project):
         self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
 
 
+class Fenced(Project):
+    """OLD is whole and lies in a U round a pad of A, up to the edge; B lies elsewhere. All on two layers"""
+    def __init__(self):
+        self.dir, self.errors = f'{TMP}/fenced', collections.Counter()
+        self.pro = f'{self.dir}/fenced.kicad_pro'
+        os.makedirs(self.dir)
+        pads = dict(OLD=((10, 6), (50, 6)), A=((30, 20), (30, 40)), B=((55, 20), (55, 40)))
+        number = {n: i + 1 for i, n in enumerate(pads)}
+        parts = [f'(footprint "x:P" (layer "F.Cu") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "F.Fab")) (attr smd) '
+                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
+        way, corner = [(10, 6), (10, 30), (50, 30), (50, 6)], [(5, 5), (60, 5), (60, 50), (5, 50)]
+        tracks = [f'(segment (start {a} {b}) (end {c} {d}) (width 0.2) (layer "F.Cu") (net 1))' for (a, b), (c, d) in zip(way, way[1:])]
+        edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
+        with open(f'{self.dir}/fenced.kicad_pcb', 'w') as f:
+            f.write('(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
+                    ' (44 "Edge.Cuts" user) (49 "F.Fab" user)) (setup) (net 0 "") ' + '\n'.join([*(f'(net {i} "{n}")' for n, i in number.items()), *parts, *tracks, *edge]) + ')\n')
+        with open(self.pro, 'w') as f:
+            json.dump({'net_settings': {'classes': [dict(name='Default', clearance=0.2, track_width=0.2, via_diameter=0.6, via_drill=0.3, priority=2147483647)], 'meta': {'version': 4}},
+                       'meta': {'filename': 'fenced.kicad_pro', 'version': 3}}, f)
+
+    def torn(self, *arguments):
+        """`kc route` with a router that does not know of OLD at first and brings it back open"""
+        done = subprocess.run([f'{ROOT}/skills/kicad/.venv/bin/python', f'{ROOT}/agent-loop/routing/torn_router.py', 'OLD', '--', '-p', self.pro, 'route', 'A', 'B', '--may-move', 'OLD', '--seconds', '4', *arguments],
+                              capture_output=True, text=True, env=ENV, cwd=TMP)
+        d = next(iter(re.findall(r'^(/\S+)/plan\.png$', done.stdout, re.M)), None)
+        return done.stdout + done.stderr, json.load(open(f'{d}/plan.json')) if d else None
+
+
 def servers():
     return subprocess.run(['pgrep', '-f', f'api-server --socket {PLANS}'], capture_output=True, text=True).stdout.split()
 
@@ -277,6 +305,17 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
         check(f'turned by {angle} degrees: a grid that goes between its pads, or that there is none', not code and plan and told in out, out)
         check('  and what is laid on it breaks no rule', plan and not plan['errors'], out)
     dense.kc('stop', '--discard')
+
+    fenced = Fenced()
+    fenced.kc('start', '--convert')
+    code, out, plan, _ = fenced.route('A', 'B', '--may-move', 'OLD', '--planes', 'B.Cu')
+    check('--may-move: a line that is in the way goes another way', not code and plan and not plan['open'] and plan['removed'], out)
+    out, plan = fenced.torn('--planes', 'B.Cu')
+    check('if the new way tears one that was whole: it stays, and only what would have cost it goes back, told by name', plan and not plan['removed'] and plan['nets']['A'] == [1, 1] and plan['nets']['B'] == [1, 0]
+          and not plan['nets'].get('OLD', [0, 0])[1] and 'it would have cost OLD a line that is joined now' in out, out)
+    out, plan = fenced.torn()
+    check('  what went back is tried once more in the room that is left', plan and not plan['open'] and not plan['removed'] and not plan['errors'], out)
+    fenced.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')

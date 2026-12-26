@@ -20,7 +20,7 @@ A plan that leaves lines open which are joined now is refused too, by name; `--a
     kc route --all --seconds 120          # all that is open
     kc route SDA SCL --again              # take up what they have and lay it anew; locked and grouped tracks stay;
                                           # what finds no way again is left as it was ("NO BETTER WAY")
-    kc route CLK --may-move 'GPIO*'       # these may be laid another way if CLK needs the room
+    kc route CLK --may-move 'GPIO*'       # these may be laid another way if CLK needs the room; none of them comes out of it torn
     kc route --all --pairs                # differential pairs too, side by side
     kc route --plans                      # they go after a day; --drop N, or all
 
@@ -49,6 +49,8 @@ The answer says which, and how much went there all the same.
 
 - `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.
   "no way through, even across the other new lines": something fixed is in the way, more time won't help.
+- `it would have cost X a line that is joined now`: with `--may-move`, X found no way back, so it stays as it was, and what stood in its room went back.
+  The rest of the plan holds. `NOTHING GAINED`: no line found a way; nothing is moved then.
 - Differential pairs are left alone and named, unless you say `--pairs`. Nets that are only named like one (`VIN+`, `VIN-`): `--single 'VIN*'`.
 - `--pairs`: the pairs first, side by side, then the rest around them. A pair that is in the way of other lines is taken up and laid again
   elsewhere, a few rounds at most; `NO WAY FOUND` names those that it did not work out for. Skew is told but not evened out. Takes some

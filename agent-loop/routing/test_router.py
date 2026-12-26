@@ -74,6 +74,8 @@ def laid_already():
     text += ['laid 1 2 ' + ' '.join(str(v if k % 3 == 2 else v * 10) for k, v in enumerate(w)) for w in way]
     code, _, _, told = run(text, 'gentle=1', 'seconds=0', 'tidy=0', 'polish=0')
     check('a line that hops over an inner layer is whole: it stays', not code and '1 nets stay as they were, 1 to lay' in told, told)
+    code, _, result, _ = run([x for x in text if not x.startswith('laid 1 2 80 50 1')], 'gentle=1', 'seconds=0', 'tidy=0', 'polish=0')
+    check('  one that lacks a piece is told, and as open if there is no time for it', not code and {w[1] for w in result if w[0] == 'open'} == {'1', '2'} and ['unfit', '1'] in result, result)
 
 
 def in_time():

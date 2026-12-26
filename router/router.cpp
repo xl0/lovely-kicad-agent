@@ -39,6 +39,7 @@
 //   laid ...                          for the next snapshot
 //   open NET LINES no-way|no-room|no-time X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
 //                                  no-time: not looked for to the end
+//   unfit NET                         what was `laid` of it does not fit past what is fixed, or does not join it: it was laid anew
 //   clash X Y NAME NAME ...           there the first had no room, as the others wanted it too
 //   crossed GROUP X Y NAME ...        the group has to go, for these nets; X Y: a place of the first one
 //   vias NET HAS LEAST MM             with the others as they lie the net could do with LEAST vias, and MM more of track
@@ -973,7 +974,7 @@ int main( int argc, char** argv )
     ostringstream clashes;   // where room was short to the end
     double pres = P["pres"]; int it = 0; double searching = 0, said = 0;
     // What was laid before and still leads from one end to the other past all that is fixed stays, till others need the room
-    vector<int> fresh; int kept = 0;
+    vector<int> fresh; int kept = 0; ostringstream unfit;
     for( auto& [i, corners] : laid )
     {
         Path p; bool ok = true; Net& n = nets[i]; auto [x, y, l] = corners[0];
@@ -1003,7 +1004,7 @@ int main( int argc, char** argv )
             if( j && n.paths[k].states[j - 1] / NXY != s / NXY ) for( int l = 0; l < NL; l++ ) put( s % NXY + l * NXY, n.terms.size() + k );   // a via is on all layers
         }
         bool whole = true; for( size_t k = 1; k < n.terms.size(); k++ ) whole &= top( k ) == top( 0 );
-        if( !whole ) fresh.push_back( i ); else { mark( n ); kept++; }
+        if( !whole ) { n.paths.clear(); fresh.push_back( i ); unfit << "unfit " << n.id << "\n"; } else { mark( n ); kept++; }
     }
     if( talk && !laid.empty() ) cerr << kept << " nets stay as they were, " << fresh.size() << " to lay\n";
     const bool gentle = P["gentle"] > 0;   // no negotiation: what finds no room at once makes some in the tidy pass, by few others giving way
@@ -1314,7 +1315,7 @@ int main( int argc, char** argv )
         const int c = classes[n.cls].in[place]; lies.push_back( { n.id, l, c, classes[c].wide[l] / 2, { at( S[i] ), at( S[j] ) } } ); i = j;
     }
     ofstream o( argv[2] ); o.precision( 10 );
-    o << crossed.str() << clashes.str() << necks.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
+    o << crossed.str() << clashes.str() << unfit.str() << necks.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
     for( int i : order )
     {

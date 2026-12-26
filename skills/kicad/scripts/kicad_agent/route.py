@@ -513,23 +513,6 @@ def lay_open(c, a, d):
     told += fits
     job = lambda gone=(), nets=None, near=False, **more: snapshot(api, step, planes, names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, **more)
 
-    errors_before, before = judged(board), copper(api)
-    if bad := [m for ms in errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
-        raise Problem(f'the board outline is malformed ({bad[0].description} at {bad[0].position.x_nm / 1e6:.2f},{bad[0].position.y_nm / 1e6:.2f}): a plan on it '
-                      'would be checked against nothing. Mend it first, `kc drc` says where')
-    gone, laid = free(api, names | of_pairs, within) if a.again else set(), []
-    if give:
-        may = free(api, give)
-        give -= {x.net.name for i, x in before.items() if x.net.name in give and i not in may}
-        laid = as_laid(api, give, job(gone)[0][:4000])
-        give = {n for n, _ in laid}
-        gone |= free(api, give)
-
-    # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
-    # tried again: the first round's copper is fixed then
-    stuck, rivals, spare = {}, collections.defaultdict(set), []
-    late, unasked = set(), 0  # nets whose turn did not come, and how many were not asked if they can do with fewer vias
-
     def search(k, text, share, seeds, *more, aside=()):
         """aside: nets that take part, but what is laid of them is left away again"""
         result = router(d, k, text, [f'seconds={0.7 * share:.0f}', f'tidy={0.2 * share:.0f}', f'via={VIA * via:g}', f'paste={PASTE}', f'better={BETTER}', *more], a.threads, seeds)
@@ -540,6 +523,28 @@ def lay_open(c, a, d):
             with open(f'{d}/result{k}', 'w') as f:
                 f.writelines(' '.join(w) + '\n' for w in result)
         return result
+
+    errors_before, before = judged(board), copper(api)
+    if bad := [m for ms in errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
+        raise Problem(f'the board outline is malformed ({bad[0].description} at {bad[0].position.x_nm / 1e6:.2f},{bad[0].position.y_nm / 1e6:.2f}): a plan on it '
+                      'would be checked against nothing. Mend it first, `kc drc` says where')
+    gone, laid = free(api, names | of_pairs, within) if a.again else set(), []
+    if give:
+        may = free(api, give)
+        give -= {x.net.name for i, x in before.items() if x.net.name in give and i not in may}
+        laid = as_laid(api, give, job(gone)[0][:4000])
+        # Those that the router can't take as they lie stay where they are: it would have to find another way for them, and might not
+        text, numbers, _ = job(gone | free(api, {n for n, _ in laid}), names - of_groups | {n for n, _ in laid})
+        text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
+        unfit = {numbers[int(w[1])] for w in search('fit', text, 0, 1, 'gentle=1', 'tidy=0', 'polish=0') if w[0] == 'unfit'}
+        laid = [(n, x) for n, x in laid if n not in unfit]
+        give = {n for n, _ in laid}
+        gone |= free(api, give)
+
+    # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
+    # tried again: the first round's copper is fixed then
+    stuck, rivals, spare = {}, collections.defaultdict(set), []
+    late, unasked = set(), 0  # nets whose turn did not come, and how many were not asked if they can do with fewer vias
 
     def heed(result, numbers):
         """Why lines stayed open, and where vias could be spared"""
@@ -554,13 +559,13 @@ def lay_open(c, a, d):
             elif w[0] == 'vias' and int(w[3]) < int(w[2]):
                 spare.append((float(w[4]), numbers[int(w[1])], int(w[2]), int(w[3])))
 
-    def back(nets=None):
-        """Undoes what was laid, of these nets or all"""
+    def back(nets=None, to=before):
+        """The copper as it was, of these nets or all; `to`: as `copper` told it"""
         now = copper(api)
         ours = lambda x: nets is None or x.net.name in nets
-        changed = {i for i, x in now.items() if i in before and x.net.name != before[i].net.name}
-        api.remove_items([x for i, x in now.items() if i in changed or i not in before and ours(x)])
-        api.create_items([x for i, x in before.items() if i in changed or i not in now and ours(x)])
+        changed = {i for i, x in now.items() if i in to and x.net.name != to[i].net.name}
+        api.remove_items([x for i, x in now.items() if i in changed or i not in to and ours(x)])
+        api.create_items([x for i, x in to.items() if i in changed or i not in now and ours(x)])
         refill(api)
 
     # Open nets with a zone that are not asked for: their pads still need a via, and new lines may close them in
@@ -698,26 +703,68 @@ def lay_open(c, a, d):
                 ended[x.net.name] += x.length() / MM
         gone, laid = set(), []
 
-    # What was joined and is not any more goes back to where it was; if that does not go with the rest that is new, all does
-    def worse():
-        return {n for n, k in collections.Counter(e.net.name for e in ratsnest(api)).items() if k > was_open[n]}
+    # What was joined and is not any more goes back to where it was, and with it what is new and can't be there then: `cost` says for whom.
+    # Then what is open is tried once more in the room that this leaves
+    def torn():
+        """Open lines that were joined: [(net, edge)]"""
+        now, out = collections.Counter(), []
+        for e in ratsnest(api):
+            now[e.net.name] += 1
+            if now[e.net.name] > was_open[e.net.name]:
+                out.append((e.net.name, e))
+        return out
 
-    kept = set()
-    lost, now = worse(), copper(api)
-    if lost and any(i not in now for i in before):
+    def in_the_way(known):
+        """[(net of what is new, the net that it costs something)], as the board is now"""
+        now, out = copper(api), []
+        for i, x in now.items():  # a loose track gets the net of what touches it
+            if i in before and x.net.name != before[i].net.name:
+                out.append((x.net.name, before[i].net.name))
+        for key, ms in judged(board).items():
+            if len(ms) > known[key]:
+                fresh, old = ({now[i].net.name for i in key[2] if i in now and (i in before) == there} for there in (False, True))
+                out += [(n, next(iter(old - {n}), n)) for n in fresh]
+        for net, e in torn():
+            if net in poured:  # a zone cut in two: by what is new and nearest
+                ends = [(p.position.x_nm / MM, p.position.y_nm / MM) for p in (e.start, e.end)]
+                near = [(min(math.dist(p, q) for p in along(x) for q in ends), x.net.name) for i, x in now.items() if i not in before and x.net.name != net]
+                out += [(n, net) for _, n in sorted(near)[:1]]
+        return out
+
+    kept, cost = set(), {}
+    with_twin = lambda nets: nets | {n for p in pairs if nets & set(p) for n in p}
+    if torn() and any(i not in copper(api) for i in before):
         known = collections.Counter({key: len(ms) for key, ms in errors_before.items()}) | collections.Counter({key: len(ms) for key, ms in judged(board).items()})
-        kept = {n for n in lost if any(x.net.name == n for i, x in before.items() if i not in now)}
-        kept |= {n for p in pairs if kept & set(p) for n in p}
-        lost = collections.Counter(e.net.name for e in ratsnest(api))
-        if kept:
+        lost = collections.Counter(n for n, _ in torn())
+        more = with_twin({x.net.name for i, x in before.items() if i not in copper(api)} & set(lost))
+        while more:
+            kept |= more
             back(kept)
-        if not kept or worse() or collections.Counter({key: len(ms) for key, ms in judged(board).items()}) - known or \
-                any(x.net.name != before[i].net.name for i, x in copper(api).items() if i in before):
-            kept = {x.net.name for i, x in copper(api).items() if i not in before} | {x.net.name for i, x in before.items() if i not in now} | kept
+            found = [(n, of) for n, of in in_the_way(known) if n not in kept]
+            for n, of in found:
+                cost.setdefault(n, of)
+            more = with_twin({n for n, _ in found} | {n for n, _ in torn() if any(x.net.name == n for i, x in before.items() if i not in copper(api))}) - kept
+        if torn() or in_the_way(known):
+            kept = {x.net.name for i, x in copper(api).items() if i not in before} | {x.net.name for i, x in before.items() if i not in copper(api)} | kept
             back()
-        told.append(f'NO BETTER WAY, so left as they were: {some(sorted(kept & (names | of_pairs | give)))}. The new way left lines open that are joined now: ' +
-                    some(f'{n} ({lost[n] - was_open[n]})' for n in sorted(lost) if lost[n] > was_open[n]))
+        elif a.may_move and any(was_open[e.net.name] for e in ratsnest(api) if e.net.name in names):
+            state, stay = copper(api), kept - names
+            gone, laid = set(), as_laid(api, (names | give) - stay, job()[0][:4000])
+            gone, todo = free(api, {n for n, _ in laid}), names | {n for n, _ in laid}
+            stuck.clear()
+            result, numbers, *_ = once('again')
+            if torn() or in_the_way(known):
+                back(to=state)
+            else:
+                heed(result, numbers)
+                cost = {n: of for n, of in cost.items() if n in {e.net.name for e in ratsnest(api)}}
+                kept -= {x.net.name for i, x in copper(api).items() if i not in before}
+        told.append(f'NO BETTER WAY, so left as they were: {some(sorted(kept & (names | of_pairs | give) - {n for n in names if was_open[n]}))}. The new way left lines open that are joined now: ' +
+                    some(f'{n} ({k})' for n, k in sorted(lost.items())))
         ended = {n: mm for n, mm in ended.items() if n not in kept}
+    if give and names <= {e.net.name for e in ratsnest(api)} and len(ratsnest(api)) >= sum(was_open.values()):
+        back()
+        told.append('NOTHING GAINED, so nothing is moved')
 
     # In other nets the router joins what it takes for cut off from a zone. KiCad's filling is finer: what holds without that goes again
     joins = collections.defaultdict(list)
@@ -746,8 +793,11 @@ def lay_open(c, a, d):
     wanted = sum(1 for e in edges if e.net.name in names)
     lines_left = sum(still[n] for n in names)
     straight = sum(e.length.value_nm for e in edges if e.net.name in names) / MM
+    dear = {n: of for n, of in cost.items() if n in names and still[n] and n not in of_pairs}
     lines = [f'{len(names)} net{"s" * (len(names) > 1)}, ' + (f'{wanted} lines: {max(wanted - lines_left, 0)} laid, {lines_left} open' if wanted else f'laid again, {lines_left} open') +
              f'. {sum(t.length() for t in tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
+    if dear:
+        lines.append(f'{len(dear)} of these nets stay open, as they would have cost others a line that is joined now: {some(sorted(set(dear.values())))}')
     label = {p.id: str(p) for p in pads}
     is_open = [e for e in left if e.net.name in names and e.net.name not in of_pairs]
     if within:
@@ -756,7 +806,7 @@ def lay_open(c, a, d):
             lines.append(f'{len(out)} of the open lines lead out of the area')
         is_open = [e for e in is_open if ends_in(e)]
     for e in is_open[:FEW]:
-        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, e.net.name in kept, e.net.name in poured))
+        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, cost.get(e.net.name, e.net.name if e.net.name in kept else ''), e.net.name in poured))
     if len(is_open) > FEW:
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
     if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:
@@ -797,7 +847,7 @@ def lay_open(c, a, d):
     if moved := sorted({x.net.name for x in removed} & give):
         lines.append(f'moved to make room: {some(moved)}')
     if a.may_move and (fixed := sorted(matching(a.may_move, every) - names - give - {n for n in every if n not in {x.net.name for x in before.values()}})):
-        lines.append(f'could not be moved (locked, grouped, or not on the router\'s grid of {step:.4g} mm): {some(fixed, 8)}')
+        lines.append(f'could not be moved (locked, grouped, or not on the router\'s grid of {step:.4g} mm, or too near to something as they lie): {some(fixed, 8)}')
     zones = [z for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name]
     for n in sorted(names & poured):
         own = [x for x in new if x.net.name == n]
@@ -867,16 +917,18 @@ def wrong_in(markers):
 
 def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone):
     """An open line and what stands in its way, in words. stuck: (whether no way was found even across other lines, places where searches
-    began in vain). late: whether its turn did not come. rivals: nets that wanted the same room. back: whether what was laid of the net was taken back. zone: whether it has one"""
+    began in vain). late: whether its turn did not come. rivals: nets that wanted the same room. back: the net that it would have cost a line,
+    for which what was laid of it was taken back; itself, if it is not known. zone: whether it has one"""
     at = lambda p: (p.x_nm / MM, p.y_nm / MM)
     end = lambda e: label.get(e.item.value) or '{:.2f},{:.2f}'.format(*at(e.position))
     text = f'{edge.net.name} from {end(edge.start)} to {end(edge.end)}: '
     if not stuck and late:
         return text + 'not looked for to the end'
     if not stuck:
-        return text + ('laid, but it went back with the rest: NO BETTER WAY, below' if back else 'laid, but KiCad does not take it for joined' + ': the zone does not reach it' * zone)
+        return text + (('laid, but it went back' + (f': it would have cost {back} a line that is joined now' if back != edge.net.name else ' with the rest: NO BETTER WAY, below')) if back else 'laid, but KiCad does not take it for joined' + ': the zone does not reach it' * zone)
     no_way, places = stuck
-    text += 'what was laid of the net went back with the rest (NO BETTER WAY, below). ' * back
+    if back:
+        text += f'it would have cost {back} a line that is joined now, and no other way was found: ' if back != edge.net.name else 'what was laid of the net went back (NO BETTER WAY, below). '
     text += 'no way through, even across the other new lines' if no_way else 'other lines took the room' + (f': {some(sorted(rivals), 6)}' if rivals else '')
     if not places:
         return text

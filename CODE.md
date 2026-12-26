@@ -103,8 +103,9 @@
     not come is `no-time`, tried again in the next round and told. A search that gets long looks back from its goal (`shutIn`): a pad
     that is shut in shows after some thousand cells, not after all of the board's.
     Vias are moved off pads with solder paste (`toll`) only after all is laid: from the start that cost lines on dense boards.
-    No custom rule ends a plan: what the router can't go by is named and left to the DRC on the copy. Where the new way joins less
-    than there was, what was there is put back; `--apply` refuses a plan that leaves joined lines open, unless `--anyway`.
+    No custom rule ends a plan: what the router can't go by is named and left to the DRC on the copy. Lines that may move, but don't fit
+    the router's map as they lie (`unfit`), are left alone. Where the new way tears a line that was whole, that is put back, and with it only
+    what can't lie beside it (`in_the_way`, `cost`); what is open then gets one more search in the room that is left. `--apply` refuses a plan that leaves joined lines open, unless `--anyway`.
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
     then, it is tried on a fresh copy first. A via that it takes up is sent as KiCad has it now if it is still the same
     (`what_it_is`): the plan's was read from a file, which lacks some of what KiCad keeps of one made through the API.
