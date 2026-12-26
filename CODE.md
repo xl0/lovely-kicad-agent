@@ -148,6 +148,7 @@
   - For what is printed, placed and soldered `read.py` works out per pad: mm² of copper and paste (margins of pad, footprint, board; paste openings of their own),
     the hole nearest to its mask opening, and for ground the nearest via **in the same piece of copper on its side** (a straight line crosses gaps in the fill).
     `geometry.py` has the areas and distances. Custom rules are not asked. `screws`: the copper round each mounting hole.
+    `heat` of a pad (large, in the middle of its footprint): holes in and beside it, the filled areas they reach.
   - `pins.py`: pin table of a data sheet from `pdftotext -layout`: finds the pages by names that stand beside their number, takes the package's column by
     agreement. What it can't read it prints as it stands there, never as "agrees". `--typed` compares with a table the agent typed, word for word.
     No names as text: `unread` names the pages that speak of pins and hold large pictures.

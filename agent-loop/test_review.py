@@ -300,6 +300,30 @@ def screws():
     check('a hole for a pin: not told', not told(hole({'/a': 1.1}, 'MountingHole_2mm', 2.0, value='pin 2.0'), 'head'))
 
 
+def heat():
+    """The large pad under a chip."""
+    def chip(net='GND', parts=None, board=None, **h):
+        below = solder('9', net, 0, 0, (3, 3), 9.0, 5.0, heat={'within': 0, 'beside': 0, 'drills': [], 'planes': {}, 'side': 0, 'tracks': 0} | h)
+        feet = {'U1': {'lib': 'a:b', 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [solder('1', 'VIN', 3, 0), solder('2', 'GND', 3, 1), below]}}
+        d = made(*(parts or ['U1 X | 1:VDD=VIN 2:GND=GND 9:EP=' + (net or '-')]), board={'footprints': feet, 'tracks': {'GND': {'F.Cu': {'0.2': 5}}}} | (board or {}))
+        return [i for i in checks.run(d) if i[1] == 'heat']
+    got = chip(net=None)
+    check('pad below a chip joined to nothing', [i[0] for i in got] == ['odd'] and 'joined to nothing, and nothing says' in got[0][3], got)
+    got = chip(net='unconnected-(U1-EP-Pad9)', parts=['U1 X | 1:VDD=VIN 2:GND=GND 9:EP=x'])
+    check('the same, marked as no-connect: to look up', [i[0] for i in got] == ['number'] and 'marked as no-connect' in got[0][3], got)
+    got = chip()
+    check('pad below without a via', [i[0] for i in got] == ['odd'] and 'no via in it nor within 1 mm; nothing takes' in got[0][3] and 'nothing leads to it' in got[0][3], got)
+    got = chip(within=9, drills=[0.2, 0.3], planes={'In1.Cu': 900}, side=40, tracks=2)
+    check('pad below with vias: a number', [i[0] for i in got] == ['number'] and '9 holes in it, 0 more within 1 mm (0.2, 0.3 mm); to In1.Cu 900 mm²; 40 mm²' in got[0][3], got)
+    check('vias beside it do for a chip', [i[0] for i in chip(beside=3)] == ['number'])
+    regulator = ['U1 REG | 1:IN:power_input=+5V 2:GND=GND 3:OUT:power_output=+3V3 9:EP=GND', 'U2 X | 1:VDD:power_input=+3V3 2:GND=GND']
+    got = chip(parts=regulator, beside=3)
+    check('not for a regulator, whose loss is told', [i[0] for i in got] == ['odd'] and 'no via in it, 3 within 1 mm' in got[0][3] and 'loses 1.7 V, so 1.7 W for each ampere' in got[0][3], got)
+    got = chip(parts=[*regulator, 'L1 2u2 | 1=+3V3 2=/sw'], beside=3)
+    check('no such loss where a coil is', got and 'loses' not in got[0][3], got)
+    check('nothing on vias before a track is laid', not chip(board={'tracks': {}}))
+
+
 def rails():
     """A supply in pieces: joined by 0 ohm, beads, fuses."""
     from kicad_review import __main__ as cli
@@ -533,7 +557,7 @@ def netlist(kicad_cli, sheet, t):
     return nets, {c.get('ref'): c.findtext('value') for c in x.findall('./components/comp')}
 
 
-# tiny_tapeout has none of these; put into its file: the outlines and pads of U2 moved off its origin, a via in R1.2 one without mask beside R1.1, a smaller pad at the hole MT2 and a track 2 mm from its middle, no ground via near U3
+# tiny_tapeout has none of these; put into its file: the outlines and pads of U2 moved off its origin, a via in R1.2 one without mask beside R1.1, a smaller pad at the hole MT2 and a track 2 mm from its middle, no ground via near U3, no holes under U6
 PLANTED = 'tiny_tapeout'
 
 
@@ -546,6 +570,8 @@ def plant(path, data):
     head = text.index('(at ', start) + 4  # its own place stays
     moved = re.sub(r'\((at|start|mid|end|center|xy) (-?[\d.]+) ', lambda m: f'({m[1]} {float(m[2]) + 0.9:g} ', text[head:end])
     text = text[:head] + moved + text[end:]
+    x, y = feet['U6']['at']  # the holes under it are footprints of one hole each
+    text = re.sub(r'\n\t\(footprint "[^"]*StitchingVia[^"]*".*?\n\t\)', lambda m: '' if math.dist(tuple(map(float, re.search(r'\n\t\t\(at (\S+) ([^\s)]+)', m[0]).groups())), (x, y)) < 5 else m[0], text, flags=re.S)
     x, y = feet['U3']['at']
     text = re.sub(r'\n\t\(via\n\t\t\(at (\S+) ([^)]+)\).*?\n\t\)', lambda m: '' if '(net 1)' in m[0] and math.dist((float(m[1]), float(m[2])), (x, y)) < 12 else m[0], text, flags=re.S)
     one, two = (next(q for q in feet['R1']['pads'] if q['num'] == n) for n in '12')
@@ -595,7 +621,7 @@ def demos(names):
                     check('an edit that no file has yet is seen', '123k' in got.stdout, edited.stderr + got.stdout)
                 if name.startswith(PLANTED):
                     before = design.Design(data)
-                    check('nothing of what is planted is told before', not [i for i in checks.run(before) if i[1] in ('origin', 'return', 'head') or i[1] == 'wick' and 'R1.' in i[3]])
+                    check('nothing of what is planted is told before', not [i for i in checks.run(before) if i[0] == 'odd' and i[1] in ('origin', 'return', 'head', 'heat') or i[1] == 'wick' and 'R1.' in i[3]])
                     run(kc, 'stop', '--discard')
                     plant(project + '.kicad_pcb', data)
                     started = run(kc, 'start')
@@ -604,6 +630,7 @@ def demos(names):
                     of = lambda name: [i for i in found if i[1] == name and i[0] == 'odd']
                     check('planted: origin off the middle', [i[2] for i in of('origin')] == [['U2']] and '0.90 mm' in of('origin')[0][3], started.stderr or of('origin'))
                     check('planted: no ground via near the regulator', any('U3' in i[2] for i in of('return')), of('return'))
+                    check('planted: no via under a chip', [i[2] for i in of('heat')] == [['U6']] and 'no via in it nor within 1 mm' in of('heat')[0][3], of('heat'))
                     check('planted: track under the head of a screw', len(of('head')) == 1 and 'MT2 F.Cu: ' in of('head')[0][3] and '2.0 mm' in of('head')[0][3], of('head'))
                     check('planted: via in a pad, via beside a pad', [i[2] for i in of('wick') if 'R1.2' in i[3]] == [['in_pads']] and [i[2] for i in of('wick') if 'R1.1' in i[3]] == [['beside_pads']], of('wick'))
             finally:
@@ -614,7 +641,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument('--demo', nargs='*', metavar='NAME')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), screws(), rails(), sheets(), shared(), outside(), accepted(), tables()
+    reading(), cases(), on_board(), making(), screws(), heat(), rails(), sheets(), shared(), outside(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))

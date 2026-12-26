@@ -543,7 +543,7 @@ def pads(d):
         foot = f['lib'].split(':')[-1]
         if have and lost:
             yield 'fault', 'pads', p['ref'], f'{p["value"]}: pins {", ".join(sorted(lost, key=natural)[:10])} have no pad in the footprint {foot}'
-        bare = sorted({q['num'] for q in f['pads'] if q['num'] and q['num'] not in want and not q['net']}, key=natural)
+        bare = sorted({q['num'] for q in f['pads'] if q['num'] and q['num'] not in want and not q['net'] and 'heat' not in q}, key=natural)
         if bare and p['kind'] in (*CHIP, 'Q'):
             areas = sorted(q['size'][0] * q['size'][1] for q in f['pads'])
             large = [q['num'] for q in f['pads'] if q['num'] in bare and len(f['pads']) > 6 and q['size'][0] * q['size'][1] > 4 * areas[len(areas) // 2]]
@@ -838,6 +838,53 @@ def wicks(d):
                                       + (f'; within 0.15 mm on {len(found)} such parts: {" ".join(r for _, r, *_ in sorted(found)[:12])}' if len(found) > 1 else '') + '. Must this solder stay where it is?')
 
 
+def feeding(d, p):
+    """(a chip's nets but ground, those it puts out, those behind a coil, a ferrite, 0 ohm or a resistor for measuring; whether it feeds a supply there)"""
+    mine = {q['net'] for q in p['pins'] if q['net'] and not is_ground(q['net'])}
+    out = {q['net'] for q in p['pins'] if q['net'] in mine and q['type'] == 'power_output'}
+    behind = {d.other(r, net) for net in mine if not d.supply(net) for r, _ in d.nets.get(net, [])
+              if d.parts[r]['kind'] == 'L' or net in out and (d.parts[r]['kind'] == 'FB' or d.parts[r]['kind'] == 'R' and (ohms(d.parts[r]['value']) or 0) <= 1)}
+    return mine, out, behind, any(net and (d.supply(net) or any(q['type'] == 'power_input' and r != p['ref'] for r, q in d.nets.get(net, []))) for net in out | behind)
+
+
+def burns(d, p):
+    """What a linear regulator makes to heat, in words; '' if its volts are not known, or a coil is there."""
+    mine, out, behind, gives = feeding(d, p)
+    ins = {d.volts[q['net']] for q in p['pins'] if q['net'] in d.volts and q['type'] == 'power_input' and q['net'] not in out}
+    outs = {d.volts[n] for n in out if n in d.volts}
+    if not gives or len(ins) != 1 or len(outs) != 1 or any(d.parts[r]['kind'] == 'L' for n in mine for r, _ in d.nets.get(n, [])) or (drop := ins.pop() - (gets := outs.pop())) <= 0 or gets <= 0:
+        return ''
+    amps = next((s['amps'] for n in out if 'amps' in (s := d.said(n))), None)
+    return f'. It loses {drop:g} V' + (f' at up to {amps:g} A: {drop * amps:.2g} W' if amps else f', so {drop:g} W for each ampere')
+
+
+@check
+def heat(d):
+    """The large pad under a chip: joined at all, and by how many holes to which copper."""
+    routed = d.board and any(d.board['tracks'].values())
+    on = collections.Counter(q['net'] for f in (d.board or {}).get('footprints', {}).values() for q in {(q['num'], q['net']): q for q in f['pads']}.values())
+    for p in fitted(d, *CHIP, 'Q', 'VR', 'PS'):
+        for q in d.board['footprints'].get(p['ref'], {'pads': []})['pads'] if d.board else []:
+            if not (h := q.get('heat')):
+                continue
+            pad = f'{p["value"]}: pad {q["num"]} below ({q["copper"]:.1f} mm²)'
+            if not q['net'] or on[q['net']] < 2:
+                meant = any(o['num'] == q['num'] and o['nc'] for o in p['pins'])
+                yield 'number' if meant else 'odd', 'heat', p['ref'], (f'{pad} is joined to nothing' + (', marked as no-connect' if meant else ', and nothing says that it is meant') +
+                                                                      ('. It is mostly the drain or the collector: what does the data sheet say?' if p['kind'] == 'Q' else
+                                                                       '. Most chips want it on ground, for heat, some also as their only ground; a few want it left open: what does the data sheet say?'))
+                continue
+            if not routed:
+                continue
+            took = ', '.join(f'{layer} {area} mm²' for layer, area in h['planes'].items())
+            side = f'{h["side"]} mm² of filled area on its own side' if h['side'] else 'no filled area on its own side' + ('' if h['tracks'] or h['within'] or h['beside'] else ' and no track: nothing leads to it')
+            regulator = feeding(d, p)[3]
+            holes = 'no via in it nor within 1 mm' if not h['within'] and not h['beside'] else f'{h["within"]} holes in it, {h["beside"]} more within 1 mm' + (f' ({", ".join(f"{mm:g}" for mm in h["drills"])} mm)' if h['drills'] else '')
+            bare = p['kind'] != 'Q' and (is_ground(q['net']) or d.supply(q['net'])) and not h['within'] and (regulator or not h['beside'])
+            yield 'odd' if bare else 'number', 'heat', p['ref'], (f'{pad}, on {d.name(q["net"])}: ' + ('no via in it' + (f', {h["beside"]} within 1 mm' if h['beside'] else ' nor within 1 mm') if bare else holes) +
+                                                                  f'; {f"to {took}" if took else "to no filled area on another layer" if h["within"] or h["beside"] else "nothing takes its heat to another layer"}; {side}{burns(d, p)}' + ('. What does the layout page of its data sheet show?' if bare else ''))
+
+
 @check
 def returns(d):
     """Regulators whose ground reaches the plane only a long way through the copper beside them."""
@@ -846,12 +893,8 @@ def returns(d):
     x0, y0, x1, y1 = d.board['outline'] or (0, 0, 0, 0)
     for p in fitted(d, *CHIP, 'VR', 'PS'):
         f = d.board['footprints'].get(p['ref'])
-        mine = {q['net'] for q in p['pins'] if q['net'] and not is_ground(q['net'])}
-        out = {q['net'] for q in p['pins'] if q['net'] in mine and q['type'] == 'power_output'}
-        # what it feeds: straight, or through a coil, a ferrite, a resistor of 0 ohm or for measuring
-        behind = {d.other(r, net) for net in mine if not d.supply(net) for r, _ in d.nets.get(net, [])
-                  if d.parts[r]['kind'] == 'L' or net in out and (d.parts[r]['kind'] == 'FB' or d.parts[r]['kind'] == 'R' and (ohms(d.parts[r]['value']) or 0) <= 1)}
-        if not f or not any(net and (d.supply(net) or any(q['type'] == 'power_input' and r != p['ref'] for r, q in d.nets.get(net, []))) for net in out | behind):
+        mine, _, behind, gives = feeding(d, p)
+        if not f or not gives:
             continue
         grounds = [q for q in f['pads'] if 'ground' in q]
         planes = {q['net'] for q in grounds if any(area > 0.3 * (x1 - x0) * (y1 - y0) for layer, area in d.board['zones'].get(q['net'], {}).items() if layer != ('B.Cu' if f['side'] == 'back' else 'F.Cu'))}

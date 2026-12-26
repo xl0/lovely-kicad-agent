@@ -7,7 +7,7 @@
 #             classes: {net: name}, sizes: {class: {track, clearance}},
 #             footprints: {ref: {lib, value, at, angle, side, mount: 'smd', 'th' or '', dnp, no_bom, no_pos (left out of the position file),
 #                                middles: {body, courtyard, pads: [x, y] from the footprint's origin}, spans: {the same: [width, height]}, silk: [polyline], texts,
-#                                pads: [{num, net, at, size, pin, type, hole, and of `making` below: copper, paste, via, ground}]}}
+#                                pads: [{num, net, at, size, pin, type, hole, and of `making` below: copper, paste, via, ground, heat}]}}
 #             (pads and silk: `at` on the board; silk only of footprints with two pads)
 #             screws: the mounting holes with the copper near them, see `screws` below
 #             tracks: {net: {layer: {width: length}}}, vias: {net: [[drill, count]]}, zones: {net: {layer: filled area}}}
@@ -103,7 +103,9 @@ def screws(b, parts):
 
 def making(b, parts):
     """{pad id: {copper, paste: mm² (of pads soldered with paste); via: [mm from the mask opening to the hole of the nearest via, x, y, what
-    covers it], where under 0.5; ground: mm to the nearest via or plated hole that it reaches on its side, where the net is ground}}. Paste and mask as the
+    covers it], where under 0.5; ground: mm to the nearest via or plated hole that it reaches on its side, where the net is ground; heat: of a large
+    pad in the middle of its footprint {within, beside: plated holes of its net in it and up to 1 mm from it, drills: their sizes, planes: {layer: mm² of
+    the filled area they reach on other layers}, side: mm² of the one on its own, tracks: ends in it}}}. Paste and mask as the
     pad, the footprint and the board set them; custom rules are not asked."""
     rules = b.get_design_rules().proto.rules
     board, tents = rules.solder_mask_paste, rules.via_protection
@@ -228,6 +230,48 @@ def making(b, parts):
             filled = fill == board_types_pb2.VDFM_FILLED or cap == board_types_pb2.VDCM_CAPPED or (tents.fill or tents.cap) and fill in (0, board_types_pb2.VDFM_FROM_DESIGN_RULES)
             tented = tent == board_types_pb2.SMM_MASKED or tent in (0, board_types_pb2.SMM_FROM_DESIGN_RULES) and (tents.tent_back if side == B else tents.tent_front)
             entry['via'] = [round(n[0], 3), n[1], n[2], 'filled' if filled else 'tented' if tented else 'open']
+
+    # Large pads in the middle, for heat
+    middle = []    # [(pad, side, its outline, all pads of its number)]
+    for f in parts:
+        own = [(pads[k][1], k) for k in of.get(id(f), []) if 'copper' in found.get(pads[k][1].id, {}) and pads[k][1].number]
+        if len(own) < 5:
+            continue
+        side = B if f.side == 'back' else F
+        usual = sorted(found[p.id]['copper'] for p, _ in own)[len(own) // 2]
+        x0, y0, x1, y1 = geometry.box([([p.at for p, _ in own], None)])
+        numbers = {}
+        for p, k in sorted(own, key=lambda o: -found[o[0].id]['copper']):
+            line = flat(outlines[side][k].proto.outline)
+            u0, v0, u1, v1 = geometry.box([(line, None)])
+            if p.number in numbers or found[p.id]['copper'] > 4 * usual and math.dist(p.at, ((x0 + x1) / 2, (y0 + y1) / 2)) <= max(u1 - u0, v1 - v0) / 2 + 0.1:
+                numbers.setdefault(p.number, []).append((p, line))
+        middle += [(same[0][0], side, same[0][1], same) for same in numbers.values()]
+    nets = {p.net for p, *_ in middle if p.net}
+    drilled, filled, ends = {}, {}, {}
+    for v in b.get_vias():
+        if v.net.name in nets:
+            drilled.setdefault(v.net.name, []).append((mm(v.position), v.drill_diameter / MM, v.diameter / MM, set(v.padstack.layers)))
+    for _, p, q in pads:
+        if p.net in nets and (drill := q.pad_stack.drill.diameter.x_nm):
+            drilled.setdefault(p.net, []).append((p.at, drill / MM, max(drill, *(l.size.x_nm for l in q.pad_stack.copper_layers)) / MM, None))
+    for z in b.get_zones():
+        if not z.is_rule_area() and z.net and z.net.name in nets:
+            filled.setdefault(z.net.name, []).extend((layer, points, geometry.Fill(points)) for layer, polys in z.filled_polygons.items() for points in [flat(p.outline.proto) for p in polys])
+    for t in b.get_tracks():
+        if t.net.name in nets:
+            ends.setdefault((t.net.name, t.layer), []).extend((mm(t.start), mm(t.end)))
+    for p, side, line, same in middle:
+        near = [(d, h) for h in drilled.get(p.net, []) if math.dist(h[0], p.at) < 20 and (d := geometry.distance([(l, None) for _, l in same], h[0]) - h[1] / 2) <= 1]
+        planes, own_side = {}, 0
+        for layer, points, fill in filled.get(p.net, []):
+            if layer == side:
+                own_side += geometry.area([(points, None)]) if fill.touches(line) else 0
+            elif any((layers is None or layer in layers) and fill.touches([(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)])
+                     for _, ((x, y), _, size, layers) in near for r in [size / 2]):
+                planes[layer_name(layer)] = planes.get(layer_name(layer), 0) + round(geometry.area([(points, None)]))
+        found[p.id]['heat'] = {'within': sum(d <= 0 for d, _ in near), 'beside': sum(d > 0 for d, _ in near), 'drills': sorted({round(h[1], 2) for _, h in near}), 'planes': planes,
+                               'side': round(own_side), 'tracks': sum(geometry.inside(line, e) for e in ends.get((p.net, side), []))}
     return found
 
 
