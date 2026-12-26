@@ -510,6 +510,7 @@ def fills(project):
                 now = watch.look()
                 ok(f'{where}: the {title}, opened with to_front, comes to the front', now['active'] == title and not now['state'][title], now)
             w.kicad.close_editor(SCH, force=True)
+            w.wait(lambda: not any(SHEET in t for t in w.titles()), 'the closed editor to be gone')
             watch.arrange('notes')
             opened(w.kicad, SCH, to_front=True)
             w.wait(lambda: watch.look()['active'] == SHEET, 'the editor in front', 20)
