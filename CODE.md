@@ -86,10 +86,17 @@
     `bin/kicad-router` and lays the result; `pairs.py` has KiCad lay differential pairs (`--pairs`), with a way back: the router
     names the pair in the way, which is laid again elsewhere, until two rounds gain nothing. Nets of one length (`--match`) are
     laid first, 1 mm apart, and drawn out by KiCad's `MatchLengths`.
+    Open nets with a zone that were not asked for: after the asked ones are laid, `room.py` looks for a place for a via with a straight
+    track to each of their open pads near the new lines (`in_doubt`); for those without one the router says if there is a way
+    (`shut_in`), now and as it was. On boards over `SMALL` it can't in time: there a pad without such a place before is left out.
+    If the new lines closed some in, all is laid once more with these nets taking part, and their copper left away.
+    Not from the start: that costs the others vias where nothing was wrong.
     No custom rule ends a plan: what the router can't go by is named and left to the DRC on the copy. Where the new way joins less
     than there was, what was there is put back; `--apply` refuses a plan that leaves joined lines open, unless `--anyway`.
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
-    then, it is tried on a fresh copy first. Nets of the person's copper are compared too: a loose track takes the net of what
+    then, it is tried on a fresh copy first. A via that it takes up is sent as KiCad has it now if it is still the same
+    (`what_it_is`): the plan's was read from a file, which lacks some of what KiCad keeps of one made through the API.
+    Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
 - `skills/kicad-physics/`: `kp impedance`, `kp drop`, `kp calc` (sums before layout, `calc.py`; its `narrow` is `kp drop --dt`),
   reading the board through `kc py scripts/kicad_physics/dump.py` (one JSON:

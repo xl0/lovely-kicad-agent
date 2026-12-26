@@ -848,6 +848,7 @@ int main( int argc, char** argv )
                     // Breadth first over what the narrow one may use, to the first place wide enough
                     map<Cell, Cell> from; vector<Cell> wave; const int narrow = trackMap( thin, l ), wide = trackMap( n.cls, l );
                     int x = lround( ( t.x - X0 ) / STEP ), y = lround( ( t.y - Y0 ) / STEP ); Cell q = x + y * NX, end = UINT32_MAX;
+                    if( x < 0 || y < 0 || x >= NX || y >= NY ) continue;   // a part parked beside the board
                     if( !owner[narrow][q] || owner[narrow][q] == n.id ) { from[q] = q; wave.push_back( q ); }
                     for( size_t i = 0; i < wave.size() && end == UINT32_MAX; i++ )
                     {

@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -34,6 +35,19 @@ items = [x for x in (*pcb.api.get_tracks(), *pcb.api.get_vias()) if any(fnmatch.
 pcb.api.remove_items(items)
 pcb.refill()
 print(len(items))'''
+BY_API = '''
+pads = pcb.routing(sys.argv[1])['pads']
+with pcb.edit('By hand') as e:
+    (x, y), (u, v) = pads[0].at, pads[-1].at
+    e.track(str(pads[0]), (x + 2.54, y + 1.27), layer='B.Cu'), e.via((x + 2.54, y + 1.27), net=sys.argv[1])'''
+VIAS_OF = '''
+print(*[v.id.value for v in pcb.api.get_vias() if v.net.name == sys.argv[1]])'''
+TOUCHED = '''
+*ids, by = sys.argv[1:]
+for v in pcb.api.get_vias():
+    if v.id.value in ids:
+        v.position = v.position + type(v.position).from_xy(round(float(by) * 1e6), 0)
+        pcb.api.update_items([v])'''
 LOCK = '''
 t = max((t for t in pcb.api.get_tracks() if t.net.name == sys.argv[1]), key=lambda t: t.length())
 t.locked = True
@@ -86,6 +100,15 @@ def errors(pcb):
     return collections.Counter(v['type'] for v in report['violations']), len(report['unconnected_items'])
 
 
+class Walled(Project):
+    """Of walled.py: ground pads in the middle of their supply pads"""
+    def __init__(self):
+        self.dir = f'{TMP}/walled'
+        subprocess.run([sys.executable, f'{ROOT}/agent-loop/routing/walled.py', self.dir, '--parts', '30', '--gap', '1.0'], check=True, capture_output=True)
+        self.pro = f'{self.dir}/walled.kicad_pro'
+        self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
+
+
 def servers():
     return subprocess.run(['pgrep', '-f', f'api-server --socket {PLANS}'], capture_output=True, text=True).stdout.split()
 
@@ -124,6 +147,17 @@ def main():
     found = errors(pic.pro.replace('.kicad_pro', '.kicad_pcb'))
     check('saved, KiCad\'s command line finds no error more on the board, and nothing open', not found[0] - original[0] and found[1] == original[1], f'{original}\n{found}')
     check('--apply a second time: refused', pic.kc('route', '--apply', os.path.basename(d))[0], '')
+    pic.py(UNROUTE, '/CLOCK-RB6', '/DATA-RB7')
+    pic.py(BY_API, '/CLOCK-RB6')
+    code, out, plan, d = pic.route('CLOCK-RB6', '--again')
+    ids = pic.py(VIAS_OF, '/CLOCK-RB6').split()
+    check('a plan takes up a via that a client has made', not code and plan and ids and set(ids) <= set(plan['removed']), out)
+    pic.py(TOUCHED, *ids, '0.1')
+    code, out = pic.kc('route', '--apply', os.path.basename(d))
+    check('  one that was moved since then: refused', code and 'nothing done' in out and 'position' in out, out)
+    pic.py(TOUCHED, *ids, '-0.1')
+    code, out = pic.kc('route', '--apply', os.path.basename(d))
+    check('  as it was: --apply takes it', not code and 'as the plan said' in out, out)
     pic.py(UNROUTE, '/CLOCK-RB6', '/DATA-RB7')
     check('only this user can read plans', os.stat(PLANS).st_mode & 0o777 == 0o700 and os.stat(d).st_mode & 0o777 == 0o700)
     check('no KiCad of a plan is left', not servers())
@@ -222,6 +256,16 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
     check('--width: says where it is narrower, near a pad', not code and plan and (told := re.search(r'NARROWER.* 0\.262 mm for ([\d.]+) of ([\d.]+) mm', out)) and
           float(told[1]) < 5 < float(told[2]), out)
     fire.kc('stop', '--discard')
+
+    walled = Walled()
+    walled.kc('start', '--convert')
+    code, out, plan, d = walled.route('VDD', 'CLK*', 'DATA*')
+    check('new lines that would close in ground pads leave them room, and it is told', not code and plan and not plan['open'] and 'lines of GND, still open, keep room for their vias' in out, out)
+    walled.kc('route', '--apply', os.path.basename(d))
+    check('  nothing of the ground is in that plan', walled.py("\nprint(sum(x.net.name == 'GND' for x in (*pcb.api.get_tracks(), *pcb.api.get_vias())))") == '0')
+    code, out, plan, d = walled.route('GND')
+    check('  and then all of the ground is joined', not code and plan and not plan['open'], out)
+    walled.kc('stop', '--discard')
 
 
 try:

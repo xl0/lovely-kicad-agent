@@ -12,6 +12,7 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     test_apply.py [CASE ...]                               # `kc route --apply` beside a person, in a bed of its own: 7 minutes.
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
+    $P test_parked.py [ROUTER]                            # a pad outside the outline: no KiCad, a second. After every change to router.cpp
     $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: a minute. After every
                                                            # change to the router or boardio.py: they are content with their own mistakes
     $P test_rules.py [--demo NAME] [FILE.kicad_dru ...]    # custom rules of all kinds, on a demo: does `kc route` lay it, does the DRC agree?
@@ -23,6 +24,9 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     $P lab.py batch OUT/bare OUT/B --costs In1:4,In2:3 seconds=60 tidy=15 threads=6
     $P lab.py judge OUT/B --original OUT/original --picture
     $P lab.py distance OUT/B OUT/C CLASS1 CLASS2 0.3 20 tidy=20  # what of CLASS2 runs under 0.3 mm beside CLASS1 for over 20 mm: again
+    $P walled.py OUT_DIR [--parts 48] [--gap 1.0]           # another: small parts whose supply tracks can close in their ground pads
+    $P stages.py [--skill OTHER/scripts/kc] BOARD [STAGE ...]   # `kc route` in steps on a bare board, by default the signals, then the nets with
+                                                           # zones: what is open after each, vias, length; --skill: with another kc, to compare
     $P synth.py OUT_DIR [--shuffle]                        # a board that no demo is like: many easy nets into a dense BGA
     $P areas.py OUT/bare                                   # rule areas on interf_u, to route and judge with
     $P test_job.py OUT/B OUT/J 'NET*,NET'                  # a person edits during a job; exit code 0 if all is well

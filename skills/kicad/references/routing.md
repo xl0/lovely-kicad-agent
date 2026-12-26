@@ -52,6 +52,10 @@ The answer says which, and how much went there all the same.
   minutes on a board with dozens of pairs. Not with `--may-move` or `--inside`. KiCad knows a pair by names that differ in the last P
   and N, or + and -, only: others, such as `X_H` and `X_L`, are laid as single tracks, and the answer says so.
 - A net with a zone is joined by it; it gets a via or a short track only where the zone does not reach.
+- Ground may come last: if the lines you name would close in open pads of a net with a zone, they are laid once more so that those keep
+  room for their vias ("keep room"; the search takes its seconds again then), if that leaves fewer lines open all in all. `FOR THAT`:
+  what it cost the lines you named. Those vias are not in the plan: lay that net next. `CLOSES IN`: no such way was found; then lay it
+  first, or all together. Not looked at with `--pairs` or `--match`: lay ground first there.
 - Vias: how many of them the nets could do without as the other lines lie, and for how much more track.
 - `takes up`: tracks and vias on the board that the plan replaces. `MORE THAN WAS THERE`: the old way was shorter or had fewer vias.
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.

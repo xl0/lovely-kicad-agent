@@ -15,6 +15,7 @@ import uuid
 
 from kipy.board_types import Via
 from kipy.errors import ConnectionError
+from kipy.proto.board import board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as ec
 from kipy.proto.common.types.base_types_pb2 import KIID
 
@@ -103,7 +104,7 @@ def sent(api, plan, old, new, message, step, revision=''):
     """The answer to the plan as one ApplyEdits"""
     remove, create = api.remove_command([KIID(value=i) for i in plan['removed']]), api.create_command([])
     create.items.extend(new.items)
-    read = ec.ItemsAsRead(items=old.items)
+    read = ec.ItemsAsRead(items=as_there(api, old.items))
     read.header.document.CopyFrom(api.document)
     edits = [e for e, m in ((remove, old), (create, new)) if m.items]
 
@@ -115,6 +116,24 @@ def sent(api, plan, old, new, message, step, revision=''):
         return send()
     except (ConnectionError, Busy) as e:
         raise Problem(f'{e}. Whether the plan is on the board is not known: look (`kc status`) before anything else') from None
+
+
+def what_it_is(via):
+    """What makes a via the same one: not how its message is filled"""
+    stack = via.pad_stack
+    return (via.position.x_nm, via.position.y_nm, via.net.name, via.type, via.locked, stack.type, stack.unconnected_layer_removal, stack.drill.start_layer, stack.drill.end_layer,
+            stack.drill.diameter.x_nm, *((x.layer, x.size.x_nm) for x in stack.copper_layers))
+
+
+def as_there(api, items):
+    """The items as they were read from the copy, but each via that is still the same as KiCad has it on this board. One made through the API lacks
+    what a board file does not hold either (`drill.shape`, `custom_anchor_shape`), and has it once KiCad has read it from a file: from a copy, say"""
+    now, out = {v.id.value: v for v in api.get_vias()}, []
+    for item in items:
+        via = bt.Via()
+        there = now.get(via.id.value) if item.Unpack(via) else None
+        out.append(there._as_read if there and what_it_is(there.proto) == what_it_is(via) else item)
+    return out
 
 
 def refusal(answer):
