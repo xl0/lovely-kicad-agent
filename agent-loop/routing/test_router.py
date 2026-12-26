@@ -8,6 +8,7 @@ laid: a line that lies already stays as it is, also with a hop on an inner layer
 paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
 swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
 bundle: lines side by side in a given order, where the shortest way of one would close in its neighbour.
+far: a line that goes many times its straight way is left open, what else its net has stays.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
 import os
@@ -137,6 +138,17 @@ def side_by_side():
     check('  if there is room for some only: as many as go, the others are told', not code and len(laid) == 3 and len(aside) == 3 and not laid & aside, (laid, aside))
 
 
+def detours():
+    # Two pads 2 mm apart, a wall between them: 50 mm round it. A third pad of the net hangs on the first
+    text = [*head(40, 1), 'net 1 0 ONE', 'net 2 0 TWO', pad(1, 1, 19, 5), pad(1, 2, 21, 5), pad(1, 3, 15, 5), pad(2, 1, 5, 35), pad(2, 2, 35, 35), 'obs 0 1 b 0 0 4 19.9 0 20.1 0 20.1 28 19.9 28']
+    for far, still in (0, 0), (10, 1):
+        code, _, result, told = run(text, 'seconds=2', 'tidy=1', f'far={far}')
+        one = [w for w in result if w[0] == 'track' and w[1] == '1']
+        found = [w for w in result if w[0] == 'far']
+        check(f'a line of 2 mm that goes 50 round a wall, far={far}', not code and sum(int(w[2]) for w in result if w[0] == 'open') == still and len(found) == still and f'{still} open' in told.split('polished: ')[1] and
+              (not still or max(float(w[k]) for w in one for k in (4, 6)) < 20 and one and float(found[0][2]) > 40), (found, one[:3]))
+
+
 def in_time():
     size, nets = 150, range(1, 25)
     lines = [*head(size, 6), *(f'net {n} 0 N{n}' for n in nets)]
@@ -161,6 +173,7 @@ off_the_paste()
 swapped()
 laid_already()
 side_by_side()
+detours()
 in_time()
 print(f'{failed} failed')
 sys.exit(bool(failed))

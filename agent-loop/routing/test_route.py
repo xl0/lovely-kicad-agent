@@ -140,18 +140,19 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 
 
 class Fenced(Project):
-    """OLD is whole and lies in a U round a pad of A, up to the edge; B lies elsewhere. All on two layers"""
+    """OLD is whole and lies in a U round a pad of A, up to the edge; B lies elsewhere; a long wall between the pads of C. All on two layers"""
     def __init__(self):
         self.dir, self.errors = f'{TMP}/fenced', collections.Counter()
         self.pro = f'{self.dir}/fenced.kicad_pro'
         os.makedirs(self.dir)
-        pads = dict(OLD=((10, 6), (50, 6)), A=((30, 20), (30, 40)), B=((55, 20), (55, 40)))
+        pads = dict(OLD=((10, 6), (50, 6)), A=((30, 20), (30, 40)), B=((55, 20), (55, 40)), C=((56, 44), (56, 46)))
         number = {n: i + 1 for i, n in enumerate(pads)}
         parts = [f'(footprint "x:P" (layer "F.Cu") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "F.Fab")) (attr smd) '
                  f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
         way, corner = [(10, 6), (10, 30), (50, 30), (50, 6)], [(5, 5), (60, 5), (60, 50), (5, 50)]
         tracks = [f'(segment (start {a} {b}) (end {c} {d}) (width 0.2) (layer "F.Cu") (net 1))' for (a, b), (c, d) in zip(way, way[1:])]
         tracks += [f'(segment (start {6 + .7 * (k % 30)} {42 + .7 * (k // 30)}) (end {6.4 + .7 * (k % 30)} {42 + .7 * (k // 30)}) (width 0.2) (layer "F.Cu") (net 0))' for k in range(300)]  # many, for how often they are read
+        tracks.append('(segment (start 28.5 45) (end 59.3 45) (width 0.2) (layer "F.Cu") (net 0))')
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
         with open(f'{self.dir}/fenced.kicad_pcb', 'w') as f:
             f.write('(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
@@ -411,6 +412,10 @@ with pcb.edit('Begun') as e:
     check('  KiCad is asked for the tracks some times, not once for each of them', times and int(times[1]) < 60, out)
     out, plan = fenced.torn()
     check('  what went back is tried once more in the room that is left', plan and not plan['open'] and not plan['removed'] and not plan['errors'], out)
+    code, out, plan, _ = fenced.route('C', '--planes', 'B.Cu')
+    check('a line of 2 mm that would go more than 50 is left open and told', not code and plan and plan['nets']['C'] == [1, 1] and not plan['new'] and re.search(r'a detour: 5\d mm with 0 vias for 2.0 mm', out), out)
+    code, out, plan, _ = fenced.route('C', '--planes', 'B.Cu', '--far')
+    check('  --far lays it', not code and plan and not plan['open'] and plan['new'], out)
     fenced.kc('stop', '--discard')
 
     walled = Walled()

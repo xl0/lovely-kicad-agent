@@ -93,6 +93,7 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--width', {'nargs': '+', 'default': [], 'metavar': 'NET=MM', 'help': "'+5V=0.8', if the rules allow it"}),
         ('--apart', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'SW_*,ADC_*=1.0': farther from each other than the rules ask, where there is room"}),
         ('--match', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'DQ*,DQS=0.5': one length within so many mm, by meanders"}),
+        ('--far', {**FLAG, 'help': 'lay also lines that go more than ten times their straight way, and 30 mm farther; without this they are left open and told'}),
         ('--no-keep-room', {**FLAG, 'help': "don't look whether open pads of nets with a zone still have room for their vias: quicker"}),
         ('--swap', {'nargs': '+', 'default': [], 'metavar': 'PART[:NETS][=PADS]', 'help': "the nets to lay may exchange their pads of this part, as an FPGA's balls: 'U3', 'U3:LED*=A2,B*' (and take these pads). The plan has the list"}),
         ('--fix', {'nargs': '+', 'default': [], 'metavar': 'NET|PAD', 'help': 'with --swap: nets that keep their pads, pads that keep their nets'}),

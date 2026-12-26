@@ -83,6 +83,8 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
   "no way through, even across the other new lines": something fixed is in the way, more time won't help.
 - `it would have cost X a line that is joined now`: with `--may-move`, X found no way back, so it stays as it was, and what stood in its room went back.
   The rest of the plan holds. `NOTHING GAINED`: no line found a way; nothing is moved then.
+- `left open, as the way found is a detour`: more than ten times as long as straight, and by 30 mm at least. Nobody wants such a line, and it takes others'
+  room: make room where it starts (a part, a via, a track in the way), or `--far`.
 - Differential pairs are left alone and named, unless you say `--pairs`. Nets that are only named like one (`VIN+`, `VIN-`): `--single 'VIN*'`.
 - `--pairs`: the pairs first, side by side, then the rest around them. A pair that is in the way of other lines is taken up and laid again
   elsewhere, a few rounds at most; `NO WAY FOUND` names those that it did not work out for. Skew is told but not evened out. Takes some

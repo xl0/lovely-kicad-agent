@@ -46,6 +46,7 @@
 //   laid ...                          for the next snapshot
 //   open NET LINES no-way|no-room|no-time X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
 //                                  no-time: not looked for to the end
+//   far NET MM VIAS STRAIGHT           with far=TIMES: a line whose way was longer than so many times the straight one, and by 30 mm at least: left open
 //   unfit NET                         what was `laid` of it does not fit past what is fixed, or does not join it: it was laid anew
 //   clash X Y NAME NAME ...           there the first had no room, as the others wanted it too
 //   crossed GROUP X Y NAME ...        the group has to go, for these nets; X Y: a place of the first one
@@ -111,7 +112,7 @@ vector<vector<float>> toll;   // by class and cell: what a via there costs more,
 bool tolled = false;   // not before all is laid: it is not worth a line
 bool anew = false;     // a net with zones looks for a better place for its vias that pay toll, at the price of a via in the rounds
 map<string, double> P = { { "via", 4 }, { "iters", 300 }, { "pres", 0.1 }, { "grow", 1.5 }, { "hist", 2 }, { "bend", 0.15 }, { "against", 1.25 },
-    { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "loose", 0 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 }, { "neat", 4 }, { "calm", 4 }, { "paste", 0.1 }, { "better", 0.15 } };
+    { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "loose", 0 }, { "far", 0 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 }, { "neat", 4 }, { "calm", 4 }, { "paste", 0.1 }, { "better", 0.15 } };
 
 inline double cx( int x ) { return X0 + x * STEP; }
 inline double cy( int y ) { return Y0 + y * STEP; }
@@ -1465,6 +1466,30 @@ int main( int argc, char** argv )
         }
         pourAgain();
     }
+    // A line that is laid by a way that nobody would want is better left open and told: more than `far` times as long as straight, and by 30 mm at least
+    ostringstream tooFar;
+    if( P["far"] > 0 ) for( int i : order ) if( Net& n = nets[i]; n.touched )
+    {
+        const size_t had = n.paths.size(); unmark( n );
+        erase_if( n.paths, [&]( const Path& p )
+        {
+            double mm = 0; int holes = 0; auto at = []( Cell s ) { return pair<double, double>{ cx( s % NXY % NX ), cy( s % NXY / NX ) }; };
+            for( size_t k = 1; k < p.states.size(); k++ ) if( p.states[k] / NXY != p.states[k - 1] / NXY ) holes++; else { auto [a, b] = at( p.states[k] ); auto [c, d] = at( p.states[k - 1] ); mm += hypot( a - c, b - d ); }
+            auto [a, b] = at( p.states[0] ); auto [c, d] = at( p.states.back() ); const double straight = hypot( a - c, b - d );
+            if( mm < P["far"] * straight || mm < straight + 30 ) return false;
+            tooFar << "far " << n.id << " " << mm << " " << holes << " " << straight << "\n"; return true;
+        } );
+        // What led only to such a one goes too, and then: how many pieces are left?
+        for( bool again = n.paths.size() < had; again; )
+        {
+            again = false; map<Cell, int> met;
+            for( auto& t : n.terms ) for( Cell s : t.cells ) met[s] = 2;
+            for( auto& p : n.pours ) for( Cell q : p.cells ) met[q + p.layer * NXY] = 2;
+            for( auto& p : n.paths ) for( Cell s : set<Cell>( p.states.begin(), p.states.end() ) ) met[s]++;
+            for( size_t k = 0; k < n.paths.size() && !again; k++ ) if( met[n.paths[k].states[0]] < 2 || met[n.paths[k].states.back()] < 2 ) { n.paths.erase( n.paths.begin() + k ); again = true; }
+        }
+        n.open += had - n.paths.size(); mark( n );
+    }
     len = lengthOf( vias );
     if( talk ) cerr << "polished: " << openNow() << " open, " << starved() << " starved, " << len << " mm, " << vias << " vias, " << now() << " s, " << expanded / 1000000 << " M cells\n";
 
@@ -1518,7 +1543,7 @@ int main( int argc, char** argv )
         const int c = classes[n.cls].in[place]; lies.push_back( { n.id, l, c, classes[c].wide[l] / 2, { at( S[i] ), at( S[j] ) } } ); i = j;
     }
     ofstream o( argv[2] ); o.precision( 10 );
-    o << crossed.str() << clashes.str() << unfit.str() << necks.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
+    o << crossed.str() << clashes.str() << unfit.str() << tooFar.str() << necks.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
     for( int i : order )
     {

@@ -49,6 +49,7 @@ ROOT = f'{tempfile.gettempdir()}/kicad-route-{os.getuid()}'
 KEPT = 24 * 3600  # seconds a plan is there
 STEPS, CELLS = (0.05, 0.1), 3e6  # mm, the router's grid: the finer one, which saves vias, if the board has no more cells than that
 VIA = 4  # what the router takes a via for, in mm of track
+FAR = 10  # times the straight way, and 30 mm more than it: such a line is left open
 FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that is that dear
 WAY = 3  # mm: so near to a pad a free place for its via is looked for
 MANY, NEAR = 500, 5  # open lines of nets with a zone: of more only those are heeded that end so near to a new line, mm
@@ -582,7 +583,7 @@ def lay_open(c, a, d):
 
     # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
     # tried again: the first round's copper is fixed then
-    stuck, rivals, spare = {}, collections.defaultdict(set), []
+    stuck, rivals, spare, detours = {}, collections.defaultdict(set), [], {}
     late, unasked = set(), 0  # nets whose turn did not come, and how many were not asked if they can do with fewer vias
 
     def heed(result, numbers):
@@ -593,6 +594,8 @@ def lay_open(c, a, d):
         for w in result:
             if w[0] == 'open' and w[3] != 'no-time':  # that is tried again in the next round
                 stuck.setdefault(numbers[int(w[1])], (w[3] == 'no-way', [(float(x), float(y)) for x, y in zip(w[4::2], w[5::2])]))
+            elif w[0] == 'far':
+                detours[numbers[int(w[1])]] = f'{float(w[2]):.0f} mm with {w[3]} vias for {float(w[4]):.1f} mm'
             elif w[0] == 'clash':
                 rivals[by_word[w[3]]].update(by_word[x] for x in w[4:])
             elif w[0] == 'vias' and int(w[3]) < int(w[2]):
@@ -748,7 +751,7 @@ def lay_open(c, a, d):
             text, numbers, _ = job(gone, {*todo, *aside})
             text = only_near(near, text, numbers) if aside and sum(was_open[n] for n in aside) > MANY else text
             text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
-            result = search(k, text, a.seconds / (1 if k in (0, 'free') else 4), SEEDS if k in (0, 'free') and cells(step) <= SMALL else 1, *(['gentle=1'] if laid else []), aside=aside)
+            result = search(k, text, a.seconds / (1 if k in (0, 'free') else 4), SEEDS if k in (0, 'free') and cells(step) <= SMALL else 1, *(['gentle=1'] if laid else []), *([] if a.far else [f'far={FAR}']), aside=aside)
             return result, numbers, lay(api, f'{d}/result{k}', numbers, 'Route', gone), sum(int(w[2]) for w in result if w[0] == 'open')
         t = time.time()
         result, numbers, new, opened_ = once(k)
@@ -826,6 +829,7 @@ def lay_open(c, a, d):
             gone, laid = set(), as_laid(api, (names | give) - stay, job()[0][:4000])
             gone, todo = free(api, {n for n, _ in laid}), names | {n for n, _ in laid}
             stuck.clear()
+            detours.clear()
             result, numbers, *_ = once('again')
             if torn() or in_the_way(known):
                 back(to=state)
@@ -895,7 +899,7 @@ def lay_open(c, a, d):
             lines.append(f'{len(out)} of the open lines lead out of the area')
         is_open = [e for e in is_open if ends_in(e)]
     for e in is_open[:FEW]:
-        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, cost.get(e.net.name, e.net.name if e.net.name in kept else ''), e.net.name in poured))
+        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, cost.get(e.net.name, e.net.name if e.net.name in kept else ''), e.net.name in poured, detours.get(e.net.name)))
     if len(is_open) > FEW:
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
     if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:
@@ -1022,13 +1026,16 @@ def wrong_in(markers):
     return [(kind, items, n) for (kind, items), n in out.items()]
 
 
-def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone):
+def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone, detour):
     """An open line and what stands in its way, in words. stuck: (whether no way was found even across other lines, places where searches
     began in vain). late: whether its turn did not come. rivals: nets that wanted the same room. back: the net that it would have cost a line,
-    for which what was laid of it was taken back; itself, if it is not known. zone: whether it has one"""
+    for which what was laid of it was taken back; itself, if it is not known. zone: whether it has one.
+    detour: what the way was like that was found for a line of it, and not taken"""
     at = lambda p: (p.x_nm / MM, p.y_nm / MM)
     end = lambda e: label.get(e.item.value) or '{:.2f},{:.2f}'.format(*at(e.position))
     text = f'{edge.net.name} from {end(edge.start)} to {end(edge.end)}: '
+    if detour:
+        return text + f'left open, as the way found is a detour: {detour}. Make room, or lay it so all the same with --far'
     if not stuck and late:
         return text + 'not looked for to the end'
     if not stuck:
