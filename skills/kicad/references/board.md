@@ -48,7 +48,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 - `e.return_vias`: a signal's return current runs in the nearest plane; where the signal goes to a layer with another plane of the same net, a via beside it
   joins the two. It names places without room (and how far the nearest is: `within=2`), and those between planes of two nets, where a capacitor
   belongs. `kp impedance` (kicad-physics) names the same places and prints the call. For fast nets: a slow one needs none.
-- Time, on a board of 2,500 tracks and vias without a window: `return_vias('*')` 3 s, `turn_over` 5 s; with 31,000 a minute or more.
+- Time, on a board of 2,500 tracks and vias without a window: `return_vias('*')` 3 s (72 s with 31,000), `turn_over` 5 s.
 - For more than short hops: `kc route`, [routing.md](routing.md).
 - Zones that an edit touches are filled anew in the same undo step. What else is out of date `kc drc` and `kc export gerbers`
   fill, and say so; `kc undo` takes it back with your last edit. Before a picture of the copper: `kc refill`.
