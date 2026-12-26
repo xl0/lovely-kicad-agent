@@ -1,5 +1,7 @@
 # Routing: `kc route`
 
+(Parts not placed yet, or badly: [placing.md](placing.md).)
+
 Lays the open lines of the nets you name, all at once, so that they make room for each other. It works on a copy: the open board,
 the person's too, is not touched, and unsaved edits are in the copy. You get a plan: numbers, KiCad's rule check, a picture.
 Show the person the picture and the numbers; what they agree to goes on the open board:

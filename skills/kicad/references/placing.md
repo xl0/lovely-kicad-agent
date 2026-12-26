@@ -1,0 +1,83 @@
+# Placing parts: `kc place`
+
+Finds places for the parts you name so that they can be routed. It works on a copy: the open board, the person's too, is not touched. The
+netlist says what belongs where, a search tries some hundred thousand moves, the router lays the best three tries, and the one that routes
+best is the plan: numbers, KiCad's rule check, a picture. Some tries begin from nothing, some mend what lies there: then only parts whose move gains
+something leave their place, and the tracks of the others stay. Look at the picture yourself, then show it to the person with the numbers: before and after
+side by side, what moves in green, on the back violet, with its reference. What they agree to goes on the board:
+
+    kc place --apply 3                    # all of plan 3 as one undo step: `kc undo` takes it back
+    kc place --apply 3 --but R111 'C2*'   # without these: tried on a copy first, as the others may now lie in their way
+    kc place --back 3                     # the reverse of --apply 3 where there is no undo, in a KiCad without a window: parts, texts and the tracks it took up
+    kc place --show 3                     # its places as text, and what each move is good for
+
+    kc place 'C[0-9]*' 'R[0-9]*'          # quotes: the shell must not expand the *. 'C*' would take CAN_EN1 and CON2 too
+    kc place --new                        # all that lies beside the board, as after `kc sync`
+    kc place --at U3 U7                   # the parts that belong to these by the netlist: capacitors, feedback, inductor, crystal ...
+    kc place --area 60,60,140,120         # the parts wholly in there, but for connectors, switches and test points; they stay in there
+    kc place 'C4*' --area 60,60,90,90     # these, and they go in there
+    kc place '*' --fix 'MK*' 'J*' 'U1'    # all but these. Say what is where the case or the function wants it: the netlist can't
+    kc place '*' --turn 'MK*'             # all, but the MK* keep their points and may only turn, by 90 degrees; 'MK*=45', 'MK*.3=15': about pad 3
+    kc place 'C[0-9]*' --unroute --anew   # from nothing, without regard to how they lie; the lines of their nets round them all go. Else what lies there is mended
+    kc place 'C*' 'R*' --unroute          # they have tracks already: of those that move the plan takes up what serves nothing else. Then `kc route` lays them anew
+    kc place --plans                      # they go after a day; --drop N, or all
+
+It takes `--seconds` (60) for the search, up to `--routing` (30) for the router, and that several times over with rule checks between: one to four minutes, on boards of
+more than a thousand parts over ten. More of both helps on full boards.
+Locked parts, parts in a group and what `--fix` names stay, and lights that lie on the board, unless you name them in full. No part changes its side.
+Connectors, modules with an antenna, lights and switches are for the case and the hand: place them with the person first.
+
+**A board of nothing yet** goes better in two passes, as a person does it: `kc place 'U*' 'Q*'`, look and `--apply`, then the small parts. Of three
+boards two routed better so, the crowded one with a third fewer lines open and a fifth fewer vias; a sparse one of two equal channels was better all at once.
+What comes out of nothing routes, but a person who knows the board makes a better one: in a blind comparison the person's was chosen each time. Take it as a start,
+move what looks wrong, and let `kc place` mend from there.
+
+Parts that you name are the only ones that move. `--at U3` finds out itself what belongs to U3, and brings all of that there, from wherever it lies.
+
+## Read the roles
+
+Under the numbers stands a line for each part that moves, `C106: load of Y101.2: 13.3 -> 2.1 mm`: what it was taken for, and how far its pad was and will be from
+that pin; without a pin of its own, how its nets change. That is what one decides by. Then what the parts that stay were taken for. Go through it: the netlist doesn't know that C40 is meant for
+the sensor at the far end. Where it is wrong, say so and plan again: `--near C12=U7.4 C40=MK3` (a part alone will do). "no role found" is not an
+error: such a part goes where its lines are short. `C213: lies 28 mm from VR201.5 ..., is it meant for that?` is a question: on a board that somebody placed, a part so far
+from its pin stays, until you or the person say `--near C213=VR201.5`.
+
+A capacitor from a supply to ground goes to a supply pin, the smallest first, one for each pin; one that lies at a chip already stays with that chip.
+Large ones (from 47 uF, or 30 mm2) are for all of the net and go to what feeds it: the regulator, its coil, a plug. One between two pins of the same chip goes to
+both. What hangs on a line between a plug and a chip goes to the plug, unless it lies at the chip already. Where the schematic has several sheets, the parts of one
+are drawn to its largest chip. An inductor goes to its switching pin, feedback parts to the pin that is sensitive, a series resistor to the pin that drives it, a crystal's
+capacitors to it, protection to the connector.
+
+## What repeats
+
+Chips of one footprint with the same parts round them are units: `unit: C1 R1 round MK1, the same round 207 more`. The parts lie the same
+to each chip, turned with it, so tracks can be laid once and copied ("The same group again" in [board.md](board.md)). Two or three kinds of unit
+are tried too, by the side where the lines leave, and taken only if that routes better. Where a copy meets something it is placed on its own, and named.
+The same holds for equal sheets, as the channels of a mixer: each becomes the same block.
+Chips that are to be alike need the same netlist round them: the same values and footprints at the same pins.
+
+## Fixed points, free angles
+
+Sensors at given points: `--turn 'MK*'` if their angles are free, `--fix 'MK*'` if they are given too. The point that stays is the footprint's origin or
+the pad you name (a port in the middle of a ring, say): to the nanometre. What belongs to them turns along. The angles serve the lines, with a slight liking
+for few different ones; the answer lists them by angle. Don't expect much of it: on a board of 200 sensors free angles in steps of 90 degrees saved 1 % of the
+track, and steps of 45 routed worse than fixed ones, as the search has more to try. A new angle changes the case and the assembly drawing: show the person.
+
+## Reading the answer
+
+- `AS IT LIES IS BETTER`: leave it, or name fewer parts. `FOR THE ROUTER IT IS AS GOOD AS IT LIES`: what may still speak for the plan are the loops and
+  the picture. `placed from nothing ... it came to`: a rebuild would route better, if the person wants to give up what lies there.
+- `routed as a proof`: all the copper of these nets in the end, what stays and what the router laid, beside the same as the parts lie now. `LINES STAY OPEN`:
+  the placement isn't good enough yet. More `--seconds`, a larger area, other parts named too, or another layer for tracks. **Two layers with parts packed on
+  both sides, and ground only poured between the tracks, is what it does worst**: use it for single groups (`--at`) there.
+- `takes up ...`: how many tracks and vias of which nets go, and where. Those that others use too stay.
+- `loops`: from the nearest supply pin over the capacitor and back to that chip's ground, on average and the longest, of all small capacitors named, whatever
+  they were taken for.
+- `SOLDER WOULD RUN INTO VIAS`: a pad with paste would lie on or beside the hole of a via that stays. KiCad's check is silent if both are of one net.
+- `DRC: no new error`: courtyards, distances to pads, holes, edges and keep-outs hold. The silkscreen is told apart: references move to free places beside their parts, not all find one.
+- `... have no courtyard`: KiCad's check sees nothing that lies on those. Their room was taken from the body drawn on Fab, else the silkscreen, else the pads.
+- `zones of ... were drawn for the parts as they lay`: small pours don't follow. Look, and draw them anew.
+- `the texts of C5 go aside`: references of parts that stay, where a part comes to lie on them.
+- `NO FREE PLACE FOUND`: too little room for these parts.
+- The tracks in the picture are only the proof, they are not in the plan: `kc route` after `--apply`.
+- `--apply` refuses if one of its parts was moved, locked or deleted meanwhile, or if something new lies where one is to go; then plan again.

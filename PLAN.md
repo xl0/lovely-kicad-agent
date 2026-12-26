@@ -54,6 +54,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [x] Skill on `dist/lovely-kicad`: open, look, select, edit, undo, check, sync, export. Parts are dragged with their wires in the
       schematic. Read-only and conversion as KiCad says
 - [x] Skill: `kc route`, a plan with picture and DRC first; `--apply` puts it on the board as one undo step
+- [x] Skill: `kc place`, places for parts by the netlist, routed as a proof (`router/placer.cpp`). To do: places from nothing that a person
+      would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing, swaps of equivalent pins as a suggestion
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, `lovely-kicad`, on top of the bug-fix project's `fixes`, tested as a whole before each publication (`agent-loop/all.sh`)
       Until then its new `fixes` is not merged into ours

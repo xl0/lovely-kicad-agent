@@ -1,0 +1,358 @@
+#!/usr/bin/env python3
+"""`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
+
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|plans|person|boards|bed]
+
+In KiCads without a window; bed: with a window, in a bed: one undo step"""
+import argparse
+import collections
+import glob
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument('--source', default=f'{ROOT}/kicad')
+p.add_argument('--only', choices=('paste', 'plans', 'person', 'boards', 'bed'))
+args = p.parse_args()
+TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
+ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
+os.makedirs(ENV['KICAD_CONFIG_HOME'])
+KC = f'{ROOT}/skills/kicad/scripts/kc'
+SMALL = ['C*', 'R*', '--unroute', '--seconds', '6', '--routing', '5']
+failed, opened = [], []
+
+STATE = '''
+print(json.dumps({'parts': {p.ref: (*p.at, p.angle, p.side) for p in pcb.parts()}, 'texts': {p.ref: p.text_at for p in pcb.parts()},
+                  'copper': sorted(x.id.value for x in (*pcb.api.get_tracks(), *pcb.api.get_vias())),
+                  'ends': {x.id.value: [(v.x / 1e6, v.y / 1e6) for v in ((x.start, x.end) if hasattr(x, 'start') else (x.position,))] for x in (*pcb.api.get_tracks(), *pcb.api.get_vias())}}))'''
+SOLDER = '''
+import math
+out = []
+holes = [(v.position.x / 1e6, v.position.y / 1e6, v.drill_diameter / 2e6) for v in pcb.api.get_vias()]
+for p in pcb.parts():
+    for q in p.pads:
+        layers = [str(x) for x in q.item.padstack.layers]
+        size, shape = q.item.padstack.copper_layers[0].size, q.item.padstack.copper_layers[0]
+        if p.ref not in sys.argv[1:] or q.item.padstack.drill.diameter.x:
+            continue
+        a = math.radians(p.angle + q.item.padstack.angle.degrees)
+        for x, y, r in holes:
+            dx, dy = x - q.at[0], y - q.at[1]
+            u, v = abs(dx * math.cos(a) - dy * math.sin(a)) - size.x / 2e6, abs(dx * math.sin(a) + dy * math.cos(a)) - size.y / 2e6
+            if (max(u, v) if u < 0 and v < 0 else math.hypot(max(u, 0), max(v, 0))) - r < 0.09:
+                out.append(f'{q} {x:.2f},{y:.2f}')
+print(json.dumps(out))'''
+TEXTS = '''
+from kicad_agent.placeio import Part, in_board
+from kicad_agent.board import crossing
+out, parts = [], [p for p in map(Part, pcb.api.get_footprints()) if p.body]
+mine = [p for p in parts if p.ref in sys.argv[1:] and p.item.reference_field.visible]
+for p, b in zip(mine, pcb.api.get_item_bounding_box([p.item.reference_field.text for p in mine])):
+    x0, y0, x1, y1 = b.pos.x / 1e6, b.pos.y / 1e6, (b.pos.x + b.size.x) / 1e6, (b.pos.y + b.size.y) / 1e6
+    out += [f'{p.ref} on {q.ref}' for q in parts if q is not p and q.side == p.side and crossing([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], in_board(q.item, q.body))]
+print(json.dumps(out))'''
+COVERED = '''
+from kicad_agent.placeio import Part, in_board
+from kicad_agent.board import crossing
+out, parts = [], [p for p in map(Part, pcb.api.get_footprints()) if p.body]
+others = [p for p in parts if p.ref not in sys.argv[1:] and p.item.reference_field.visible]
+for p, b in zip(others, pcb.api.get_item_bounding_box([p.item.reference_field.text for p in others])):
+    x0, y0, x1, y1 = b.pos.x / 1e6, b.pos.y / 1e6, (b.pos.x + b.size.x) / 1e6, (b.pos.y + b.size.y) / 1e6
+    out += [f'{q.ref} on the text of {p.ref}' for q in parts if q.ref in sys.argv[1:] and q.side == p.side and crossing([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], in_board(q.item, q.body))]
+print(json.dumps(out))'''
+BODIES = '''
+from kicad_agent.placeio import Part, in_board
+from kicad_agent.board import crossing
+parts = [p for p in map(Part, pcb.api.get_footprints()) if p.body]
+at = [in_board(p.item, p.body) for p in parts]
+print(json.dumps([f'{p.ref} {q.ref}' for i, p in enumerate(parts) for j, q in enumerate(parts[:i]) if p.side == q.side and crossing(at[i], at[j])]))'''
+
+
+def check(what, ok, more=''):
+    print(f'{"ok  " if ok else "FAIL"}  {what}' + (f'\n{more}' if not ok else ''), flush=True)
+    if not ok:
+        failed.append(what)
+
+
+class Project:
+    def __init__(self, demo, env=ENV):
+        self.env, self.dir = env, f'{TMP}/{demo}'
+        opened.append(self)
+        if not os.path.exists(self.dir):
+            shutil.copytree(f'{args.source}/demos/{demo}', self.dir, ignore=shutil.ignore_patterns('*.step', '*.wrl', '*-backups'))
+        self.pro = glob.glob(f'{self.dir}/*.kicad_pro')[0]
+
+    def kc(self, *arguments, text=None):
+        done = subprocess.run([KC, '-p', self.pro, *arguments], input=text, capture_output=True, text=True, env=self.env, cwd=TMP)
+        return done.returncode, done.stdout + done.stderr
+
+    def py(self, code, *arguments):
+        code, out = self.kc('py', '-', *arguments, text='import json, sys' + code)
+        assert not code, out
+        return out.strip()
+
+    def edit(self, line):
+        self.py(f"\nwith pcb.edit('x') as e:\n    {line}")
+
+    def state(self):
+        return json.loads(self.py(STATE).split('\n')[-1])
+
+    def fresh(self):
+        """The project as it was saved: without a window there is no undo"""
+        self.kc('stop', '--discard')
+        self.kc('start')
+
+    def place(self, *arguments):
+        """(exit code, what it told, plan.json, its directory)"""
+        code, out = self.kc('place', *arguments)
+        d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
+        return code, out, json.load(open(f'{d}/plan.json')) if d else None, d
+
+
+def errors(pcb):
+    """By KiCad's command line, not by the API; the silkscreen aside"""
+    subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-cli', 'pcb', 'drc', '--format', 'json', '--severity-error', '--refill-zones', '-o', f'{TMP}/drc.json', pcb],
+                   env=ENV, check=True, capture_output=True)
+    with open(f'{TMP}/drc.json') as f:
+        return collections.Counter(v['type'] for v in json.load(f)['violations'] if not v['type'].startswith('silk'))
+
+
+def plans():
+    pic = Project('pic_programmer')
+    code, out = pic.kc('start', '--convert')
+    assert not code, out
+    pic.kc('save')
+    pcb, before = pic.pro[:-3] + 'pcb', pic.state()
+    was = errors(pcb)
+    code, out, *_ = pic.place()
+    check('without parts named: says what to name', code and '--new' in out, out)
+    code, out, *_ = pic.place('C99')
+    check('a part that is not there: refused by name', code and "'C99'" in out, out)
+    code, out, *_ = pic.place('C*')
+    check('parts with tracks: refused, and says how', code and '--unroute' in out, out)
+
+    pic.edit("p = pcb.part('C2'); p.item.locked = True; e.update(p.item)")
+    before, stays = pic.state(), 'R7'
+    code, out, made, d = pic.place(*SMALL, '--anew', '--fix', stays, '--near', 'C3=U4.5')
+    check('a plan', not code and made and os.path.getsize(f'{d}/plan.png') > 10000, out)
+    check('the open board is as it was', pic.state() == before)
+    names = set(made['asked'])
+    check('what is locked or named with --fix stays', 'C2' not in names and stays not in names and 'locked, so they stay: C2' in out and {'C1', 'R1'} <= names, out)
+    check('--near is what the part is taken for', 'C3: near U4.5, as you said' in out, out)
+    check('a line for each that moves: from where to where', all(re.search(rf'^  {p["ref"]}: .*(->|by its lines)', out, re.M) for p in made['parts']), out)
+    check('each part has half a line', all(re.search(rf'^  {ref}: ', out, re.M) for ref in names), out)
+    check('the router was asked, on the board as it is too', re.search(r'routed as a proof, .*; as the parts lie now: ', out), out)
+    code, told = pic.kc('place', '--show', d.split('/')[-1])
+    check('--show: a line for each that moves', not code and all(re.search(rf'^  {ref}: from .* to ', told, re.M) for ref in (p['ref'] for p in made['parts'])), told)
+    code, told = pic.kc('place', '--apply', d.split('/')[-1])
+    after = pic.state()
+    to = {p['ref']: p['to'] for p in made['parts']}
+    check('--apply: they are where the plan has them', not code and all(max(abs(a - b) for a, b in zip(after['parts'][r][:2], to[r][:2])) < 1e-3 for r in to), told)
+    check('all others are where they were', all(after['parts'][r] == v for r, v in before['parts'].items() if r not in to))
+    check('what the plan takes up is gone, nothing else', set(before['copper']) - set(after['copper']) == set(made['removed']) and set(after['copper']) <= set(before['copper']))
+    check('a second time: refused', pic.kc('place', '--apply', d.split('/')[-1])[0])
+    code, told = pic.kc('undo')
+    check('undo without a window: says that --back is the way', code and '--back' in told, told)
+    code, told = pic.kc('place', '--back', d.split('/')[-1])
+    now = pic.state()
+    check('--back: parts, texts and copper as they were', not code and now['parts'] == before['parts'] and now['texts'] == before['texts'] and
+          sorted(map(str, now['ends'].values())) == sorted(map(str, before['ends'].values())), told)
+    check('--back a second time: refused', pic.kc('place', '--back', d.split('/')[-1])[0])
+    one = made['parts'][0]['ref']
+    code, told = pic.kc('place', '--apply', d.split('/')[-1], '--but', 'R99')
+    check('--but what the plan does not move: refused', code and pic.state()['parts'] == before['parts'], told)
+    code, told = pic.kc('place', '--apply', d.split('/')[-1], '--but', one)
+    now = pic.state()
+    check('--but one: all others go, or it says what would be in the way', now['parts'][one] == before['parts'][one] and (
+        not code and all(math.dist(now['parts'][r][:2], to[r][:2]) < 1e-3 for r in to if r != one) or code and 'would now make errors' in told and now['parts'] == before['parts']), told)
+    pic.kc('save')
+    now = errors(pcb)
+    check('KiCad\'s command line finds no new error', not now - was, f'{was}\n{now}')
+
+    # A piece of a board
+    pic.fresh()
+    area = 80, 42, 160, 134
+    code, out, made, d = pic.place('--area', ','.join(map(str, area)), '--unroute', '--anew', '--seconds', '5', '--routing', '4')
+    check('--area: the parts in there, and they stay in there', not code and made['parts'] and all(
+        area[0] <= p['to'][0] <= area[2] and area[1] <= p['to'][1] <= area[3] and area[0] <= p['was'][0] <= area[2] for p in made['parts']), out)
+    # Parts beside the board, and those of a chip
+    pic.fresh()
+    pic.edit("[e.move(r, by=(300, 0), stubs=True) for r in ('R1', 'R3', 'D9', 'R14')]")
+    code, out, made, d = pic.place('--new', '--unroute', '--seconds', '4', '--routing', '4')
+    x1, y1, x2, y2 = json.loads(pic.py('\nprint(json.dumps(pcb.outline()))'))
+    check('--new: those beside the board, and they come onto it', not code and {p['ref'] for p in made['parts']} == {'R1', 'R3', 'D9', 'R14'} and all(
+        x1 < p['to'][0] < x2 and y1 < p['to'][1] < y2 for p in made['parts']) and 'beside the board' in out, out)
+    pic.fresh()
+    code, out, made, d = pic.place('--at', 'U5', '--unroute', '--seconds', '4', '--routing', '4')
+    check('--at: what belongs to the chip', not code and 'C6' in made['asked'] and len(made['asked']) < 8 and any(p['ref'] == 'C6' for p in made['parts']), out)
+    # Silkscreen errors that the plan told of itself do not keep it off the board
+    pic.fresh()
+    pic.py('''
+from kipy.geometry import Vector2
+with pcb.edit('large') as e:
+    for p in pcb.parts():
+        p.item.reference_field.text.attributes.size = Vector2.from_xy(5000000, 5000000)
+        e.update(p.item)''')
+    code, out, made, d = pic.place('C*', 'R*', '--unroute', '--anew', '--seconds', '4', '--routing', '4')
+    pic.edit("e.note('hello', (10, 10))")  # so that the plan is tried on the board once more
+    failed_, told = pic.kc('place', '--apply', d.split('/')[-1])
+    check('silkscreen errors that the plan told of: applied', 'silkscreen only' in out and not failed_, told + out)
+    check('and it says of which parts', re.search(r'silkscreen only.*\n  [A-Z]+\d+( and [A-Z]+\d+)? \(\d+\)', out), out)
+    # Those that keep a point and turn
+    pic.fresh()
+    pads = "\nprint(json.dumps([pcb.part('U5').at, pcb.pad('U1.3').at, pcb.part('U5').angle % 90, pcb.part('U1').angle % 45]))"
+    before = json.loads(pic.py(pads))
+    code, out, made, d = pic.place('C6', 'C7', '--turn', 'U5', 'U1.3=45', '--unroute', '--seconds', '4', '--routing', '4')
+    check('--turn: says which angles', not code and len(made['asked']) == 4 and 'turned about their origin' in out and 'turned about their pad 3' in out, out)
+    told = pic.kc('place', '--apply', d.split('/')[-1])[1]
+    after = json.loads(pic.py(pads))
+    check('they keep their origin, or the pad named, and lie at a multiple of the step', all(
+        abs(a - b) < 1e-6 for one, other in zip(before[:2], after[:2]) for a, b in zip(one, other)) and not any(after[2:]), f'{before}\n{after}\n{told}')
+    check('no KiCad of a plan is left', not subprocess.run(['pgrep', '-f', f'api-server --socket {TMP}/kicad-route'], capture_output=True, text=True).stdout)
+
+
+def paste():
+    """The placer alone: a capacitor belongs to a chip's pad, and just there is a via of the same net"""
+    d = tempfile.mkdtemp(dir=TMP)
+    edges = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
+    for drill in (False, True):
+        lines = ['placement 3', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+                 'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -1 1 -1 1 1 -1 1', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1',
+                 'part 1 0 1 16 10 0 C1 1 1', 'yard 1 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', 'pad 1 1 1 -0.6 0 0.3 0.4 0 0 1', 'pad 1 0 1 0.6 0 0.3 0.4 0 0 1',
+                 'copper 1 3 0.3 11.5 10 11.5 10', *(['drill 11.5 10 0.15'] if drill else []), 'term 4 1 0 0 0']
+        with open(f'{d}/board', 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=1', 'threads=1'], capture_output=True, text=True)
+        x, y, a = map(float, next(w for w in map(str.split, open(f'{d}/out')) if w[0] == 'part')[2:5])
+        far = []
+        for px in (-0.6, 0.6):
+            c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+            dx, dy = 11.5 - (x + px * c), 10 - (y - px * s)
+            u, v = abs(dx * c - dy * s) - 0.3, abs(dx * s + dy * c) - 0.4
+            far.append((max(u, v) if u < 0 and v < 0 else math.hypot(max(u, 0), max(v, 0))) - 0.15)
+        near = math.dist((x - 0.6 * c, y + 0.6 * s), (10.7, 10))
+        if drill:
+            check('a pad with paste keeps off the hole of a via of its own net, and still lies near its pin', min(far) > 0.095 and near < 3, f'{x} {y} {a}: {far}, {near:.2f} mm\n{done.stderr}')
+        else:
+            check('(without the hole told it would lie there: the case is one)', min(far) < 0.095, f'{x} {y} {a}: {far}')
+
+
+def person():
+    """The person goes on between a plan and --apply"""
+    demo = Project('multichannel')
+    demo.kc('start', '--convert')
+    demo.kc('save')
+    code, out, made, d = demo.place(*SMALL, '--anew')
+    check('a second board: a plan', not code, out)
+    if code:
+        return
+    number, one = d.split('/')[-1], made['parts'][0]
+    others = [r for r in demo.state()['parts'] if r not in {p['ref'] for p in made['parts']}]
+    demo.edit("e.note('hello', (10, 10))")
+    code, told = demo.kc('place', '--apply', number)
+    check('something harmless changed: applied', not code, told)
+    demo.fresh()
+    demo.edit(f"e.move('{one['ref']}', by=(1, 0))")
+    before = demo.state()
+    code, told = demo.kc('place', '--apply', number)
+    check('one of its parts was moved: refused, and named', code and f'{one["ref"]} was moved' in told and 'Make the plan anew' in told and demo.state() == before, told)
+    demo.fresh()
+    demo.edit(f"e.move('{others[0]}', to=({one['to'][0]}, {one['to'][1]}))")
+    before = demo.state()
+    code, told = demo.kc('place', '--apply', number)
+    check('another part lies where one is to go: refused', code and 'would now make errors' in told and demo.state() == before, told)
+    demo.fresh()
+    demo.edit(f"p = pcb.part('{one['ref']}'); p.item.locked = True; e.update(p.item)")
+    code, told = demo.kc('place', '--apply', number)
+    check('one of its parts was locked: refused', code and 'is locked now' in told, told)
+
+
+def boards():
+    # A board whose footprints have no courtyard: KiCad's check does not see a capacitor inside a coil
+    air = Project('openair-max')
+    air.kc('start', '--convert')
+    air.kc('save')
+    before, on_others = air.state(), air.py(BODIES)
+    code, out, made, d = air.place(*(f'C{n}' for n in (23, 26, 27, 28, 29, 30, 31, *range(33, 42))), '--unroute', '--anew', '--seconds', '10', '--routing', '6')
+    check('no courtyards: the answer says so', not code and 'have no courtyard' in out, out)
+    if not code:
+        check('no false alarm about what was always there', 'ERRORS THAT WERE NOT' not in out, out)
+        code, told = air.kc('place', '--apply', d.split('/')[-1])
+        after = air.state()
+        check('no part lies on the body of another', not code and set(json.loads(air.py(BODIES))) <= set(json.loads(on_others)), told + air.py(BODIES))
+        refs = [p['ref'] for p in made['parts']]
+        solder = json.loads(air.py(SOLDER, *refs))
+        check('no solder pad on the hole of a via, or the answer says where', not solder or 'SOLDER WOULD RUN' in out, f'{solder}\n{out}')
+        crowded = re.search(r'for the text of (.*): move or hide', out)
+        on = [x for x in json.loads(air.py(TEXTS, *refs)) if x.split()[0] not in (crowded[1].split() if crowded else ())]
+        check('no reference on the body of another part, but those told', not on, f'{on}\n{out}')
+        on = json.loads(air.py(COVERED, *refs))
+        check('no part on the reference of another, but those told', not [x for x in on if x.split()[-1] not in (crowded[1].split() if crowded else ())], f'{on}\n{out}')
+        far = [x for x in made['removed'] if all(at[0] < 160 or at[1] > 80 for at in before['ends'][x])]
+        check('copper elsewhere stays', made['removed'] and len(made['removed']) < 200 and not far, f'{len(made["removed"])} go, {len(far)} of them far off')
+
+    # What of a poured net only the moved parts used goes too; zones and all others stay joined
+    hub = Project('stickhub')
+    hub.kc('start', '--convert')
+    hub.kc('save')
+    code, out, made, d = hub.place('C*', 'R*', '--unroute', '--seconds', '4', '--routing', '4')
+    figures = [tuple(map(int, x)) for x in re.findall(r'(\d+) open, \d+ mm, (\d+) vias', out)]
+    check('a full board that somebody placed well is not made worse', not code and len(figures) == 2 and figures[0][0] <= figures[1][0] and len(made['parts']) < 20, out)
+    code, out, made, d = hub.place('C*', 'R*', '--unroute', '--anew', '--seconds', '4', '--routing', '4')
+    gone = set(made['removed'])
+    moved = {p['ref'] for p in made['parts']}
+    joined = '''
+from kicad_agent.boardio import ratsnest
+gone, moved = set(GONE), set(MOVED)
+def open_lines():
+    pcb.refill()
+    return sum(e.net.name == 'GND' for e in ratsnest(pcb.api, ['GND']))
+with pcb.edit('aside') as e:
+    for r in moved: e.move(r, by=(700, 0))
+there = {x.id.value: x for x in (*pcb.api.get_tracks(), *pcb.api.get_vias())}
+stubs = [x for i, x in there.items() if i in gone and x.net.name != 'GND']
+pcb.api.remove_items(stubs)
+was = open_lines()
+ground = [x for i, x in there.items() if i in gone and x.net.name == 'GND']
+pcb.api.remove_items(ground)
+print(json.dumps([len(ground), was, open_lines()]))'''.replace('GONE', repr(sorted(gone))).replace('MOVED', repr(sorted(moved)))
+    ground, was, now = json.loads(hub.py(joined).split('\n')[-1])
+    check('ground vias and tracks that only these parts used go, and nothing else comes off', ground and now <= was, f'{ground} gone, open {was} -> {now}\n{out}')
+
+
+def bed():
+    script = f'{ROOT}/agent-loop/bed.py'
+    source = Project('multichannel')
+    out = subprocess.run([script, 'up', source.pro, '--name', 'place'], capture_output=True, text=True)
+    try:
+        copy = re.search(r'(/\S+\.kicad_pro)', out.stdout)[1]
+        kc = lambda *a, text=None: subprocess.run([script, 'run', 'place', KC, '-p', copy, *a], input=text, capture_output=True, text=True)
+        state = lambda: json.loads(kc('py', '-', text='import json, sys' + STATE).stdout.strip().split('\n')[-1])
+        before = state()
+        told = kc('place', *SMALL, '--anew').stdout
+        number = re.search(r'plan (\d+):', told)[1]
+        done = kc('place', '--apply', number)
+        check('with a window: applied', not done.returncode and state() != before, done.stdout + done.stderr)
+        kc('undo')
+        check('one undo step: all is as it was', state() == before)
+    finally:
+        subprocess.run([script, 'down', 'place'], capture_output=True)
+
+
+try:
+    for part in (paste, plans, person, boards, bed):
+        if args.only in (None, part.__name__):
+            part()
+finally:
+    for x in opened:
+        x.kc('stop', '--discard')
+    shutil.rmtree(TMP, ignore_errors=True)
+print(f'{len(failed)} failed' if failed else 'all passed')
+sys.exit(bool(failed))

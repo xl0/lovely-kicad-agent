@@ -94,6 +94,21 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: also a plan that leaves lines open which are joined now'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
+command('place', 'plan places for parts: roles from the netlist, routed as a proof, a picture. Only --apply changes the open board',
+        ('parts', {'nargs': '*', 'help': "'C*' R7 U2"}), ('--at', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'the parts that belong to these, by the netlist: U3'}),
+        ('--new', {**FLAG, 'help': 'those that lie beside the board, as after `kc sync`'}),
+        ('--area', {'help': 'x1,y1,x2,y2 in mm: the parts stay in there; without other parts named: those that lie wholly in there, but for connectors, switches and test points'}),
+        ('--fix', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': "of those, these stay: 'MK*'. Locked and grouped ones do anyway"}),
+        ('--near', {'nargs': '+', 'default': [], 'metavar': 'PART=PAD', 'help': 'C5=U3.7: belongs there, whatever the netlist says'}),
+        ('--turn', {'nargs': '+', 'default': [], 'metavar': 'PART[.PAD][=STEP]', 'help': "'MK*' MIC1.3=45: these keep their place, the origin or that pad, and may turn, in steps of 90 (or 45, 15) degrees; what belongs to them goes along"}),
+        ('--anew', {**FLAG, 'help': 'place from nothing, without regard to how the parts lie now: else what lies there is mended, unless that leaves more lines open'}),
+        ('--unroute', {**FLAG, 'help': 'take up the tracks and vias that lead to those of these parts that move, and to nothing else'}),
+        ('--seconds', {'type': int, 'default': 60, 'help': 'for the search'}), ('--routing', {'type': int, 'default': 30, 'help': 'seconds, at most, for the proof by the router'}),
+        ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
+        ('--apply', {'metavar': 'N', 'help': 'put the parts of this plan there on the open board, as one undo step'}), ('--but', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'with --apply: all but these; tried on a copy first'}),
+        ('--back', {'metavar': 'N', 'help': 'the reverse of --apply N, also without a window, where there is no undo: parts, texts, and the tracks it took up'}),
+        ('--show', {'metavar': 'N', 'help': 'the places of this plan as text: from, to, and what for'}),
+        ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
 command('undo', 'take back what the last `kc` command that changed something did; again: the one before')
 command('redo', 'the reverse of undo')
 command('save', 'write the open documents to their files, if their KiCad does not do so by itself', ('--asked', {**FLAG, 'help': 'the person said to save'}))
@@ -236,6 +251,19 @@ def run(a):
         else:
             a.line = sys.argv[1:]
             print('\n'.join(route.listed(s.project) if a.plans else route.plan(s, a)))
+    elif a.command == 'place':
+        from . import place, route
+        if a.drop:
+            route.dropped(s.project, a.drop, place.ROOT)
+        elif a.apply:
+            place.apply(s, a.apply, a.but)
+        elif a.back:
+            place.apply(s, a.back, back=True)
+        elif a.show:
+            print('\n'.join(place.shown(s, a.show)))
+        else:
+            a.line = sys.argv[1:]
+            print('\n'.join(route.listed(s.project, place.ROOT) if a.plans else place.plan(s, a)))
     elif a.command == 'rename':
         # a pad that no pin has is told each time and is no change
         ahead = facts.has_board(s) and [l for l in s.pcb.sync(dry_run=True)[0] if not l.startswith('No net found for component')]

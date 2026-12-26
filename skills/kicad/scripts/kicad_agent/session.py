@@ -664,7 +664,7 @@ class Steps:
         in one of the documents since, nothing. Returns what was done, in words."""
         word, source, target = ('redo', self.undone, self.done) if redo else ('undo', self.done, self.undone)
         if self.session.headless:
-            raise Problem('a KiCad without a window has no undo: make the reverse edit, for placed parts `e.remove([...], stubs=True)`. `kc stop --discard` drops everything since the last save')
+            raise Problem('a KiCad without a window has no undo: make the reverse edit: parts that you moved go back with `e.move`, those that `kc place` moved with `kc place --back N`; only what you added goes with `e.remove([...], stubs=True)`. `kc stop --discard` drops everything since the last save')
         documents, ours = {d.kind: d for d in self.session.opened()}, {commit for _, group in source for _, commit, _ in group}
         while source:
             process, group = source[-1]

@@ -197,3 +197,7 @@ The tests of `skills/freecad`, with FreeCAD in containers on the build host: `fr
 ## routing/
 
 A router outside KiCad, jobs beside a person, and what compares ways to route: `routing/README.md`.
+
+## placement/
+
+Places for parts: the test of `kc place`, and a lab that compares placements by routing them: `placement/README.md`.

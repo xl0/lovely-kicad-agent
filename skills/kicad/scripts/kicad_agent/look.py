@@ -9,9 +9,11 @@ import itertools
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 
 from kipy.board_jobs import PlotSettings
 from kipy.board_types import ArcTrack, Track, Via
@@ -180,6 +182,33 @@ def cut(pdf, area, width, out):
     subprocess.run(['pdftoppm', '-png', '-singlefile', '-r', f'{scale * 25.4:.4f}', '-x', str(round(area[0] * scale)), '-y',
                     str(round(area[1] * scale)), '-W', str(round(w * scale)), '-H', str(round(h * scale)), pdf, out[:-4]], check=True)
     return area, scale
+
+
+def side_by_side(pdfs, area, width, out):
+    """The same area of plots at 1:1 as one PNG, the first left of or above the second, whichever shows more, no longer than `width` pixels. Returns the
+    area, the pixels per mm, and whether they are beside each other"""
+    size = page(pdfs[0])
+    area = max(area[0], 0), max(area[1], 0), min(area[2], size[0]), min(area[3], size[1])
+    w, h, gap = area[2] - area[0], area[3] - area[1], 12
+    if w <= 0 or h <= 0:
+        raise Problem('that is outside the page')
+    beside, above = min((width - gap) / 2 / w, width / h), min(width / w, (width - gap) / 2 / h)
+    scale, pictures = max(beside, above), []
+    for pdf in pdfs:
+        raw = subprocess.run(['pdftoppm', '-singlefile', '-r', f'{scale * 25.4:.4f}', '-x', str(round(area[0] * scale)), '-y', str(round(area[1] * scale)),
+                              '-W', str(round(w * scale)), '-H', str(round(h * scale)), pdf], check=True, capture_output=True).stdout
+        _, sizes, _, pixels = raw.split(b'\n', 3)  # P6
+        n, rows = map(int, sizes.split())
+        pictures.append([pixels[3 * n * k:3 * n * (k + 1)] for k in range(rows)])
+    if beside > above:
+        rows = [(b'\0' * 3 * gap).join(x) for x in zip(*pictures)]
+    else:
+        rows = [*pictures[0], *[b'\0' * len(pictures[0][0])] * gap, *pictures[1]]
+    chunk = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    with open(out, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', len(rows[0]) // 3, len(rows), 8, 2, 0, 0, 0)) +
+                chunk(b'IDAT', zlib.compress(b''.join(b'\0' + x for x in rows))) + chunk(b'IEND', b''))
+    return area, scale, beside > above
 
 
 def page(pdf):

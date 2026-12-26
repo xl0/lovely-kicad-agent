@@ -28,11 +28,12 @@ if not os.path.exists(ROUTER) or not importlib.util.find_spec('kipy.proto.board.
                   'bin/kicad-router')
 
 from kipy.board_jobs import PlotSettings  # noqa: E402
-from kipy.board_types import ArcTrack, BoardCircle, BoardSegment, Track, Via, Zone  # noqa: E402
+from kipy.board_types import ArcTrack, BoardCircle, BoardSegment, BoardText, Track, Via, Zone  # noqa: E402
 from kipy.geometry import Vector2  # noqa: E402
 from kipy.proto.board import board_routing_pb2, board_rules_pb2, board_types_pb2 as bt  # noqa: E402
 from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
+from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlignment  # noqa: E402
 
 from .board import layer_name, on_layers, within as in_zone  # noqa: E402
 from .boardio import FILLED, MM, Rules, as_laid, bare_places, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
@@ -63,36 +64,36 @@ SEEDS, SMALL = 4, 5e6  # so many tries side by side, on boards of up to so many 
 
 # ---- the plans' files
 
-def plans(project):
-    """The directory of a project's plans. Those past their time go, of every project."""
-    os.makedirs(ROOT, 0o700, exist_ok=True)
-    s = os.lstat(ROOT)
+def plans(project, root=ROOT):
+    """The directory of a project's plans. Those past their time go, of every project. root: `kc place` has its own"""
+    os.makedirs(root, 0o700, exist_ok=True)
+    s = os.lstat(root)
     if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
-        raise Problem(f'{ROOT} is not a directory that only you can read: designs do not go there. Remove it')
-    for d in glob.glob(f'{glob.escape(ROOT)}/*/*/'):
+        raise Problem(f'{root} is not a directory that only you can read: designs do not go there. Remove it')
+    for d in glob.glob(f'{glob.escape(root)}/*/*/'):
         if os.path.getmtime(d) < time.time() - KEPT:
             shutil.rmtree(d, ignore_errors=True)
-    d = f'{ROOT}/{os.path.basename(project)[:30]}-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:6]}'
+    d = f'{root}/{os.path.basename(project)[:30]}-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:6]}'
     os.makedirs(d, exist_ok=True)
     return d
 
 
-def kept(project):
+def kept(project, root=ROOT):
     """{number: directory} of the plans that are finished"""
-    return {int(os.path.basename(os.path.dirname(p))): os.path.dirname(p) for p in sorted(glob.glob(f'{glob.escape(plans(project))}/*/plan.json'))}
+    return {int(os.path.basename(os.path.dirname(p))): os.path.dirname(p) for p in sorted(glob.glob(f'{glob.escape(plans(project, root))}/*/plan.json'))}
 
 
-def listed(project):
+def listed(project, root=ROOT):
     lines = []
-    for number, d in sorted(kept(project).items()):
+    for number, d in sorted(kept(project, root).items()):
         with open(f'{d}/plan.json') as f:
             plan = json.load(f)
         lines += [f'{time.strftime("%H:%M", time.localtime(plan["made"]))} {plan["told"][0]}', f'  {plan["command"]}', f'  {d}/plan.png']
     return lines or ['no plans']
 
 
-def dropped(project, number):
-    there = kept(project)
+def dropped(project, number, root=ROOT):
+    there = kept(project, root)
     if number != 'all' and (not number.isdigit() or int(number) not in there):
         raise Problem(f'no plan {number}; there are: {some(map(str, sorted(there))) or "none"}')
     for n, d in there.items():
@@ -101,9 +102,9 @@ def dropped(project, number):
 
 
 @contextlib.contextmanager
-def new_plan(project):
+def new_plan(project, root=ROOT):
     """(number, directory) of a new plan. If it comes to nothing, nothing of it stays."""
-    root, number = plans(project), 0
+    root, number = plans(project, root), 0
     if os.path.exists(f'{root}/last'):  # a number is not given twice, though its plan may be gone
         with open(f'{root}/last') as f:
             number = int(f.read())
@@ -157,6 +158,7 @@ def rules_of(path):
 @contextlib.contextmanager
 def opened(project, d):
     """The Session of a KiCad without a window that has the project, a copy in `d`. Its settings are there too: the person's are left alone."""
+    os.makedirs(ROOT, 0o700, exist_ok=True)
     home, socket = f'{d}/settings', f'{ROOT}/agent-{os.getpid()}.sock'  # a socket's path must be short
     colors = f'{home}/{sessions.version()}/colors'
     os.makedirs(colors)
@@ -872,6 +874,7 @@ def beside(new, items, one, other, gap):
 COLORS = {'F.Cu': ('red', (200, 0, 0)), 'B.Cu': ('blue', (0, 60, 220)), 'In1.Cu': ('green', (0, 140, 50)), 'In2.Cu': ('orange', (225, 120, 0)),
           'In3.Cu': ('purple', (150, 0, 180)), 'In4.Cu': ('turquoise', (0, 150, 160)), 'In5.Cu': ('brown', (120, 70, 20)), 'In6.Cu': ('olive', (120, 125, 0))}
 VIAS, OPEN = bt.BL_User_44, bt.BL_User_45
+OTHERS, MOVED = (bt.BL_User_10, bt.BL_User_9), (bt.BL_User_11, bt.BL_User_8)  # outlines and references of parts, front and back, for `kc place`
 
 
 def drawn_on(copper_layer):
@@ -889,15 +892,16 @@ def theme():
     rgb = lambda c: 'rgb({}, {}, {})'.format(*c)
     pale = lambda c: rgb([round(255 - (255 - x) * 0.22) for x in c])
     board = {'background': 'rgb(255, 255, 255)', 'edge_cuts': 'rgb(0, 0, 0)', 'f_mask': 'rgb(190, 190, 190)', 'b_mask': 'rgb(215, 215, 215)',
-             'f_silks': 'rgb(110, 110, 110)', 'via_hole': 'rgb(255, 255, 255)', 'user_44': 'rgb(0, 0, 0)', 'user_45': 'rgb(255, 0, 255)', 'copper': {}}
+             'f_silks': 'rgb(110, 110, 110)', 'via_hole': 'rgb(255, 255, 255)', 'user_44': 'rgb(0, 0, 0)', 'user_45': 'rgb(255, 0, 255)', 'user_10': 'rgb(120, 120, 120)', 'user_9': 'rgb(150, 140, 170)', 'user_11': 'rgb(0, 130, 60)', 'user_8': 'rgb(130, 40, 200)', 'copper': {}}
     for name in ('F.Cu', 'B.Cu', *(f'In{i}.Cu' for i in range(1, 31))):
         board['copper'][name[:-3].lower()] = pale(color(name)[1])
         board[bt.BoardLayer.Name(drawn_on(bt.BoardLayer.Value(f'BL_{name[:-3]}_Cu')))[3:].lower()] = rgb(color(name)[1])
     return {'meta': {'name': 'plan', 'version': 5}, 'board': board}
 
 
-def picture(c, new, left, names, box, out):
-    """Writes OUT.png and returns what it shows, in words. The copy gets the drawing, unsaved."""
+def drawn(c, new, left, names, out, parts=()):
+    """Writes OUT.pdf, the board at 1:1 with what is new in colour. parts: [(polygon in mm, reference, whether it moves, 1 on the back)] in place of the silkscreen. The
+    copy gets the drawing for that long, unsaved. Returns the places of what is new and open"""
     if not shutil.which('pdftoppm'):
         raise Problem('pdftoppm is missing (package poppler-utils)')
     api, shapes = c.pcb.api, []
@@ -918,22 +922,50 @@ def picture(c, new, left, names, box, out):
     missing = [e for e in left if e.net.name in names]
     for e in missing:
         segment(Vector2(e.start.position), Vector2(e.end.position), 0.15 * MM, OPEN)
+    for polygon, ref, moves, side in parts:
+        layer = (MOVED if moves else OTHERS)[side]
+        corners = [Vector2.from_xy(round(x * MM), round(y * MM)) for x, y in polygon]
+        for a, b in zip(corners, corners[1:] + corners[:1]):
+            segment(a, b, (0.12 if moves else 0.06) * MM, layer)
+        (x0, y0), (x1, y1) = (tuple(map(f, zip(*polygon))) for f in (min, max))
+        long, short = max(x1 - x0, y1 - y0), min(x1 - x0, y1 - y0)
+        height = max(0.35, min(1.6, 0.7 * short, long / len(ref)))
+        t = BoardText()
+        t.value, t.position, t.layer = ref, Vector2.from_xy(round((x0 + x1) / 2 * MM), round((y0 + y1) / 2 * MM)), layer
+        t.attributes.size, t.attributes.stroke_width, t.attributes.angle = Vector2.from_xy(round(height * MM), round(height * MM)), round(0.14 * height * MM), 90 if y1 - y0 > 1.3 * (x1 - x0) else 0
+        t.attributes.horizontal_alignment, t.attributes.vertical_alignment = HorizontalAlignment.HA_CENTER, VerticalAlignment.VA_CENTER
+        shapes.append(t)
     enabled = api.get_enabled_layers()
-    layers = sorted((x for x in enabled if layer_name(x).endswith('.Cu')), key=lambda x: (x != bt.BL_B_Cu, x == bt.BL_F_Cu, -x))  # the front last
-    own = [*map(drawn_on, layers), VIAS, OPEN]
+    layers = copper_layers(api)
+    own = [*map(drawn_on, layers), *([*OTHERS, *MOVED] if parts else []), VIAS, OPEN]
     api.set_enabled_layers(len(layers), [*(x for x in enabled if x not in layers and x not in own), *own])
-    if shapes:
-        api.create_items(shapes)
+    made = api.create_items(shapes) if shapes else []
     settings = PlotSettings()
-    settings.layers = [*layers, bt.BL_B_Mask, bt.BL_F_Mask, bt.BL_F_SilkS, *own, bt.BL_Edge_Cuts]
+    settings.layers = [*layers, bt.BL_B_Mask, bt.BL_F_Mask, *([] if parts else [bt.BL_F_SilkS]), *own, bt.BL_Edge_Cuts]
     settings.scale, settings.color_theme, settings.plot_reference_designators = 1, 'plan', True
     result = api.export_pdf(out + '.pdf', settings, single_document=False)
     if not os.path.exists(out + '.pdf'):
         raise Problem(f'KiCad exported nothing: {result.proto.message}')
-    ends = [(p.x / MM, p.y / MM) for x in new for p in ((x.position,) if isinstance(x, Via) else (x.start, x.end))] + \
+    if parts and made:
+        api.remove_items(made)
+    return [(p.x / MM, p.y / MM) for x in new for p in ((x.position,) if isinstance(x, Via) else (x.start, x.end))] + \
         [(p.position.x_nm / MM, p.position.y_nm / MM) for e in missing for p in (e.start, e.end)]
+
+
+def copper_layers(api):
+    """From the back to the front, as they are drawn"""
+    return sorted((x for x in api.get_enabled_layers() if layer_name(x).endswith('.Cu')), key=lambda x: (x != bt.BL_B_Cu, x == bt.BL_F_Cu, -x))
+
+
+def what_is_new(api, new, missing):
+    used = {layer_name(x.layer) for x in new if not isinstance(x, Via)}
+    return ', '.join([*(f'{x} {color(x)[0]}' for x in map(layer_name, reversed(copper_layers(api))) if x in used), 'vias black', *(['open lines pink'] if missing else [])]) + '; what was there is pale'
+
+
+def picture(c, new, left, names, box, out):
+    """Writes OUT.png and returns what it shows, in words"""
+    ends = drawn(c, new, left, names, out)
     shown, scale = cut(out + '.pdf', box or widened([(*p, *p) for p in ends], 3) if ends else None, 1600, out + '.png')
     os.remove(out + '.pdf')
-    used = {layer_name(x.layer) for x in new if not isinstance(x, Via)}
     return 'x {:.2f}..{:.2f}, y {:.2f}..{:.2f} mm, {:.2f} pixels per mm'.format(shown[0], shown[2], shown[1], shown[3], scale) + \
-        '. New: ' + ', '.join([*(f'{x} {color(x)[0]}' for x in map(layer_name, reversed(layers)) if x in used), 'vias black', *(['open lines pink'] if missing else [])]) + '; what was there is pale'
+        '. New: ' + what_is_new(c.pcb.api, new, any(e.net.name in names for e in left))

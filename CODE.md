@@ -105,6 +105,13 @@
     (`what_it_is`): the plan's was read from a file, which lacks some of what KiCad keeps of one made through the API.
     Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
+  - `place.py` (`kc place`) likewise plans on a copy: `placeio.py` says what each part is for (`roles`) and writes the board for
+    `bin/kicad-placer`; the best three tries are routed with `boardio.snapshot`, and the router chooses, never the placer's cost. Some tries mend the board as it
+    lies (`mends` in placer.cpp); parts whose move was good for nothing by the router's result go back (`bound`). A part that
+    lies far from the pin the netlist speaks for is asked about, not carried there (`roles`, `lying`). Copper: only what serves nothing but parts that move goes
+    (`taken_up`). A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
+    directory of their own (`place.ROOT`). `placer.cpp`: annealing on straight lines (`State`), then with each net laid on a coarse raster
+    (`Laid`); parts that belong alike to like chips share one place in the chip's frame (`Units`), so copies are exact by construction.
 - `skills/kicad-physics/`: `kp impedance`, `kp drop`, `kp calc` (sums before layout, `calc.py`; its `narrow` is `kp drop --dt`),
   reading the board through `kc py scripts/kicad_physics/dump.py` (one JSON:
   stackup, nets, tracks, vias, pads with shapes and pin types, zones, Edge.Cuts lines). numpy, scipy, pyamg only; `uv.lock` there.

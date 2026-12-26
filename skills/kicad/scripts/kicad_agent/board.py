@@ -486,39 +486,52 @@ class BoardEdit(Edit):
 
     def _free_text(self, part, field):
         """The nearest place round the part (a point, the text's middle) where a text meets no pad, courtyard or other text; None if no.
-        A text is taken as a square as wide as it is long, whichever way it turns."""
+        An aslant text is taken as a square as wide as it is long."""
         extents = self.__dict__.setdefault('_extents', {})
 
-        def square(f, at):
+        def room(o, f, at):
             t = Text(f.text.as_text().proto)  # KiCad says how big it is, in its font: the box of the text upright
             t.position, t.attributes.angle = Vector2.from_xy(0, 0), 0
             key = t.value, t.attributes.proto.SerializeToString()
             if key not in extents:
                 extents[key] = mm(self.document.session.client.get_text_extents(t).size)
-            side = max(extents[key]) + 0.1
-            return (at[0] - side / 2, at[1] - side / 2, at[0] + side / 2, at[1] + side / 2)
+            w, h = (v + 0.1 for v in extents[key])
+            turned = (o.item.orientation.degrees + f.text.attributes.angle) % 180
+            w, h = (w, h) if min(turned, 180 - turned) < 1 else (h, w) if abs(turned - 90) < 1 else (max(w, h),) * 2
+            return (at[0] - w / 2, at[1] - h / 2, at[0] + w / 2, at[1] + h / 2)
         if not hasattr(self, '_yards'):
-            self._yards = [(o.box(), o.hull()) for o in self._parts.values()]
-            self._pads = [b for o in self._parts.values() for b in
-                          [(p.at[0] - reach(p.item), p.at[1] - reach(p.item), p.at[0] + reach(p.item), p.at[1] + reach(p.item)) for p in o.pads]]
-        texts = [square(f, in_board(o.item, f.text.position)) for o in self._parts.values() for f in (o.item.reference_field, o.item.value_field)
-                 if f.visible and f is not field and f.text.value]
-        edge, (x1, y1, x2, y2) = self.document.outline(), part.box()
-        s = square(field, (0, 0))[2] * 2
+            from .placeio import Part as Body
+            self._yards = {}  # id: (on the back?, box, hull): the courtyard, or what is drawn of a part without one
+            for o in self._parts.values():
+                body = Body(o.item)
+                hull = o.hull() if body.side in body.yards or not body.body else [in_board(o.item, vec(c)) for c in body.body]
+                self._yards[o.item.id.value] = body.side, around([(*c, *c) for c in hull]), hull
+            self._pads = [(on_layers(p.item), (p.at[0] - r, p.at[1] - r, p.at[0] + r, p.at[1] + r)) for o in self._parts.values() for p in o.pads for r in (reach(p.item),)]
+        back, copper = int(part.item.layer == B_CU), part.item.layer
+        edge, (x1, y1, x2, y2) = self.document.outline(), self._yards[part.item.id.value][1]
+        w, h = (2 * v for v in room(part, field, (0, 0))[2:])
+        s = max(w, h)
+        around_it = (x1 - 1.5 - 2 * s, y1 - 1.5 - 2 * s, x2 + 1.5 + 2 * s, y2 + 1.5 + 2 * s)  # no place that is tried lies farther off
+        pads = [b for on, b in self._pads if copper in on and meet(b, around_it)]
+        yards = [(box, hull) for side, box, hull in self._yards.values() if side == back and meet(box, around_it)]
+        texts = [(o, f, in_board(o.item, f.text.position)) for o in self._parts.values() for f in (o.item.reference_field, o.item.value_field)
+                 if f.visible and f is not field and f.text.value and f.layer == field.layer]
+        texts = [b for o, f, at in texts if around_it[0] - 20 < at[0] < around_it[2] + 20 and around_it[1] - 20 < at[1] < around_it[3] + 20
+                 for b in (room(o, f, at),) if meet(b, around_it)]
         for gap in (0.1, 0.3, 0.6, 1.0):
             for side in ('top', 'bottom', 'right', 'left'):
-                length = (x2 - x1) if side in ('top', 'bottom') else (y2 - y1)
-                for k in range(int((length / 2 + s / 2) / 0.25) + 1):
+                length = (x2 - x1 + w) if side in ('top', 'bottom') else (y2 - y1 + h)
+                for k in range(int(length / 2 / 0.25) + 1):
                     for sign in ((1,) if k == 0 else (1, -1)):
                         along = sign * k * 0.25
-                        c = {'top': ((x1 + x2) / 2 + along, y1 - gap - s / 2), 'bottom': ((x1 + x2) / 2 + along, y2 + gap + s / 2),
-                             'right': (x2 + gap + s / 2, (y1 + y2) / 2 + along), 'left': (x1 - gap - s / 2, (y1 + y2) / 2 + along)}[side]
-                        b = (c[0] - s / 2, c[1] - s / 2, c[0] + s / 2, c[1] + s / 2)
+                        c = {'top': ((x1 + x2) / 2 + along, y1 - gap - h / 2), 'bottom': ((x1 + x2) / 2 + along, y2 + gap + h / 2),
+                             'right': (x2 + gap + w / 2, (y1 + y2) / 2 + along), 'left': (x1 - gap - w / 2, (y1 + y2) / 2 + along)}[side]
+                        b = (c[0] - w / 2, c[1] - h / 2, c[0] + w / 2, c[1] + h / 2)
                         if edge and not (edge[0] < b[0] and edge[1] < b[1] and b[2] < edge[2] and b[3] < edge[3]):
                             continue
                         poly = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
-                        if not any(meet(b, o) for o in self._pads) and not any(meet(b, o) for o in texts) and not any(
-                                meet(b, box) and crossing(poly, hull) for box, hull in self._yards):
+                        if not any(meet(b, o) for o in pads) and not any(meet(b, o) for o in texts) and not any(
+                                meet(b, box) and crossing(poly, hull) for box, hull in yards):
                             return (round(c[0], 3), round(c[1], 3))
         return None
 

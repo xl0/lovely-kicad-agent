@@ -5,7 +5,7 @@
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files, physics, parts, review.
+# live, files, physics, parts, review, place.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # --here, or without build/host: here, on a copy of the build, so that the next one may replace it; three suites at a time,
@@ -112,6 +112,7 @@ parts = {
     # kicad-review: what its script decides, and what it says of the demos
     'review': [('known', '$python agent-loop/test_review.py')]
               + [(n.split('/')[0].replace(' ', '-'), f'$python agent-loop/test_review.py --demo {shlex.quote(n)}') for n in literal('agent-loop/test_review.py', 'FOUND')],
+    'place': [(n, f'$python agent-loop/placement/test_place.py --only {n}') for n in choices('agent-loop/placement/test_place.py')],
 }
 for suite, ps in parts.items():
     for name, command in ps if not only or suite in only else ():
@@ -121,7 +122,7 @@ EOF
   echo "$(wc -l < "$tests.parts") parts"
   rsync -a --delete "$root/build/ctl/" "$host:$R/ctl/" && rsync -a "$tests.parts" "$host:$R/test/runs/$id/parts" || lost "sending the parts"
   tag=lovely-kicad-test:$(sha256sum "$root/build/ctl/Dockerfile.test" | cut -c 1-12)
-  touch "$logs/results"
+  : > "$logs/results"
   # A sign of life every 5 s: without it the host ends the round (test.sh)
   while echo && sleep 5; do :; done 2>/dev/null |
     $ssh "$host" "cd $S && touch ${used[*]} && CPUS=$cpus $B/ctl/test.sh $B $id $tag $B/test/runs/$id/parts ${args[*]}" |
@@ -169,6 +170,7 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
     $python "$copy" "$source" "$files"
   suite physics "$main/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4
   suite parts $python agent-loop/test_parts.py
-  suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python; } &
+  suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python
+  suite place $python agent-loop/placement/test_place.py; } &
 wait
 [ ! -e "$logs/failed" ]
