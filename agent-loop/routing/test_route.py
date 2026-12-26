@@ -133,7 +133,7 @@ def main():
     check('  and says if that is longer than what was there', ('MORE THAN WAS THERE' in out) == (now - was >= 1 or vias > old) or abs(now - was) <= 1, out)
     code, out, plan, _ = pic.route('CLOCK-RB6', 'DATA-RB7', '--may-move', '*')
     check('--may-move: the locked net is not moved', not code and plan and locked not in plan['removed'] and re.search(r'could not be moved.*VCC', out), out)
-    code, out, plan, _ = pic.route('CLOCK-RB6', '--width', 'CLOCK-RB6=0.01')
+    code, out, plan, _ = pic.route('CLOCK-RB6', '--width', 'CLOCK-RB6=0.01', '--width', 'DATA-RB7=0.5')  # the first is not forgotten
     check('a width that the rules forbid: nothing laid', code and 'do not allow' in out and not plan, out)
     code, out, plan, blank = pic.route('CLOCK-RB6', '--area', '10,10,11,11', '--inside')
     check('no room: nothing laid, nothing to put on the board', not code and plan and not plan['new'] and 'Nothing was laid' in out and '--apply' not in out, out)

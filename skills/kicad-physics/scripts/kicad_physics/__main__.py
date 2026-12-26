@@ -35,10 +35,10 @@ c = commands.add_parser('drop', help='DC voltage drop and current density on one
                         description='DC voltage drop on one net from the source to each load, current density per layer, current '
                                     'per via. Source, loads and their currents come from the person.')
 c.add_argument('net', help="'+3V3'")
-c.add_argument('--source', nargs='+', required=True, metavar='PAD', help='the pads the current comes from: L701.2, or a part: U5')
-c.add_argument('--load', nargs='+', required=True, metavar='PAD=AMPS', help="J701=2.5 'U3.VDD,U3.AVDD=0.2': pads of one load "
+c.add_argument('--source', nargs='+', action='extend', required=True, metavar='PAD', help='the pads the current comes from: L701.2, or a part: U5')
+c.add_argument('--load', nargs='+', action='extend', required=True, metavar='PAD=AMPS', help="J701=2.5 'U3.VDD,U3.AVDD=0.2': pads of one load "
                "with a comma; a part name takes all its pads on the net")
-c.add_argument('--sense', nargs='+', default=[], metavar='PAD', help="where the regulator senses (its feedback's top)")
+c.add_argument('--sense', nargs='+', action='extend', default=[], metavar='PAD', help="where the regulator senses (its feedback's top)")
 c.add_argument('--temp', type=float, help='°C of the copper; default 25 (assumed)')
 c.add_argument('--plating', type=float, help='mm of copper in the vias; default 0.025 (assumed)')
 c.add_argument('--cell', type=float, metavar='MM', help='the finest cells, if it refuses for a feature finer than it can afford '

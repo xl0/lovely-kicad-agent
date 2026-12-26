@@ -26,6 +26,8 @@ def command(name, help, *arguments):
     c = commands.add_parser(name, help=help, description=help)
     c.add_argument('-p', '--project', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     for names, options in arguments:
+        if names.startswith('--') and options.get('nargs') == '+':
+            options = {'action': 'extend', **options}  # given twice: both, not the last
         c.add_argument(*names.split(), **options)
 
 

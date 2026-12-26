@@ -515,6 +515,7 @@ def use():
                         (('impedance', '--target', 'USB=90d'), 'matches no net class and no net'),
                         (('drop', 'N', '--source', 'TP1', '--load', 'TP2=0'), 'above 0'), (('drop', 'N', '--source', 'TP1', '--load', 'TP2=abc'), 'above 0'),
                         (('drop', 'N', '--source', 'TP1', '--load=TP2=-0.5'), 'above 0'),
+                        (('drop', 'N', '--source', 'TP1', '--load', 'TP2=0', '--load', 'TP2=1'), 'above 0'),   # the first is not forgotten
                         (('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--dt', '0'), 'between 2 and 100'), (('drop', 'GND', '--source', 'NOPE', '--load', 'TP2=1'), 'no pad NOPE')):
         code, out = run(*args)
         check(f"kp {' '.join(args)}", code == 1 and words in out and 'Traceback' not in out and len(out.splitlines()) == 1, out[:120])

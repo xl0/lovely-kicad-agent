@@ -611,7 +611,7 @@ def arguments(commands):
     n(p, '--gap', metavar='MM', help="a pair's; without it the widths for a few gaps")
     n(p, '--rise', metavar='NS', help='rise time: from which length does the impedance matter?')
     p.add_argument('--layer', help="the track's, on the board's stackup; default the top one")
-    p.add_argument('--over', nargs='+', metavar='LAYER', help='its planes; default the next copper layers (assumed)')
+    p.add_argument('--over', nargs='+', action='extend', metavar='LAYER', help='its planes; default the next copper layers (assumed)')
     n(p, '--h', metavar='MM', help='instead of the board: laminate down to the plane')
     n(p, '--h2', metavar='MM', help='and up from the track to a plane above it: an inner layer')
     n(p, '--er', help='default 4.3 (assumed)')
