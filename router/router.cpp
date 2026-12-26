@@ -997,7 +997,11 @@ int main( int argc, char** argv )
         function<int( int )> top = [&]( int k ) { return up[k] == k ? k : up[k] = top( up[k] ); };
         auto put = [&]( Cell s, int k ) { auto [f, isNew] = at.insert( { s, k } ); if( !isNew ) up[top( k )] = top( f->second ); };
         for( size_t k = 0; k < n.terms.size(); k++ ) { for( Cell s : n.terms[k].cells ) put( s, k ); auto [f, isNew] = first.insert( { n.terms[k].cluster, k } ); if( !isNew ) up[top( k )] = top( f->second ); }
-        for( size_t k = 0; k < n.paths.size(); k++ ) for( Cell s : n.paths[k].states ) put( s, n.terms.size() + k );
+        for( size_t k = 0; k < n.paths.size(); k++ ) for( size_t j = 0; j < n.paths[k].states.size(); j++ )
+        {
+            const Cell s = n.paths[k].states[j]; put( s, n.terms.size() + k );
+            if( j && n.paths[k].states[j - 1] / NXY != s / NXY ) for( int l = 0; l < NL; l++ ) put( s % NXY + l * NXY, n.terms.size() + k );   // a via is on all layers
+        }
         bool whole = true; for( size_t k = 1; k < n.terms.size(); k++ ) whole &= top( k ) == top( 0 );
         if( !whole ) fresh.push_back( i ); else { mark( n ); kept++; }
     }

@@ -756,7 +756,7 @@ def lay_open(c, a, d):
             lines.append(f'{len(out)} of the open lines lead out of the area')
         is_open = [e for e in is_open if ends_in(e)]
     for e in is_open[:FEW]:
-        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}))
+        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, e.net.name in kept, e.net.name in poured))
     if len(is_open) > FEW:
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
     if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:
@@ -865,17 +865,18 @@ def wrong_in(markers):
     return [(kind, items, n) for (kind, items), n in out.items()]
 
 
-def reason(edge, stuck, late, rivals, label, pads, items, new):
+def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone):
     """An open line and what stands in its way, in words. stuck: (whether no way was found even across other lines, places where searches
-    began in vain). late: whether its turn did not come. rivals: nets that wanted the same room"""
+    began in vain). late: whether its turn did not come. rivals: nets that wanted the same room. back: whether what was laid of the net was taken back. zone: whether it has one"""
     at = lambda p: (p.x_nm / MM, p.y_nm / MM)
     end = lambda e: label.get(e.item.value) or '{:.2f},{:.2f}'.format(*at(e.position))
     text = f'{edge.net.name} from {end(edge.start)} to {end(edge.end)}: '
     if not stuck and late:
         return text + 'not looked for to the end'
     if not stuck:
-        return text + 'laid, but KiCad does not take it for joined: the zone does not reach it'
+        return text + ('laid, but it went back with the rest: NO BETTER WAY, below' if back else 'laid, but KiCad does not take it for joined' + ': the zone does not reach it' * zone)
     no_way, places = stuck
+    text += 'what was laid of the net went back with the rest (NO BETTER WAY, below). ' * back
     text += 'no way through, even across the other new lines' if no_way else 'other lines took the room' + (f': {some(sorted(rivals), 6)}' if rivals else '')
     if not places:
         return text

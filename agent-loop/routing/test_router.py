@@ -4,6 +4,7 @@
     test_router.py [ROUTER]     default: that of $KICAD_AGENT_PREFIX
 
 parked: a pad outside the outline, as of a part beside the board, is told as open and spoils nothing else.
+laid: a line that lies already stays as it is, also with a hop on an inner layer.
 paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
@@ -67,6 +68,14 @@ def off_the_paste():
         check(f'the hole of a via beside a pad with paste, {what}', not code and len(vias) == 1 and least <= hole[0] <= most and not any(w[0] == 'open' for w in lines), f'{[round(h, 3) for h in hole]} mm from it')
 
 
+def laid_already():
+    way = [(4, 5, 0, 8, 5, 0), (8, 5, 0, 8, 5, 3), (8, 5, 1, 8, 9, 1), (8, 9, 1, 12, 9, 1), (12, 9, 0, 12, 9, 3), (12, 9, 0, 16, 9, 0)]  # x, y, layer: not the shortest
+    text = [*head(20, 4), 'net 1 0 ONE', 'net 2 0 TWO', pad(1, 1, 4, 5), pad(1, 2, 16, 9), pad(2, 1, 4, 14), pad(2, 2, 16, 14)]
+    text += ['laid 1 2 ' + ' '.join(str(v if k % 3 == 2 else v * 10) for k, v in enumerate(w)) for w in way]
+    code, _, _, told = run(text, 'gentle=1', 'seconds=0', 'tidy=0', 'polish=0')
+    check('a line that hops over an inner layer is whole: it stays', not code and '1 nets stay as they were, 1 to lay' in told, told)
+
+
 def in_time():
     size, nets = 150, range(1, 25)
     lines = [*head(size, 6), *(f'net {n} 0 N{n}' for n in nets)]
@@ -88,6 +97,7 @@ def in_time():
 
 parked()
 off_the_paste()
+laid_already()
 in_time()
 print(f'{failed} failed')
 sys.exit(bool(failed))
