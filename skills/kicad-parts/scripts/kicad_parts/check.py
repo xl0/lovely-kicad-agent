@@ -4,9 +4,9 @@ import re
 import textwrap
 from dataclasses import replace
 
-from . import package, spec, volts
+from . import live, package, spec, volts
 from .data import KIND, age, count, key, price
-from .search import CERAMIC, Query, search
+from .search import CERAMIC, Query, maker, search
 
 ORDER_FIELD = re.compile(r'lcsc|jlc|supplier|order', re.I)
 ORDER = re.compile(r'C\d{2,11}')
@@ -24,7 +24,7 @@ VALUE = {'R': spec.ohms, 'C': spec.farads, 'L': spec.henries}
 # in this order in the answer
 SECTIONS = (('wrong', 'WRONG: the order would not be what the design says'),
             ('look', 'LOOK: cannot be said from here, or contradicts itself'),
-            ('short', 'SHORT OF STOCK (as of the snapshot)'),
+            ('short', "SHORT OF STOCK (by figures that may be old, unless said to be today's)"),
             ('none', 'NO ORDER NUMBER'),
             ('fits', 'FITS  (? = probable, for the reason given; v = the volts of its net are not known, see the end)'))
 
@@ -200,8 +200,7 @@ def rate(line):
 def brief(p):
     unit = UNIT.get(p['cls'])
     if not unit or p['value'] is None:    # who makes it: a number may buy another maker's copy
-        maker = p['maker'].split('(')[0].strip()[:24]
-        return f'{p["pkg"]}, {maker}' if maker else p['pkg']
+        return f'{p["pkg"]}, {maker(p) or "maker not named"}'
     return ' '.join(x for x in (spec.eng(p['value'], unit), f'{p["volts"]:g}V' if p['volts'] and p['cls'] == 'C' else '', p['diel'] or '',
                                 f'±{p["tol"]:.2g}%' if p['tol'] is not None else '', p['pkg']) if x)
 
@@ -235,6 +234,21 @@ def looks_like_a_number(value):
         return []
     return [t for t in re.split(r'[_\s]', value) if len(t) >= 5 and re.search(r'[A-Za-z]', t) and re.search(r'\d', t)
             and not re.fullmatch(r'\d+(\.\d+)?([pnumkMG]?[AVWFHR]?|%)([-/]\d+(\.\d+)?[AVW])?', t)]
+
+
+def on_footprint(pkg, mfr, part):
+    """(verdict, why) of a package on a part's footprint: by the two names; where they don't say, by the pads, or by the
+    footprint being named for this very part."""
+    verdict, reason = package.fits(pkg, part['footprint'])
+    if verdict != 'unsure':
+        return verdict, reason
+    pads = package.by_pads(pkg, part.get('land'), part.get('fab'))
+    if pads and pads[0] == 'probable':
+        return pads
+    short, mine = part['footprint'].split(':')[-1], alnum(mfr)
+    if len(mine) >= 6 and mine in alnum(short) or any(len(a := alnum(t)) >= 6 and a in alnum(short) and mine.startswith(a) for t in re.split(r'[_ ]', short)):
+        return 'probable', 'the footprint is named for this part'
+    return pads or (verdict, reason)
 
 
 def compare(line, q):
@@ -283,12 +297,8 @@ def compare(line, q):
     if not footprint:
         why['look'].append('no footprint')
         return
-    verdict, reason = package.fits(p['pkg'], footprint)
+    verdict, reason = on_footprint(p['pkg'], p['mfr'], part)
     short = footprint.split(':')[-1]
-    if verdict == 'unsure' and len(alnum(p['mfr'])) >= 6 and alnum(p['mfr']) in alnum(short):
-        verdict, reason = 'probable', 'the footprint is named for this part'
-    elif verdict == 'unsure' and any(len(a := alnum(t)) >= 6 and a in alnum(short) and alnum(p['mfr']).startswith(a) for t in re.split(r'[_ ]', short)):
-        verdict, reason = 'probable', 'the footprint is named for this part'
     if verdict == 'no':
         why['wrong'].append(f'{name} does not go on this footprint: {reason}')
     elif verdict == 'unsure':
@@ -332,11 +342,12 @@ def alternative(parts, line, q, need):
         fee = p['basic'] == 0 and o['basic'] > 0
         if fee or o['basic'] >= p['basic'] and saved >= 1 and theirs < 0.8 * mine:
             return (f'C{p["lcsc"]} ({KIND[p["basic"]]}, ${mine:.3g}) -> C{o["lcsc"]} {o["mfr"]} ({brief(o)}, {KIND[o["basic"]]}, ${theirs:.3g}, '
-                    f'stock {count(o["stock"])})' + (f', saves ${saved:.2f}' if saved >= 1 else '') + (', no fee for its kind' if fee else ''))
+                    f'stock {count(o["stock"])})' + (f', saves ${saved:.2f}' if saved >= 1 else '') + (', no fee for its kind' if fee else '') +
+                    (', maker not named' if maker(p) and not maker(o) else ''))
 
 
-def lines_of(design):
-    lines, skipped, nets = {}, collections.Counter(), volts.Nets(design['parts'])
+def lines_of(design, told=None):
+    lines, skipped, nets = {}, collections.Counter(), volts.Nets(design['parts'], told)
     for ref in sorted(design['parts'], key=ref_order):
         part = design['parts'][ref]
         if part['dnp']:
@@ -366,14 +377,87 @@ def listed(refs):
     return '\n      '.join(textwrap.wrap(' '.join(refs), 96, break_long_words=False, break_on_hyphens=False))
 
 
-def check(parts, design, boards):
-    """The answer's lines, and {ref: (section, reasons, C number)} for the tests."""
-    lines, skipped = lines_of(design)
-    better, told, unseen = [], {}, collections.defaultdict(list)
-    total, unpriced, kinds, ages = 0.0, 0, {}, []
+def money(lines, needs, boards, answers):
+    """What the parts cost, for one board and for all, each number at the price step of its whole count; and the lines that
+    are not in the sums. `answers` {number: what its page said}: its prices go before the snapshot's."""
+    sums, out_of, counted, fresh = {1: 0.0, boards: 0.0}, [], set(), {}
     for line in lines:
-        need = len(line.refs) * boards
-        identify(parts, line, need)
+        if line.drawn():
+            continue
+        lcsc, p = number(line), line.row
+        if (got := answers.get(lcsc)) and got['price']:
+            p = fresh[lcsc] = got
+        if not lcsc or not p or price(p, 1) is None:
+            out_of += line.refs
+            continue
+        if lcsc not in counted:
+            counted.add(lcsc)
+            for n in sums:
+                count_of = needs[lcsc] // boards * n
+                sums[n] += price(p, count_of) * count_of
+    text = [f'Parts only (no attrition, assembly or fees): ${sums[1]:.2f} for one board' + (f', ${sums[boards]:.2f} for {boards}' if boards != 1 else '') + '.']
+    if fresh:
+        text.append(textwrap.fill(f'At today\'s price, from the part page: {" ".join(f"C{n}" for n in fresh)}.', 110, subsequent_indent='  '))
+    if priceless := [n for n, got in answers.items() if not got['price'] and n in counted]:
+        text.append(f'The page gave no price for {" ".join(f"C{n}" for n in priceless)}: the snapshot\'s is in the sum.')
+    if out_of:
+        refs = ' '.join(sorted(out_of, key=ref_order))
+        text.append(textwrap.fill(f'Not in the sum, {len(out_of)} part{"s" * (len(out_of) != 1)} without a price (no number, or neither the snapshot nor an asked page has one): {refs}', 110,
+                                  subsequent_indent='  ', break_long_words=False, break_on_hyphens=False))
+    return text
+
+
+def number(line):
+    """The number a line is ordered by, or None."""
+    return line.row['lcsc'] if line.row else int(line.orders[0][1:]) if line.orders else None
+
+
+def today(line, got, need, said):
+    """What the part page said of a line's number: (section, text) to add. `said` {number: line}: where its text stands."""
+    lcsc = number(line)
+    has = f'{need} needed, {got["stock"]} in stock'
+    short = got['stock'] < need
+    if p := line.row:
+        then = f'a figure {age(p)} days old said {p["stock"]}'
+        return ('short', f'C{lcsc}: short today: {has} ({then})') if short else (None, f'C{lcsc}: enough today: {got["stock"]} for {need} ({then})')
+    first = said.setdefault(lcsc, line)
+    footprint = ''
+    if got['package'] and line.part['footprint'] and (first is line or first.part['footprint'] != line.part['footprint']):
+        verdict, why = on_footprint(got['package'], got['mfr'] or '', line.part)
+        footprint = f'; on this footprint: {verdict}' + (f' ({why})' if why else '')
+    text = f'C{lcsc}{line.where} is not in the snapshot; its page today: {"short, " if short else ""}{has}'
+    if first is not line:
+        text += f'; the part as said at {first.refs[0]}'
+    else:
+        text += f', {got["kind"]}' if got['kind'] else ''
+        if got['described']:
+            text += f'; {got["mfr"] or "maker not named"}, {got["described"].removesuffix(" ROHS")}'
+        if not got['price']:
+            text += '; the page gives no price'
+    return 'short' if short else 'look', text + footprint
+
+
+def check(parts, design, boards, told=None, ask=None):
+    """The answer's lines, and {ref: (section, reasons, C number)} for the tests."""
+    lines, skipped = lines_of(design, told)
+    better, results, unseen = [], {}, collections.defaultdict(list)
+    kinds, ages = {}, []
+    needs = collections.Counter()    # {number: of all lines together}
+    for line in lines:
+        identify(parts, line, len(line.refs) * boards)
+        if number(line):
+            needs[number(line)] += len(line.refs) * boards
+    # what the snapshot cannot settle: first the numbers it lacks, then the short ones, the shortest first
+    stock = {number(x): x.row['stock'] for x in lines if x.row}
+    doubtful = sorted((n for n in needs if n not in stock or stock[n] < needs[n]), key=lambda n: (n in stock, stock.get(n, 0) / needs[n], n))
+    answers, silent, said = {}, [], {}
+    for lcsc, got, wrong in ask(doubtful) if ask and doubtful else ():
+        if got:
+            answers[lcsc] = got
+        else:
+            silent.append(f'C{lcsc}: {wrong}')
+    for line in lines:
+        need = needs[number(line)] or len(line.refs) * boards
         q = line.asked()
         p = line.row
         if re.search(r'(^|[_ ])(NM|NC|DNP|DNF|DNI)$', line.part['value']):
@@ -381,6 +465,18 @@ def check(parts, design, boards):
         if p:
             compare(line, q)
         rate(line)
+        if got := answers.get(number(line)):
+            section, text = today(line, got, need, said)
+            if not p and got['kind']:
+                kinds[number(line)] = 2 if got['kind'] == 'basic' else 0
+            if not p:    # in place of "is not in the snapshot"
+                line.why['look'] = [r for r in line.why['look'] if 'is not in the snapshot' not in r]
+            if section:
+                line.why[section].append(text)
+            else:
+                line.notes.append(text)
+            if section == 'short' and not p and (instead := suggest(parts, line, line.asked(), need)):
+                line.why['short'].append(instead if instead.startswith('nothing') else f'instead {instead}')
         if line.rated:
             for ref, net in zip(line.refs, line.nets):
                 unseen[line.rated[0], net].append(ref)
@@ -388,14 +484,12 @@ def check(parts, design, boards):
             if line.why.get('wrong') and (instead := suggest(parts, line, line.asked(), need)):
                 line.why['wrong'].append(instead if instead.startswith('nothing') else f'instead {instead}')
             ages.append(age(p))
-            if p['stock'] < need:
-                line.why['short'].append(f'C{p["lcsc"]}: {need} needed, {p["stock"]} in stock {age(p)} days ago')
+            got = answers.get(p['lcsc'])
+            if (got['stock'] if got else p['stock']) < need:
+                if not got:
+                    line.why['short'].append(f'C{p["lcsc"]}: short by a figure {age(p)} days old: {need} needed, {p["stock"]} in stock then')
                 if not line.why.get('wrong'):
                     line.why['short'].append(substitute(parts, line, line.asked(), need))
-            elif p['stock'] < 5 * need:
-                line.notes.append(f'stock {p["stock"]} for {need} needed, {age(p)} d old: look with --live')
-            unit = price(p, need)
-            total, unpriced = total + (unit or 0) * need, unpriced + (unit is None)
             kinds[p['lcsc']] = p['basic']
             if other := alternative(parts, line, q, need):
                 better.append((line, other))
@@ -431,7 +525,7 @@ def check(parts, design, boards):
             text = f'  {head}\n      ' + '\n      '.join(dict.fromkeys(reasons))
         by[section].append(text)
         for ref in refs:
-            told[ref] = (section, reasons, line.row and line.row['lcsc'])
+            results[ref] = (section, reasons, line.row and line.row['lcsc'])
     name = design['project'].split('/')[-1]
     out = [f'{name}: {sum(len(x.refs) for x in lines)} parts to buy on {len(lines)} lines, for {boards} board{"s" * (boards != 1)}.  ' +
            ', '.join(f'{s} {len(by[s])}' for s, _ in SECTIONS),
@@ -444,15 +538,28 @@ def check(parts, design, boards):
         out += [f'  {listed(line.refs)}  {other}' for line, other in better]
     if unseen:
         groups = '; '.join(f'{f"{v:g} V" if v else "rating not known"} on {net}: {" ".join(sorted(refs, key=ref_order))}' for (v, net), refs in sorted(unseen.items(), key=lambda i: ('Net-(' in i[0][1], i[0][1], i[0][0] or 0)))
-        out += ['', textwrap.fill(f'VOLTS NOT KNOWN from the nets\' names, so these ratings are not checked (see what feeds them): {groups}', 110,
+        out += ['', textwrap.fill(f'VOLTS NOT KNOWN from the nets\' names, so these ratings are not checked (find out what feeds them; `--volts NET=V`): {groups}', 110,
                                  subsequent_indent='  ', break_long_words=False, break_on_hyphens=False)]
+    out += ['', *money(lines, needs, boards, answers)]
     extended = sum(1 for b in kinds.values() if b == 0)
-    out += ['', f'The parts found: ${total:.2f} for {boards} board{"s" * (boards != 1)}' + (f' ({unpriced} lines without a price)' if unpriced else '') +
-            f'; parts only, no attrition or assembly. {len(kinds)} kinds, {extended} of them extended (a fee each).']
+    out.append(f'{len(kinds)} kinds of part, {extended} of them extended (a fee each).')
+    have = {x.row['lcsc']: (x.row['stock'], f'{age(x.row)} d old') for x in lines if x.row}
+    have |= {n: (got['stock'], 'today') for n, got in answers.items()}
+    much = [f'C{n} {needs[n]} of {s} ({when})' for n, (s, when) in have.items() if needs[n] <= s < 10 * needs[n]]
+    if much:
+        out.append(textwrap.fill(f'Takes more than a tenth of the stock: {"; ".join(much)}.', 110, subsequent_indent='  '))
+    left = doubtful[live.MOST:] if ask else []
+    if silent:
+        out.append('Asked live, without an answer: ' + '; '.join(silent))
+        left = [n for n in doubtful if n not in answers and not any(s.startswith(f'C{n}:') for s in silent)]
+    if left:
+        out.append(f'Short or not in the snapshot: {len(doubtful)} numbers; {len(left)} not asked: {" ".join(f"C{n}" for n in left)} (`kb show C.. --live`).')
+    elif doubtful and not ask:
+        out.append(f'`--live` asks the part page today about {len(doubtful)} number{"s" * (len(doubtful) != 1)} that are short or not in the snapshot.')
     if ages:
         out.append(f'Stock is {min(ages)} to {max(ages)} days old (`kb show C.. --live` for the few that matter).')
     if skipped:
         out.append('Left out: ' + ', '.join(f'{n} {what}' for what, n in skipped.items()) + '.')
     out.append('Not checked: lifecycle (the data have none), capacitance under DC bias, volts of diodes, transistors and ICs, pinout and polarity '
                'against the footprint, data sheets.')
-    return out, told
+    return out, results

@@ -12,7 +12,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.join(HERE, '..', 'skills', 'kicad-parts', 'scripts')
 sys.path.insert(0, SKILL)
-from kicad_parts import live, package, search, spec  # noqa: E402
+from kicad_parts import check, data, live, package, search, spec  # noqa: E402
 
 MLCC = 'Multilayer Ceramic Capacitors MLCC - SMD/SMT'
 RES = 'Chip Resistor - Surface Mount'
@@ -20,8 +20,8 @@ COLUMNS = ('lcsc', 'fetched_at', 'category', 'subcategory', 'mfr', 'package', 'm
            'datasheet', 'stock', 'price', 'attributes')
 
 
-def part(lcsc, sub, mfr, pkg, attributes, library='expand', preferred=0, stock=100000, price=0.01, descr=None):
-    return (lcsc, 1700000000, sub and 'x', sub, mfr, pkg, 'Invented', library, preferred, descr or f'{" ".join(attributes.values())} {pkg} {sub} ROHS',
+def part(lcsc, sub, mfr, pkg, attributes, library='expand', preferred=0, stock=100000, price=0.01, descr=None, maker='Invented'):
+    return (lcsc, 1700000000, sub and 'x', sub, mfr, pkg, maker, library, preferred, descr or f'{" ".join(attributes.values())} {pkg} {sub} ROHS',
             '', stock, f'1-:{price}', json.dumps(attributes))
 
 
@@ -42,6 +42,7 @@ PARTS = [
     part(106, MLCC, 'INV-CAP-MANY', '0402', cap('1uF', '25V', 'X7R')),
     part(201, RES, 'INV-10K', '0402', res('10kΩ'), 'base'),
     part(202, '', 'INV-100K', '0402', res('100kΩ'), 'base', descr=f'100kΩ 0402 {RES} ROHS'),    # no subcategory, as a quarter of the real ones
+    part(302, 'Logic Gates', 'INVGATE1DBVR', 'SOT-23-5', {}, price=0.01, maker=''),
     part(301, 'Logic Gates', 'INVGATE1DBVR', 'SOT-23-5', {}, price=0.05),
     part(401, 'MEMS Microphones', 'INVMIC9', 'SMD-5P,4x3mm', {'Voltage - Supply': '1.8V'}, stock=3, price=1.5),
 ]
@@ -83,11 +84,36 @@ class Numbers(unittest.TestCase):
         self.assertEqual(search.parse('600R@100MHz bead 0603').cls, 'bead')
         self.assertEqual(search.parse('LDO 3.3V SOT-23-5').words, ['LDO'])
 
+    def test_pads(self):
+        def row(x, ys, w=0.8, h=0.25, start=1):
+            return [[str(start + i), x, y, w, h] for i, y in enumerate(ys)]
+        ys = [-1, -0.5, 0, 0.5, 1]
+        land = row(-1.2, ys) + row(1.2, ys, start=6) + [['11', 0, 0, 1.2, 2]]
+        self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land)[0], 'probable')
+        self.assertEqual(package.by_pads('SON-10-EP(5x5)', land)[0], 'unsure')    # the pads end far inside
+        self.assertEqual(package.by_pads('SON-8-EP(2.5x2.5)', land)[0], 'unsure')
+        self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land[:-1])[0], 'unsure')    # no middle pad
+        self.assertIsNone(package.by_pads('SOIC-8', land))
+        self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land, [2.5, 2.5])[0], 'probable')
+        self.assertEqual(package.by_pads('SON-10-EP(2.5x2.5)', land, [0.06, 0.06])[0], 'probable')    # a pin 1 mark, no outline
+        self.assertEqual(package.by_pads('SON-10-EP(3.5x3.5)', land)[0], 'unsure')    # the pads end inside
+        self.assertEqual(package.by_pads('SON-10-EP(3.5x3.5)', land, [3.5, 3.5])[0], 'probable')    # the outline has the size
+        # an LGA: four pads and a ring (one pad in the middle of them), and the outline
+        lga = [[str(n), x, y, 0.5, 0.5] for n, (x, y) in enumerate([(-1, -0.8), (-1, 0.8), (1, -0.8), (1, 0.8), (0, 0)], 1)]
+        self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga, [3.5, 2.65])[0], 'probable')
+        self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga, [2.65, 3.5])[0], 'probable')
+        self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga)[0], 'unsure')
+        self.assertEqual(package.by_pads('LGA-6(3.5x2.7)', lga, [3.5, 2.65])[0], 'unsure')
+
     def test_live_page(self):
         body = json.dumps('{"componentModelEn":"INV9","componentCode":"C9","componentName":"x","describe":"a \\"b\\" ROHS",'
-                          '"componentSpecificationEn":"0402","canPresaleNumber":7,"componentLibraryType":"expand"}')[1:-1]
+                          '"componentSpecificationEn":"0402","canPresaleNumber":7,"componentLibraryType":"expand",'
+                          '"prices":[{"componentCode":"C9","startNumber":10,"endNumber":-1,"productPrice":0.5},'
+                          '{"componentCode":"C9","startNumber":1,"endNumber":9,"productPrice":0.75},'
+                          '{"componentCode":"C8","startNumber":1,"endNumber":9,"productPrice":99}]}')[1:-1]
         got = live.read(f'<script>self.__next_f.push([1,"{body}"])</script>', 9)
         self.assertEqual((got['stock'], got['kind'], got['mfr'], got['package'], got['described']), (7, 'extended', 'INV9', '0402', 'a "b" ROHS'))
+        self.assertEqual(got['price'], '1-9:0.75,10-:0.5')
         self.assertIsNone(live.read('<html>blocked</html>', 9))
 
 
@@ -127,6 +153,9 @@ class Commands(unittest.TestCase):
         self.assertIn('without volts: 1 part', self.kb('find', '10uF 50V 0805'))
         self.assertIn('does not mean it is not sold', self.kb('find', 'XYZ123'))
         self.assertEqual(self.numbers(self.kb('find', 'microphone')), ['C401'])
+        out = self.kb('find', 'INVGATE1DBVR')    # that number: the first listed before the cheaper one of no maker
+        self.assertEqual([x.split()[0] for x in out.splitlines() if x.startswith(('C', 'other'))], ['C301', 'other'])
+        self.assertIn('other maker: C302  INVGATE1DBVR (maker not named)', out)
 
     def test_show(self):
         self.assertIn('200000 needed: NOT enough', self.kb('find', 'C101', '--qty', '200000'))
@@ -193,6 +222,54 @@ class Commands(unittest.TestCase):
         self.assertIn('16 V on SYS: C5', sections['VOLTS'].replace('\n  ', ' '))
         self.assertIn('  C3  100nF', sections['FITS'])
         self.assertIn('exclude it from the BOM?', sections['NO'])
+
+    def test_told_volts(self):
+        d = design(C1=('100nF', C0402, {'LCSC': 'C101'}))
+        d['parts']['C1']['nets'] = ['/a/VMIC', 'GND']
+        path = os.path.join(self.dir.name, 'told.json')
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        self.assertIn('VOLTS NOT KNOWN', self.kb('check', '--design', path))
+        self.assertIn('rated 16 V, and VMIC is 24 V', self.kb('check', '--design', path, '--volts', 'VMIC=24'))
+        self.assertNotIn('VOLTS NOT KNOWN', self.kb('check', '--design', path, '--volts', '/a/VMIC=3V3'))
+        self.assertIn('no net VMIX', self.kb('check', '--design', path, '--volts', 'VMIX=3'))
+
+    def test_asked_live_and_money(self):
+        """`check` with a part page of our own making: the real one is never asked here."""
+        cache = self.env['KICAD_PARTS_CACHE']
+        data.SOURCE, data.CACHE, data.INDEX = self.env['KICAD_PARTS_DB'], cache, os.path.join(cache, 'index.sqlite3')
+        d = design(C9=('1uF', C0402, {'LCSC': 'C105'}),     # 1 in stock by the snapshot
+                   U1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'}),    # 3 in stock
+                   U2=('X', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}),    # not in the snapshot
+                   R1=('10k', R0402))
+        asked = []
+
+        def ask(numbers):
+            asked.extend(numbers)
+            for n in numbers:
+                if n == 401:
+                    yield n, None, 'not answered'
+                    return
+                yield n, {'stock': {105: 7000, 999: 2}[n], 'kind': 'extended', 'mfr': 'INV999', 'package': 'SOT-23-5', 'described': 'a thing',
+                          'price': '1-9:2,10-:1' if n == 999 else ''}, None
+        out, told = check.check(data.Parts(), d, 5, ask=ask)
+        out = '\n'.join(out)
+        self.assertEqual(asked, [999, 105, 401])    # those the snapshot lacks, then the shortest
+        self.assertEqual((told['C9'][0], told['U2'][0], told['U1'][0]), ('fits', 'short', 'short'))
+        self.assertIn('enough today: 7000 for 5', out)
+        self.assertIn('not in the snapshot; its page today: short, 5 needed, 2 in stock', out)
+        self.assertIn('short by a figure', out)
+        self.assertIn('without an answer: C401', out)
+        self.assertIn('The page gave no price for C105', out)
+        self.assertIn('$3.51 for one board, $17.55 for 5', out)    # C999 at its page's price of 2 for 1 and for 5
+        self.assertIn('from the part page: C999', out)
+        self.assertIn('Not in the sum, 1 part ', out)
+        two = design(U2=('X', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}), U3=('Y', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}))
+        out = '\n'.join(check.check(data.Parts(), two, 5, ask=lambda numbers: ask([999]))[0])
+        self.assertEqual(out.count('a thing'), 1)
+        self.assertIn('the part as said at U2', out)
+        out = '\n'.join(check.check(data.Parts(), design(U1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'})), 1)[0])
+        self.assertIn('Takes more than a tenth of the stock: C401 1 of 3', out)
 
     def test_short_and_all_refs(self):
         d = design(**{f'R{n}': ('10k', R0402, {'LCSC': 'C201'}) for n in range(1, 41)})

@@ -31,6 +31,8 @@ c = commands.add_parser('check', help="a design's whole parts list, faults first
 c.add_argument('project', nargs='?', help="as kc's -p: any file of the project or its directory")
 c.add_argument('-p', dest='p', help=argparse.SUPPRESS)
 c.add_argument('--boards', type=int, default=1)
+c.add_argument('--volts', action='append', default=[], metavar='NET=V', help="a net's volts where its name does not say them; repeat")
+c.add_argument('--live', action='store_true', help=f"ask jlcpcb.com about the numbers that are short or not in the snapshot, {live.MOST} at most")
 c.add_argument('--design', help=argparse.SUPPRESS)    # a JSON as read.py writes it, instead of KiCad
 commands.add_parser('fetch', help=f"download the parts database ({data.SIZE}), or a newer one: ask the person first")
 
@@ -64,10 +66,15 @@ def find(a):
         return
     print(f'{len(good)} fit, {basic} of them basic or preferred.' + (' Ceramic only: add tantalum, electrolytic or polymer for others.'
                                                                   if q.cls == 'C' and not q.form and not q.words else ''))
-    shown = good[:a.n]
+    numbered = search.numbered(parts, q, good)
+    shown = (numbered or good)[:a.n]
+    if numbered and len({search.maker(x) for x in good if x['key'] == numbered[0]['key']}) > 1:
+        print(f'Several makers list this very number. The first below is the first listed, mostly the maker whose number it is (the data do not '
+              'say); the others are copies, or the number is generic.')
     verdicts = {}
     for part in shown:
-        print(search.line(part, a.qty, parts.attributes(part['lcsc'])))
+        other = numbered and part['key'] == shown[0]['key'] and search.maker(part) != search.maker(shown[0])
+        print(('other maker: ' if other else '') + search.line(part, a.qty, parts.attributes(part['lcsc'])))
         if q.package:
             verdict, why = package.fits(part['pkg'], q.package)
             if verdict != 'yes':
@@ -108,6 +115,18 @@ def show(parts, numbers, footprint, alive, qty=1):
         print('\n'.join(live.lines(numbers, unknown)))
 
 
+def told(said):
+    """{net: V} of the --volts arguments: 'VMIC=3.3', 'IN=12V', '/A/VCC=3V3'."""
+    out = {}
+    for text in said:
+        net, _, value = text.rpartition('=')
+        got = data.re.fullmatch(r'([+-]?\d+)(?:\.(\d+))?[Vv]?|([+-]?\d+)[Vv](\d+)', value)
+        if not net or not got:
+            sys.exit(f'kb: --volts takes NET=V (VMIC=3.3), not {text}')
+        out[net] = float(f'{got[1] or got[3]}.{got[2] or got[4] or 0}')
+    return out
+
+
 def read(project):
     """The design as open in KiCad, through kc."""
     if not os.path.exists(KC):
@@ -140,7 +159,10 @@ def main(a):
             design = read(a.project or a.p)
         if not design['parts']:
             sys.exit(f'kb: {design["project"]} has no parts')
-        out, _ = check(parts, design, a.boards)
+        try:
+            out, _ = check(parts, design, a.boards, told(a.volts), live.ask if a.live else None)
+        except ValueError as e:
+            sys.exit(f'kb: {e}')
         print(f'Design: {design["project"]} (as open in KiCad)')
         print('\n'.join(out))
     days = int((time.time() - os.path.getmtime(data.SOURCE)) // 86400)
