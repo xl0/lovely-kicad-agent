@@ -10,18 +10,18 @@ import math
 import os
 import re
 import shlex
-import subprocess
 import tempfile
 import time
 
+from . import children
 from .room import PASTE
 from .route import PREFIX, VIA, box_of, copied, copper, free, judged, drawn, kept, new_plan, opened, power_layers, router, rules_of, what_is_new, wrong_in
 from .apply import copy_of
 from .board import BoardEdit, crossing, from_segment, on_layers, reach, within
-from .boardio import MM, lay, pasted, ratsnest, refill, snapshot
+from .boardio import MM, flat, lay, pasted, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .look import side_by_side, widened
-from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, outline_area, placement, planes_of, put, result_of
+from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, listed, outline_area, placement, planes_of, put, result_of, roles_on
 from .schematic import natural
 from .session import Problem
 
@@ -49,6 +49,7 @@ ROUND = 3  # mm: what is so near to the parts that move counts as at them
 MEMORY = 3e9  # bytes for all tries together
 SILK = {board_rules_pb2.DRCET_SILK_CLEARANCE, board_rules_pb2.DRCET_SILK_MASK_CLEARANCE, board_rules_pb2.DRCET_SILK_EDGE_CLEARANCE}
 # What a place can cause. Of all others KiCad tells the first some hundred: with a few gone, some that were always there come into its list
+BEYOND, FEW, WINDOW = 10, 12, 0.5  # of `needed`: mm, pads of a net that all count, and so much of a board is worth being cut out
 BY_PLACE = SILK | {getattr(board_rules_pb2, f'DRCET_{x}') for x in (
     'CLEARANCE', 'COPPER_OUTSIDE_BOARD', 'CREEPAGE', 'DRILLED_HOLES_COLOCATED', 'DRILLED_HOLES_TOO_CLOSE', 'EDGE_CLEARANCE', 'HOLE_CLEARANCE', 'ALLOWED_ITEMS',
     'NPTH_IN_COURTYARD', 'PTH_IN_COURTYARD', 'OVERLAPPING_FOOTPRINTS', 'SHORTING_ITEMS', 'SOLDERMASK_BRIDGE', 'TRACKS_CROSSING', 'TEXT_ON_EDGECUTS', 'ASSERTION_FAILURE')}
@@ -109,13 +110,14 @@ def turning(board, a):
     return out, [f'locked or in a group, so they do not turn: {some(sorted(notes, key=natural))}'] if notes else []
 
 
-def with_their_chips(board, a, ids, planes_taken):
+def with_their_chips(board, a, ids):
     """--at: the parts that belong to these, by what the netlist says"""
     parts = {p.ref for p in board.parts()}
     for x in a.at:
         if x not in parts:
             raise Problem(f'no part {x!r} on the board')
-    _, every, told = placement(board.api, lambda p: True, planes_taken)
+    every = listed(board.api)
+    _, told = roles_on(board.api, every)
     out = set(ids)
     for i, role in told.items():
         if role.of in a.at and not every[i].locked:
@@ -124,6 +126,61 @@ def with_their_chips(board, a, ids, planes_taken):
 
 
 # ---- the work
+
+def needed(edge, every, ids, nets, box, pins, belong):
+    """x0, y0, x1, y1 of the piece of the board that these parts' lines can need: the parts, what they are joined to, the nearest of it if the net has
+    many pads, and BEYOND round that; None if that is most of the board. box: of --area. pins: places that they shall be near. belong: ids of those that have such
+    a place; of the others beside the board nobody knows where on their nets they will be"""
+    there = collections.defaultdict(list)
+    for p in every:
+        for q in p.pads:
+            if q.net in nets and p.item.id.value not in ids:
+                there[q.net].append(q.at)
+    out = [(*x, *x) for x in pins] + ([box] if box else [])
+    for p in every:
+        b = p.box()
+        if p.item.id.value not in ids:
+            continue
+        lost = not (edge[0] < p.at[0] < edge[2] and edge[1] < p.at[1] < edge[3])
+        out += [] if lost and not box else [b]
+        for q in p.pads:
+            others = there.get(q.net, ())
+            if others and (len(others) <= FEW or lost and p.item.id.value not in belong and not GROUND.search(q.net)):
+                out += [(*x, *x) for x in others]
+            elif others:
+                x = min(others, key=lambda x: math.dist(x, q.at))
+                out.append((*x, *x))
+    if not out:
+        return None
+    out = [max(edge[k], min(b[k] for b in out) - BEYOND) if k < 2 else min(edge[k], max(b[k] for b in out) + BEYOND) for k in range(4)]
+    size = lambda b: (b[2] - b[0]) * (b[3] - b[1])
+    return out if size(out) < WINDOW * size(edge) else None
+
+
+def cut_out(api, every, window, ids, nets, poured):
+    """Takes from the copy the parts, tracks, vias and zones outside the window, but for what reaches into it of `nets`, to its ends, and all
+    of those that no zone joins: every fill and rule check after that is quick. The zones are to be filled again after that. Returns the names of the nets that were whole before"""
+    whole = {n.name for n in api.get_nets()} - {e.net.name for e in ratsnest(api)} - nets
+    zones = [z for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net]
+    lines = nets - {z.net.name for z in zones}
+    partly = nets - lines - poured  # where a zone is not everywhere a track may go on from these parts to others
+    apart = lambda b, r=0: b[0] > window[2] + r or b[1] > window[3] + r or b[2] < window[0] - r or b[3] < window[1] - r
+    ends = lambda x: [(p.x / MM, p.y / MM) for p in ((x.position,) if isinstance(x, Via) else (x.start, x.end))]
+    around = lambda ps: tuple(f(p[k] for p in ps) for f in (min, max) for k in (0, 1))
+    there = copper(api)
+    out = {i: x for i, x in there.items() if x.net.name not in lines and apart(around(ends(x)), 5)}  # on the way to its via to a plane it may leave the window
+    pads = [(q.at, reach(q.item), on_layers(q.item), q.net, p.item.id.value) for p in every for q in p.pads if q.net in partly]
+    stay = set(ids)
+    for group, marks in pieces([x for x in there.values() if x.net.name in partly], pads):
+        if not group <= out.keys():
+            stay |= marks
+            for i in group & out.keys():
+                del out[i]
+    gone = [p.item for p in every if p.item.id.value not in stay and apart(p.box()) and lines.isdisjoint(q.net for q in p.pads)] + [*out.values()]
+    gone += [z for z in zones if z.net.name not in nets and all(apart(around(flat(q.outline))) for q in z.proto.outline.polygons)]
+    api.remove_items(gone)
+    return whole
+
 
 def hanging(board, ids):
     """Tracks and vias that serve nothing but the pads of these parts, such as a pad's via to a plane"""
@@ -177,7 +234,7 @@ def pieces(copper_, pads):
 def taken_up(board, parts, ids, may_go, nets, poured, area, anew=False):
     """Takes up on the copy what serves nothing but the pads of the parts that move: back to the next branch, pad or zone. What lies wholly outside
     the box round these parts (and `area`) stays, if it leads to anything there, and so does what holds a zone or another part.
-    anew: all of the lines that lead to these parts goes there, but for poured nets: what is left would be in the way.
+    The zones are to be filled again after that. anew: all of the lines that lead to these parts goes there, but for poured nets: what is left would be in the way.
     Returns ({ids that are gone}, [nets where something stays for that], {ids that would go, but are locked or in a group})"""
     api, there = board.api, copper(board.api)
     pads = [(q.at, reach(q.item), on_layers(q.item), q.net, p.item.id.value in ids) for p in board.parts() for q in p.pads if q.net in nets]
@@ -218,7 +275,6 @@ def taken_up(board, parts, ids, may_go, nets, poured, area, anew=False):
     if back := {i for i in gone if there[i].net.name in holding}:
         api.create_items([there[i] for i in back])
     put(api, at, parts)
-    refill(api)
     return gone - back, holding, fast
 
 
@@ -248,9 +304,9 @@ def run(d, seeds, threads, seconds, more=(), board='board'):
     """The placer's tries: [(file, places, figures)], the best first"""
     out = f'{d}/place-{board}'
     command = ['nice', '-n', '10', PLACER, f'{d}/{board}', out, f'seeds={seeds}', f'threads={threads}', f'seconds={seconds}', *more]
-    done = subprocess.run(command, capture_output=True, text=True)
-    if done.returncode:
-        raise Problem(f'the placer failed: {done.stderr.strip()[-500:] or f"signal {-done.returncode}"}')
+    code, said = children.run(command)
+    if code:
+        raise Problem(f'the placer failed: {said.strip()[-500:] or f"signal {-code}"}')
     files = [out] if seeds == 1 or 'moves=0' in more else [f'{out}.{k + 1}' for k in range(seeds)]
     return [(f, *result_of(f)) for f in files]
 
@@ -451,11 +507,10 @@ def plan(s, a):
 def work(c, a, d):
     """What `plan` does on the copy, open in Session `c`. Returns the lines to tell, and what is to be kept"""
     board, api = c.pcb, c.pcb.api
-    refill(api)
     planes, dear = power_layers(f'{c.project}.kicad_pcb', board)
     ids, notes = chosen(board, a)
     if a.at:
-        ids = with_their_chips(board, a, ids, planes)
+        ids = with_their_chips(board, a, ids)
     turns, more = turning(board, a)
     ids, notes = ids | set(turns), notes + more
     if not ids:
@@ -463,7 +518,7 @@ def work(c, a, d):
     ignored = {x.rule_type for x in api.get_design_rules().rules.proto.severities if x.severity == RuleSeverity.RS_IGNORE}
     loose = board_rules_pb2.DRCET_OVERLAPPING_FOOTPRINTS in ignored
     near = dict(near_of(x) for x in a.near)
-    stray = sorted(set(near) - {p.ref for p in board.parts() if p.item.id.value in ids})
+    stray = near and sorted(set(near) - {p.ref for p in board.parts() if p.item.id.value in ids})
     if stray:
         raise Problem(f'--near: {some(stray)} is not among the parts to be placed')
 
@@ -471,32 +526,46 @@ def work(c, a, d):
     boxes = [(b, p.id) for p in footprints if p.id in ids and (b := on_board(p, board.outline()))]
 
     # What lies beside the board and stays there says nothing about it, and no line can go there; but where its lines go on to counts
-    through = []
+    through, every = [], board.parts()
     if edge := board.outline():
-        beside = [p for p in board.parts() if p.item.id.value not in ids and not (p.box()[0] < edge[2] and p.box()[2] > edge[0] and p.box()[1] < edge[3] and p.box()[3] > edge[1])]
+        on = lambda b: b[0] < edge[2] and b[2] > edge[0] and b[1] < edge[3] and b[3] > edge[1]
+        beside = [p for p in every if p.item.id.value not in ids and not on(p.box())]
         if beside:
-            through, by = seen_through([Part(p.item) for p in beside], {n for p in board.parts() if p not in beside for n in (q.net for q in p.pads) if n})
+            through, by = seen_through([Part(p.item) for p in beside], {n for p in every if p not in beside for n in (q.net for q in p.pads) if n})
             api.remove_items([p.item for p in beside])
+            every = [p for p in every if p not in beside]
             notes.append(f'left out of account, as they lie beside the board and stay there: {some(sorted((p.ref for p in beside), key=natural))}')
             if by:
                 notes.append(f'but lines go on through {some(sorted(by, key=natural))} of these: what lies behind them draws too. The proof does not lay those lines')
 
     # What is laid to these parts has to go: it leads to where they were
-    moving = [p for p in board.parts() if p.item.id.value in ids]
+    moving = [p for p in every if p.item.id.value in ids]
     footprints = api.get_footprints()
     poured = set(planes_of(api, outline_area(api, footprints)))  # joined by a via wherever a part lies
     nets = {q.net for p in moving for q in p.pads if q.net}
+    box, joined = box_of(a.area) if a.area else None, ()
+    parts = listed(api)
+    known = *roles_on(api, parts, near, a.anew, a.at), parts  # of all parts: which one serves which pin
+    pins = {parts[i].id: pad_at(parts, *pin) for i, role in known[1].items() if parts[i].id in ids and (pin := role.pin or role.asked)}
+    window = needed(edge, every, ids, nets, box, pins.values(), pins) if edge else None
+    if window:
+        joined = cut_out(api, every, window, ids, nets, poured)
+        notes.append('looked at x {}..{}, y {}..{} only, all that these lines can need: what lies outside was not there for the search, the rule check and the proof'.format(*(round(window[k]) for k in (0, 2, 1, 3))))
+        footprints = api.get_footprints()
+    refill(api)
     there, base = copper(api), judged(board)
     ours = ids | {q.item.id.value for p in moving for q in p.pads}
-    box, may_go = box_of(a.area) if a.area else None, free(api, nets)
-    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box, near, turns, a.anew, a.at, through)
+    may_go = free(api, nets)
+    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, turns, a.anew, a.at, through, joined, known)
     # What begins from nothing needs the lines out of its way; what is mended keeps those that others use too
     wide, wide_text = set(), None
     if a.unroute and not a.anew:
         wide = taken_up(board, [Part(f) for f in footprints], ids, may_go, nets, poured, box, True)[0]
+        refill(api)
         wide_text = ground()[0]
         api.create_items([there[i] for i in wide])
     removed, holding, fast = taken_up(board, [Part(f) for f in api.get_footprints()], ids, may_go, nets, poured, box, a.anew)
+    refill(api)
     by_net = lambda items: some([f'{n} {k}' for n, k in collections.Counter(there[i].net.name for i in items).most_common()])
     if removed and not a.unroute:
         raise Problem(f'nothing placed: {len(removed)} tracks and vias lead to these parts and to nothing else: {by_net(removed)}. With --unroute the plan takes them up; '
@@ -523,7 +592,8 @@ def work(c, a, d):
     outside = [p.ref for i, p in enumerate(parts) if i in was and not on_board(p, outline)]
 
     threads = a.threads or max(1, len(os.sched_getaffinity(0)) // 2)
-    w, h = (box[2] - box[0] + 16, box[3] - box[1] + 16) if box else (outline[2] - outline[0], outline[3] - outline[1])
+    seen = box or window
+    w, h = (seen[2] - seen[0] + 16, seen[3] - seen[1] + 16) if seen else (outline[2] - outline[0], outline[3] - outline[1])
     layers = api.get_copper_layer_count() - len(planes)
     seeds = max(2, min(threads, 8, int(MEMORY / (30 * w * h / 0.15 ** 2 * layers))))
     old_ = run(d, 1, 1, 0, ['moves=0'])[0][2]
@@ -555,7 +625,7 @@ def work(c, a, d):
             gone.append(g)
             solder.append(paste)
             fresh.append([m for m in wrong if m.error_type not in SILK])
-            texts.append(snapshot(api, step, planes, nets, costs))
+            texts.append(snapshot(api, step, planes, nets, costs, window=window))
         with concurrent.futures.ThreadPoolExecutor(len(places_)) as pool:
             each = max(1, threads // len(places_))
             for k, by_net_ in enumerate(pool.map(lambda k: weighed(router(d, k, texts[k][0], options, each, 2)), range(n, len(texts))), n):

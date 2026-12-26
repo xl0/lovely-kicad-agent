@@ -20,8 +20,9 @@ from kipy.proto.common.commands import editor_commands_pb2 as ec
 from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .boardio import ratsnest, refill
+from .children import end_with_us
 from .facts import names as some, violations
-from .route import LONG, copied, copper, judged, kept, opened, picture, rules_of, sigterm_cleans_up, standstill, wrong_in
+from .route import LONG, copied, copper, judged, kept, opened, picture, rules_of, standstill, wrong_in
 from .session import Busy, Problem
 
 TRIES = 3  # so often the person may change the board while we look whether the plan fits
@@ -51,7 +52,7 @@ def apply(s, number, anyway=False):
     message = f'Route {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
     step, seconds, base = KIID(value=str(uuid.uuid4())), plan['seconds'], counted(plan['wrong'][0])
 
-    with sigterm_cleans_up():
+    with end_with_us():
         revision = api.revision() if rules_of(s.project) == plan['rules'] else ''
         for _ in range(TRIES):
             if revision != plan['revision']:

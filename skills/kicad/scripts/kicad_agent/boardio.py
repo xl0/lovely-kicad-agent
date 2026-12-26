@@ -193,14 +193,15 @@ def shape_lines(shape):
     raise ValueError(f'shape {kind}')
 
 
-def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=()):
+def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None):
     """The text the router reads, the nets by number, and how many connections are open.
 
     planes: copper layers that take no tracks. only: names of nets to lay; a net with a zone that is whole now is joined again
     if the new tracks cut it, whether named or not. pairs: (one, other, mm), net classes or nets (with *) to keep apart where they can be. gone: ids of tracks and vias taken as not there. within: x0, y0, x1, y1 in mm,
     no new copper outside. laid: (name, corners) of an earlier result. widths: (net with *, mm), the last that fits holds. rules: Rules, if
     they were read before. soft: groups of nets, pairs mostly, whose tracks may be crossed where there is no other way: the result then has
-    `crossed`, the number of the group, a place, and for which nets; it has to be taken up."""
+    `crossed`, the number of the group, a place, and for which nets; it has to be taken up. window: x0, y0, x1, y1 in mm, the router sees no more of the board,
+    and of a net only the pieces that reach in there."""
     tracks, vias = ([x for x in items if x.id.value not in gone] for items in (board.get_tracks(), board.get_vias()))
     layers = [x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')]
     layers.sort(key=lambda x: (x == bt.BL_B_Cu, x))
@@ -573,6 +574,9 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
             for kind in 'tv':
                 out.append(f'obs 0 {every} {kind} 0 0 {points([(p[0], p[1]), (p[2], p[1]), (p[2], p[3]), (p[0], p[3])])}')
     costs = costs or {}
+    if window:
+        xs, ys = ([min(max(v, window[k]), window[k + 2]) for v in vs] for k, vs in enumerate((xs, ys)))
+        out = in_window(out, window)
     head = [f'snapshot {VERSION}', f'grid {step} {math.floor(min(xs) / step) * step:.5f} {math.floor(min(ys) / step) * step:.5f} {max(xs)} {max(ys)}']
     for x in names:
         cost, prefer = costs.get(x, (1, '-'))
@@ -634,6 +638,22 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
             if track is not None or via is not None:
                 head.append(f'keep {q} {e} {-1e9 if track is None else track:.6g} {-1e9 if via is None else via:.6g}')
     return '\n'.join(head + out) + '\n', {i: n for n, i in number.items()}, len(edges)
+
+
+def in_window(lines, window):
+    """The lines of a snapshot without what lies outside, 3 mm round the window left, and without the pieces of nets that are nowhere in it"""
+    first = {'obs': 7, 'hole': 1, 'paste': 3, 'term': 4, 'spokes': 2}  # where the corners begin, or the one place
+    def near(w):
+        at = first[w[0]]
+        more = 0 if w[0] in ('term', 'spokes') else 3
+        x, y = (list(map(float, w[at + k:at + 2 if w[0] in ('hole', 'term', 'spokes') else None:2])) for k in (0, 1))
+        return min(x) <= window[2] + more and max(x) >= window[0] - more and min(y) <= window[3] + more and max(y) >= window[1] - more
+    out = []
+    for line in lines:
+        kind = line.split(' ', 1)[0]
+        if kind not in first or near(line.split()):
+            out.append(line)
+    return out
 
 
 def bare_places(board, nets):

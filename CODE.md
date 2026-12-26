@@ -114,6 +114,10 @@
     lies (`mends` in placer.cpp); parts whose move was good for nothing by the router's result go back (`bound`). A part that
     lies far from the pin the netlist speaks for is asked about, not carried there (`roles`, `lying`). Copper: only what serves nothing but parts that move goes
     (`taken_up`). Nets that parts beside the board join are one line for the placer (`seen_through`).
+    If the parts and their lines need less than half of the board (`needed`), the rest is taken off the copy first (`cut_out`): fills, rule checks and the
+    router's raster (`boardio.snapshot`, `window`) are then small. What each part is for is worked out before, with all parts there (`roles_on`, `elsewhere`).
+  - `children.py`: programs that `kc` starts for itself (placer, router, a copy's KiCad) are started by `start`, and run inside `end_with_us`: they end with it,
+    however it ends.
     A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
     directory of their own (`place.ROOT`). `placer.cpp`: annealing on straight lines (`State`), then with each net laid on a coarse raster
     (`Laid`); parts that belong alike to like chips share one place in the chip's frame (`Units`), so copies are exact by construction.

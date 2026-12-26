@@ -43,6 +43,9 @@ all copies. Half of the tries have one kind of unit, the others two or three, by
 `kc place` then routes the best three and compares net by net with the board as it lies: of a mended one the parts go back whose move was good for nothing
 (`bound` says what goes back with them), and that is routed again, up to five times.
 
+A few parts of a large board: only the window round what their lines can need stays on the copy. Six parts, before -> after: `vme-wren` (1508 parts, 12 layers) 736 -> 72 s,
+`video` 56 -> 17 s, with the same verdict. Nearly all of the time had gone into filling zones (20 times), the router's raster and lists of all parts.
+
 `test=1` prints how the sums go.
 
 ## What was learned

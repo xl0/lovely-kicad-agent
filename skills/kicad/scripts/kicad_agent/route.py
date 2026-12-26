@@ -13,13 +13,13 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import stat
 import subprocess
 import tempfile
 import time
 
 from . import session as sessions
+from .children import end_with_us, start
 from .session import PCB, PREFIX, Problem
 
 ROUTER = f'{PREFIX}/bin/kicad-router'
@@ -116,23 +116,11 @@ def new_plan(project, root=ROOT):
     with open(f'{root}/last', 'w') as f:
         f.write(str(number))
     try:
-        with sigterm_cleans_up():
+        with end_with_us(lambda: shutil.rmtree(f'{root}/{number}', ignore_errors=True)):
             yield number, f'{root}/{number}'
     except BaseException:
         shutil.rmtree(f'{root}/{number}')
         raise
-
-
-@contextlib.contextmanager
-def sigterm_cleans_up():
-    """SIGTERM ends the program as any other error does"""
-    def ended(*_):
-        raise SystemExit(143)
-    before = signal.signal(signal.SIGTERM, ended)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGTERM, before)
 
 
 def copied(s, path):
@@ -167,7 +155,7 @@ def opened(project, d):
     env = {k: v for k, v in os.environ.items() if k != 'KICAD_API_SOCKET'} | {
         'KICAD_CONFIG_HOME': home, 'XDG_DATA_HOME': f'{home}/data', 'XDG_CACHE_HOME': f'{home}/cache'}
     with open(f'{d}/kicad.log', 'w') as log:
-        process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', socket], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        process = start([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', socket], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
         while not sessions.listens(socket):
             if process.poll() is not None:
@@ -324,7 +312,7 @@ def router(d, k, text, options, threads, seeds):
     try:
         for seed in range(1, seeds + 1):
             with open(f'{d}/router{k}.{seed}.log', 'w') as log:
-                running[seed] = subprocess.Popen(['nice', '-n', '10', ROUTER, f'{d}/snapshot{k}', f'{d}/result{k}.{seed}', f'seed={seed}', f'threads={threads // seeds}', *options],
+                running[seed] = start(['nice', '-n', '10', ROUTER, f'{d}/snapshot{k}', f'{d}/result{k}.{seed}', f'seed={seed}', f'threads={threads // seeds}', *options],
                                                  stderr=log)
         while running and time.time() < until:
             time.sleep(0.05)

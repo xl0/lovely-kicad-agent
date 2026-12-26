@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|sensors|plans|person|boards|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|sensors|plans|person|boards|window|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -11,15 +11,18 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'sensors', 'plans', 'person', 'boards', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'sensors', 'plans', 'person', 'boards', 'window', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -409,8 +412,104 @@ def bed():
         subprocess.run([script, 'down', 'place'], capture_output=True)
 
 
+def window():
+    """A few parts of a large board: only the piece round them is looked at, and what is planned there holds on all of it"""
+    p = Project('video')
+    p.kc('start', '--convert')
+    p.kc('save')
+    before = errors(p.pro.replace('_pro', '_pcb'))
+    six = ['R19', 'C5', 'C66', 'C65', 'C10', 'C7']
+    code, out, made, d = p.place(*six, '--unroute', '--anew', '--seconds', '15')
+    seen = re.search(r'looked at x (\d+)\.\.(\d+), y (\d+)\.\.(\d+) only', out)
+    check('six of 189 parts: the window is told', not code and seen, out)
+    x0, x1, y0, y1 = map(int, seen.groups())
+    check('  they stay in it', made['parts'] and all(x0 - 1 < x['to'][0] < x1 + 1 and y0 - 1 < x['to'][1] < y1 + 1 for x in made['parts']), out)
+    check('  they can be routed, as they could be before', '0 open' in out and 'as the parts lie now: 0 open' in out, out)
+    parts = p.state()['parts']
+    code, out = p.kc('place', '--apply', os.path.basename(d))
+    after = p.state()['parts']
+    check('  applied: these move, all others are there and where they were', not code and {r for r in parts if parts[r] != after.get(r)} == {x['ref'] for x in made['parts']}, out)
+    p.kc('save')
+    check('  no new error on all of the board', not errors(p.pro.replace('_pro', '_pcb')) - before, str(errors(p.pro.replace('_pro', '_pcb')) - before))
+    code, out, *_ = p.place('C*', 'R*', '--unroute', '--seconds', '3', '--routing', '3')
+    check('most of its parts: all of the board is looked at', not code and 'looked at' not in out, out)
+
+
+def ends():
+    """What `kc place` and `kc route` start goes with them, however they end; also the KiCad that a copy is open in"""
+    def below(pid):
+        """{pid: name} of all that a process started, and what these started"""
+        every, out, todo = [], {}, [pid]
+        for d in glob.glob('/proc/[0-9]*'):
+            try:
+                with open(f'{d}/stat') as f:
+                    head, tail = f.read().rsplit(')', 1)
+            except OSError:
+                continue
+            every.append((int(tail.split()[1]), int(head.split()[0]), head.split('(', 1)[1]))
+        while todo:
+            up = todo.pop()
+            for _, child, name in (x for x in every if x[0] == up):
+                out[child] = name
+                todo.append(child)
+        return out
+
+    def there(pid):
+        try:
+            with open(f'/proc/{pid}/stat') as f:
+                return f.read().rsplit(')', 1)[1].split()[0] != 'Z'
+        except OSError:
+            return False
+
+    def seen(told, seconds=60):
+        until = time.time() + seconds
+        while not (x := told()) and time.time() < until:
+            time.sleep(0.02)
+        return x
+
+    p = Project('multichannel')
+    p.kc('start', '--convert')
+    commands = {'kicad-placer': ['place', 'C*', 'R*', '--unroute', '--anew', '--seconds', '40'], 'kicad-router': ['route', '--all', '--seconds', '40'], 'kicad-cli': ['route', '--all', '--seconds', '40']}
+    p.py('\nx = pcb.api\nx.remove_items([*x.get_tracks(), *x.get_vias()])')  # for the router to have work
+    for program, command in commands.items():
+        plans_ = lambda: glob.glob(f'{TMP}/kicad-{command[0]}-*/multichannel*/[0-9]*')
+        for d in plans_():  # of the tests before
+            shutil.rmtree(d)
+        for how in ('TERM', 'INT', 'HUP', 'KILL', 'the shell gone', 'in the background'):
+            with open(f'{TMP}/ends.txt', 'w') as log:
+                line = shlex.join([KC, '-p', p.pro, *command])
+                shell = subprocess.Popen(['bash', '-c', f'{line} & wait' if how == 'in the background' else f'{line}; exit'], env=p.env, cwd=TMP, stdout=log, stderr=log, start_new_session=True)
+            started = seen(lambda: (x := below(shell.pid)) and program in x.values() and x)
+            if not started:
+                check(f'{program}, {how}: it ran', False, open(f'{TMP}/ends.txt').read())
+                continue
+            time.sleep(0.3)
+            started = below(shell.pid)
+            kc = next(i for i, name in started.items() if name.startswith('python'))
+            if how in ('the shell gone', 'in the background'):
+                shell.kill()
+            else:
+                os.kill(kc, getattr(signal, f'SIG{how}'))
+            t0 = time.time()
+            if how == 'in the background':
+                time.sleep(1)
+                check(f'{program}, {how}: goes on without the shell', all(map(there, (kc, *(i for i, n in started.items() if n == program)))))
+                os.kill(kc, signal.SIGTERM)
+            left = seen(lambda: not any(map(there, started)), 8)
+            check(f'{program}, {how}: all gone in {time.time() - t0:.1f} s', left, str({i: n for i, n in started.items() if there(i)}))
+            for i in (i for i in started if there(i)):
+                os.kill(i, signal.SIGKILL)
+            shell.wait()
+            if how != 'KILL':
+                check(f'{program}, {how}: nothing of the plan is left', not plans_(), str(plans_()))
+            for d in plans_():
+                shutil.rmtree(d)
+    code, out = p.kc('py', '-', text='print(len(pcb.parts()))')
+    check('the KiCad that has the project open is not among them', not code, out)
+
+
 try:
-    for part in (paste, slot, sensors, plans, person, boards, bed):
+    for part in (paste, slot, sensors, plans, person, boards, window, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

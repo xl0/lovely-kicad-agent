@@ -23,7 +23,9 @@ side by side, what moves in green, on the back violet, with its reference. What 
     kc place --plans                      # they go after a day; --drop N, or all
 
 It takes `--seconds` (60) for the search, up to `--routing` (30) for the router, and that several times over with rule checks between: one to four minutes, on boards of
-more than a thousand parts over ten. More of both helps on full boards.
+more than a thousand parts over ten. More of both helps on full boards. For a few parts it cuts the piece of the board out that their lines can need (`looked at x ..`): half a
+minute, one and a half on the largest boards. Name parts by groups, each at its place, rather than all at once.
+Stopped (a signal, or the shell that started it is gone) it leaves nothing running; with `&` or `nohup` it goes on without the shell.
 Locked parts, parts in a group and what `--fix` names stay, and lights that lie on the board, unless you name them in full. No part changes its side.
 Connectors, modules with an antenna, lights and switches are for the case and the hand: place them with the person first.
 

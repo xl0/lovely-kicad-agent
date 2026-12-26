@@ -6,9 +6,7 @@ import functools
 import math
 import os
 import re
-import signal
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -24,6 +22,7 @@ from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 
+from .children import end_with_us, start
 from .schematic import match_net, meet, mm, natural, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
 
@@ -139,10 +138,8 @@ def opened_aside(path, d):
     directory `d`; the fonts are the person's, as text in copper has its place in the fill."""
     env = {k: v for k, v in os.environ.items() if k != 'KICAD_API_SOCKET'} | {
         'KICAD_CONFIG_HOME': f'{d}/settings', 'KICAD_DOCUMENTS_HOME': f'{d}/data', 'KICAD_CACHE_HOME': f'{d}/cache'}
-    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that it ends with us
     with open(f'{d}/log', 'w') as log:
-        process = subprocess.Popen([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', f'{d}/sock'], env=env, stdin=subprocess.DEVNULL,
-                                   stdout=log, stderr=log)
+        process = start([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', f'{d}/sock'], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
         while not listens(f'{d}/sock'):
             if process.poll() is not None:
@@ -155,7 +152,6 @@ def opened_aside(path, d):
     finally:
         process.kill()
         process.wait()
-        signal.signal(signal.SIGTERM, before)
 
 
 class Board(Document):
@@ -276,7 +272,7 @@ class Board(Document):
         with tempfile.TemporaryDirectory(prefix='kc-') as d:
             path = f'{d}/copy.kicad_pcb'
             self.api.save_as(path)
-            with opened_aside(path, d) as board:
+            with end_with_us(), opened_aside(path, d) as board:
                 before = board.get_as_string()
                 board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
                 return board.get_as_string() != before

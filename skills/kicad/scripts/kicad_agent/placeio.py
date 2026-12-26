@@ -1,5 +1,6 @@
 """A board as the text that the placer (router/placer.cpp) reads: parts, pads, nets, what is fixed, and what belongs to what."""
 import collections
+import functools
 import math
 import re
 
@@ -228,7 +229,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     supply = {n for n, pads in of_net.items() if n not in ground and (n in planes or any(kind(i, k) in (POWER_IN, POWER_OUT) or SUPPLIES.fullmatch(pin(i, k)) for i, k in pads if chip(i))
                                                                     or SUPPLY.match(n)
                                                                     or sum(parts[i].is_c and bool(set(parts[i].nets) & ground) for i, _ in pads) > 1)}
-    sheet = lambda i: [x.value for x in parts[i].item.proto.symbol_path.path][:-1]
+    sheet = functools.cache(lambda i: tuple(x.value for x in parts[i].item.proto.symbol_path.path)[:-1])  # a message of all of the part each time
     large = lambda i: (farads(parts[i].value) or 0) >= LARGE or bool(parts[i].body) and size(parts[i].body) > LARGE_BODY
     # What a net comes from: outputs of regulators, coils of those that switch, else a plug
     feeding = lambda net: ([x for x in of_net[net] if chip(x[0]) and (kind(*x) == POWER_OUT or FEEDS.fullmatch(pin(*x)))] or [x for x in of_net[net] if parts[x[0]].letters == 'L']
@@ -398,7 +399,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     # What stands on one sheet of the schematic belongs together: a weak pull to the largest chip there. Equal sheets become equal units by it
     sheets = collections.defaultdict(list)
     for i, p in enumerate(parts):
-        sheets[tuple(x.value for x in p.item.proto.symbol_path.path)[:-1]].append(i)
+        sheets[sheet(i)].append(i)
     if len(sheets) > 1:
         held = {t[1] for t in terms}
         for path, members in sheets.items():
@@ -440,15 +441,38 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     return terms, told
 
 
-def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=()):
+def listed(board):
+    """The parts of a board, in the order that their places in lists mean"""
+    return sorted((Part(f) for f in board.get_footprints()), key=lambda p: (p.ref, p.id))  # KiCad's order changes with every edit
+
+
+def roles_on(board, parts, near=None, anew=False, fetch=()):
+    """`roles` of all parts of a board. anew: where they lie now says nothing"""
+    items = [p.item for p in parts]
+    xs, ys = ([p[k] for e in edges_of(board, items) for p in e] for k in (0, 1))
+    lying = {i for i, p in enumerate(parts) if min(xs) < p.x < max(xs) and min(ys) < p.y < max(ys)} if xs and not anew else set()
+    return roles(parts, planes_of(board, outline_area(board, items)), near or {}, lying, fetch)
+
+
+def elsewhere(terms, told, parts, others):
+    """What `roles` told of `parts`, for a list in which some of them are missing"""
+    now = {p.id: i for i, p in enumerate(others)}
+    to = [now.get(p.id) for p in parts]
+    at = lambda pin: pin and to[pin[0]] is not None and (to[pin[0]], pin[1]) or None
+    return ([(w, to[a], j, to[b], k) for w, a, j, b, k in terms if None not in (to[a], to[b])],
+            {to[i]: Role(role.what, role.of, at(role.pin), role.text, at(role.asked), role.within) for i, role in told.items() if to[i] is not None})
+
+
+def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=(), joined=(), known=None):
     """The text for the placer, the parts in its order, and {place in it: Role} of those that have one.
     free: tells for a Part whether it may move. taken: copper layers without tracks. loose: courtyards may overlap (the board's rules say
     so): then the bodies count, or of the parts that stay without one the pads. area: x0, y0, x1, y1, where the parts that move have to stay. near: {reference: pad}
     ('U3.7', or a part) that say more than the netlist does. turns: {id: ((x, y), step)}: these keep that point of their frame where it is and
     turn only, to multiples of step degrees. anew: where the parts lie now says nothing. fetch: as for `roles`.
-    through: groups of nets that are joined by parts not there yet: for the lines each is one."""
-    footprints = board.get_footprints()
-    parts = sorted((Part(f) for f in footprints), key=lambda p: (p.ref, p.id))  # KiCad's order changes with every edit
+    through: groups of nets that are joined by parts not there yet: for the lines each is one. joined: nets that are whole, whatever is missing here.
+    known: (terms, told, parts) of `roles_on` for the board with all that is missing here."""
+    parts = listed(board)
+    footprints = [p.item for p in parts]
     mobile = [bool(free(p)) for p in parts]
     layers = [x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')]
     layers.sort(key=lambda x: (x == bt.BL_B_Cu, x))
@@ -470,9 +494,7 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
     for e in edges:
         out += [f'edge {a[0]:.4f} {a[1]:.4f} {b[0]:.4f} {b[1]:.4f}' for a, b in zip(e, e[1:])]
 
-    xs, ys = ([p[k] for e in edges for p in e] for k in (0, 1))
-    lying = {i for i, p in enumerate(parts) if min(xs) < p.x < max(xs) and min(ys) < p.y < max(ys)} if xs and not anew else set()
-    terms, told = roles(parts, planes, near or {}, lying, fetch)
+    terms, told = elsewhere(*known, parts) if known else roles_on(board, parts, near, anew, fetch)
     nets = board.get_nets()
     number = {n.name: i + 1 for i, n in enumerate(sorted(nets, key=lambda n: n.name)) if n.name}
     wanted = {n for p, moves in zip(parts, mobile) if moves for n in p.nets if n}
@@ -480,7 +502,7 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
         number.update(dict.fromkeys(group, number[min(group)]))
         wanted |= set(group) if wanted & set(group) else set()
     shown = {i: name for name, i in reversed(number.items())}  # one name for each number
-    open_lines = ratsnest(board)
+    open_lines = [e for e in ratsnest(board) if e.net.name not in joined]
     broken, loose_ends = {e.net.name for e in open_lines}, {end.item.value for e in open_lines for end in (e.start, e.end)}
     rules, classes = Rules(board, layers), board.get_netclass_for_nets(nets)
     mm = lambda v, other: v / MM if v else other
