@@ -89,7 +89,7 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--planes', {'help': "In1.Cu,In2.Cu: layers without tracks; 'none'. Default: those that the board declares as power planes, and inner ones that zones fill are dear"}),
         ('--cost', {'nargs': '+', 'default': [], 'metavar': 'WHAT=TIMES', 'help': 'In2.Cu=3 via=2: how much dearer than usual'}),
         ('--prefer', {'nargs': '+', 'default': [], 'metavar': 'LAYER=h|v', 'help': 'F.Cu=h B.Cu=v: direction of most tracks on a layer'}),
-        ('--seconds', {'type': int, 'default': 60, 'help': 'for the search, at most; the checks come on top'}),
+        ('--seconds', {'type': int, 'default': 90, 'help': 'for the search, at most; reading a large board and the checks come on top'}),
         ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: also a plan that leaves lines open which are joined now'}),

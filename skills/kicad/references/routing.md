@@ -22,7 +22,8 @@ A plan that leaves lines open which are joined now is refused too, by name; `--a
     kc route --all --pairs                # differential pairs too, side by side
     kc route --plans                      # they go after a day; --drop N, or all
 
-It takes the search's seconds (at most `--seconds`, 60 by default) and a rule check before and after. Give the command time to end.
+It takes the search's seconds (at most `--seconds`, 90 by default), some for reading a large board, and a rule check before and after. Give the
+command time to end. Lines whose turn did not come are told: `NOT LOOKED FOR to the end`.
 Small boards get four tries side by side, of which the best is kept, so the same command can give another plan. Meant for some
 hundred lines: a board with thousands does not get finished, lay it part by part.
 

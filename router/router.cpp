@@ -3,7 +3,9 @@
 //
 //   g++ -O2 -fopenmp -std=c++20 -o kicad-router router.cpp;  kicad-router SNAPSHOT RESULT [key=value ...]
 //
-// Options and their defaults are in P. threads=N: without it, half of the CPUs that the process may use.
+// Options and their defaults are in P. seconds=: for the rounds, tidy=: for making it better; it ends after 10/9 of both, reading aside,
+// or half as long again if very many nets are still in each other's way after the rounds.
+// threads=N: without it, half of the CPUs that the process may use.
 //
 // Snapshot, a line each, mm:
 //   snapshot VERSION               the first line. A change of the format changes the number (see VERSION)
@@ -33,10 +35,12 @@
 // Result, a line each; NET as in the snapshot, names with _ for a space, mm:
 //   track NET LAYER WIDTH X Y X Y     via NET DIAMETER DRILL X Y
 //   laid ...                          for the next snapshot
-//   open NET LINES no-way|no-room X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
+//   open NET LINES no-way|no-room|no-time X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
+//                                  no-time: not looked for to the end
 //   clash X Y NAME NAME ...           there the first had no room, as the others wanted it too
 //   crossed GROUP X Y NAME ...        the group has to go, for these nets; X Y: a place of the first one
 //   vias NET HAS LEAST MM             with the others as they lie the net could do with LEAST vias, and MM more of track
+//   unasked N                         for so many nets there was no time to find that out
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -76,8 +80,13 @@ struct Net
     vector<Pour> pours;
     bool touched = false;     // laid anew in this run
     bool hopeless = false;    // no way even across others
+    bool late = false;        // open, as there was no time
     vector<Cell> stuck;   // where a search began that found nothing
 };
+
+const auto began = chrono::steady_clock::now();
+double now() { return chrono::duration<double>( chrono::steady_clock::now() - began ).count(); }
+double stopAt = 1e30;   // no search goes on after that
 
 double STEP, X0, Y0; int NX, NY, NXY, NL;
 vector<double> layerCost; vector<char> layerPref, layerRoutable; vector<string> layerName;
@@ -404,16 +413,22 @@ Fill fill( const Net& n )
     return f;
 }
 
-// Lays all of a net. hard: others are walls. Returns what stays open
+// Lays all of a net. hard: others are walls. Returns what stays open. After stopAt a net without zones keeps what it had
 int route( Net& n, double pres, bool hard )
 {
+    if( n.pours.empty() && now() > stopAt )
+    {
+        if( n.clusters > 1 && n.paths.empty() && !n.open ) { n.open = n.clusters - 1; n.late = true; }
+        return n.open;
+    }
     if( N.empty() )
     {
         const size_t all = (size_t) NXY * NL;
         N.resize( all ); label.assign( all, -1 ); guideMap.assign( all, 0 ); tooNear.assign( NXY, 0 );
     }
     n.touched = true;
-    vector<Path> before; before.swap( n.paths ); n.open = 0; n.stuck.clear();
+    vector<Path> before; before.swap( n.paths ); const int openBefore = n.open; const bool lateBefore = n.late; n.open = 0; n.late = false; n.stuck.clear();
+    const vector<Path> old = n.pours.empty() && stopAt < 1e30 ? before : vector<Path>();
     if( n.clusters < 2 && n.pours.empty() ) return 0;
     const int c = n.cls; const Class& cl = classes[c];
     double viaCost = P["via"], bend = P["bend"], against = P["against"], guideCost = P["guide"];
@@ -512,9 +527,33 @@ int route( Net& n, double pres, bool hard )
         Q.clear();
         // Not where another's new track or via is too near: a pad or a fill can be there all the same, being thinner than a track
         for( Cell s : tree ) if( N[s].id != id && !( hard && N[s].goal != goalId && layerRoutable[s / NXY] && oc[s / NXY][s % NXY] ) ) { N[s].g = 0; N[s].id = id; N[s].from = 255; Q.push( h( s % NXY % NX, s % NXY / NX ), s ); }
-        Cell end = UINT32_MAX; long count = 0;
+        // A search that takes long is often for a place that is shut in, and would go over the whole board to find that out. Looked at from
+        // there it is quickly seen. Whether none of the goals can be come to, as far as `most` cells round each tell; turns aside
+        auto shutIn = [&]( size_t most )
+        {
+            vector<Cell> back; bool shut = true;
+            auto add = [&]( Cell t ) { if( N[t].id == id ) shut = false; else if( label[t] == -1 ) { label[t] = -3; back.push_back( t ); } };
+            for( int k : cs ) if( shut )
+            {
+                const size_t before = back.size(); for( Cell s : members[k] ) add( s );
+                for( size_t i = before; i < back.size() && shut; i++ )
+                {
+                    const Cell s = back[i], p = s % NXY; const int l = s / NXY, x = p % NX, y = p / NX, o = own[l][p], v = ownV[p];
+                    if( back.size() - before > most ) shut = false;
+                    if( layerRoutable[l] && ( !o || o == n.id ) && !( hard && oc[l][p] ) ) for( int d = 0; d < 8; d++ )
+                        if( const int X = x + DX[d], Y = y + DY[d]; X >= 0 && Y >= 0 && X < NX && Y < NY && !( cuts[l][p] >> d & 1 ) ) add( X + Y * NX + l * NXY );
+                    if( ( !v || v == n.id ) && !( hard && ocV[p] ) && tooNear[p] != myVias ) for( int L = 0; L < NL; L++ )
+                        if( L != l && ( layerRoutable[L] || N[p + L * NXY].id == id ) ) add( p + L * NXY );
+                }
+            }
+            for( Cell t : back ) label[t] = -1;
+            return shut;
+        };
+        Cell end = UINT32_MAX; long count = 0, look = 1 << 17;
         while( Q.n )
         {
+            if( !( count & 0xfff ) && now() > stopAt ) { n.late = true; break; }
+            if( home < 0 && count == look ) { if( shutIn( look / 8 ) ) break; look *= 2; }
             Cell s = Q.pop();
             int l = s / NXY; Cell p = s % NXY; int x = p % NX, y = p / NX;
             float g = N[s].g;
@@ -563,7 +602,7 @@ int route( Net& n, double pres, bool hard )
         {
             // On with the next one that is not home yet
             cs.erase( home );
-            if( end == UINT32_MAX ) { n.open++; n.stuck.push_back( tree[0] ); }
+            if( end == UINT32_MAX ) { n.open++; if( !n.late ) n.stuck.push_back( tree[0] ); }
             else
             {
                 Path path; Cell s = end;
@@ -585,7 +624,7 @@ int route( Net& n, double pres, bool hard )
         if( end == UINT32_MAX )
         {
             // This start can't be left, or none of the others reached: go on from another
-            n.open++; n.stuck.push_back( tree[0] ); first = *cs.begin(); cs.erase( first ); tree.clear(); grow( first );
+            n.open++; if( !n.late ) n.stuck.push_back( tree[0] ); first = *cs.begin(); cs.erase( first ); tree.clear(); grow( first );
             continue;
         }
         Path path; Cell s = end;
@@ -604,6 +643,7 @@ int route( Net& n, double pres, bool hard )
         cs.erase( hit );
         n.paths.push_back( move( path ) );
     }
+    if( n.late && !old.empty() ) { n.paths = old; n.open = openBefore; n.late = lateBefore; }
     return n.open;
 }
 
@@ -621,8 +661,6 @@ double lengthOf( int& vias )
 
 int main( int argc, char** argv )
 {
-    auto t0 = chrono::steady_clock::now();
-    auto now = [&] { return chrono::duration<double>( chrono::steady_clock::now() - t0 ).count(); };
     for( int i = 3; i < argc; i++ ) { string a = argv[i]; size_t e = a.find( '=' ); if( !P.count( a.substr( 0, e ) ) ) { cerr << "unknown " << a << "\n"; return 2; } P[a.substr( 0, e )] = stod( a.substr( e + 1 ) ); }
     if( argc < 3 ) { cerr << "usage: kicad-router SNAPSHOT RESULT [key=value ...]; snapshots of version " << VERSION << "\n"; return 2; }
     // The CPUs that the process may use, not all of the machine: half of them, unless told
@@ -908,6 +946,8 @@ int main( int argc, char** argv )
     }
     if( talk ) cerr << NX << " x " << NY << " x " << NL << ", " << nets.size() << " nets, " << total << " connections, " << dead << " pads without access, " << now() << " s to set up\n";
 
+    // Reading takes its time on large boards, whatever is asked for. From here on the clock counts
+    const double all = ( P["seconds"] + P["tidy"] ) / 0.9, end = now() + all; stopAt = now() + P["seconds"];
     mt19937 rnd( (int) P["seed"] );
     vector<int> order; for( size_t i = 0; i < nets.size(); i++ ) if( nets[i].clusters > 1 || ( nets[i].clusters && !nets[i].pours.empty() ) ) order.push_back( i );
     shuffle( order.begin(), order.end(), rnd );
@@ -959,7 +999,7 @@ int main( int argc, char** argv )
         if( talk && now() - said > 10 ) { said = now(); cerr << "first round: " << end << " of " << fresh.size() << " nets, " << said << " s\n"; }
     }
     int bad = 0, least = INT32_MAX, since = 0;
-    for( it = 1; !gentle && it <= P["iters"] && now() < P["seconds"]; it++ )
+    for( it = 1; !gentle && it <= P["iters"] && now() < stopAt; it++ )
     {
         vector<int> hot; bad = 0;
         for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless ) k++; if( k ) { hot.push_back( i ); bad += k; } }
@@ -978,7 +1018,7 @@ int main( int argc, char** argv )
             #pragma omp parallel for schedule( dynamic, 1 ) num_threads( (int) P["threads"] )
             for( size_t j = k; j < end; j++ ) if( Net& n = nets[hot[j]]; clash[j - k] )
             {
-                route( n, pres, false ); n.hopeless = n.open;
+                route( n, pres, false ); n.hopeless = n.open && !n.late;
             }
             searching += now() - began;
             for( size_t j = k; j < end; j++ ) if( clash[j - k] ) mark( nets[hot[j]] );
@@ -986,7 +1026,9 @@ int main( int argc, char** argv )
         for( int i : poured ) { unmark( nets[i] ); route( nets[i], pres, false ); mark( nets[i] ); }
         pres = min( pres * P["grow"], P["most"] );
     }
+    stopAt = end + all / 2;   // what had no room in the end and is not laid again would all be open: that comes before beauty
     vector<int> out; ostringstream crossed;
+    auto drop = [&]( int i ) { unmark( nets[i] ); nets[i].paths.clear(); nets[i].open = 0; out.push_back( i ); };
     if( !soft.empty() )
     {
         // Who is still crossed gives way, the others are as fixed as all else
@@ -1017,7 +1059,7 @@ int main( int argc, char** argv )
                 if( k && q == was ) ok &= open( viaMap( c ), q );
                 else if( k ) for( int d = 0; d < 8; d++ ) if( was + DX[d] + DY[d] * NX == q && cut[trackMap( c, L )][was] >> d & 1 ) ok = false;
             }
-            if( !ok ) { unmark( n ); n.paths.clear(); out.push_back( i ); }
+            if( !ok ) drop( i );
         }
     }
     // What is still in conflict goes, the worst first, and is laid where there is room
@@ -1037,7 +1079,7 @@ int main( int argc, char** argv )
                 if( j && nets[i].pours.empty() ) j += 1 << 20;
                 if( j > k ) { k = j; worst = i; } }
         if( worst < 0 ) break;
-        unmark( nets[worst] ); nets[worst].paths.clear(); out.push_back( worst );
+        drop( worst );
     }
     for( int i : out ) { route( nets[i], 0, true ); mark( nets[i] ); }
     auto pourAgain = [&] { for( int i : poured ) { unmark( nets[i] ); route( nets[i], 0, true ); mark( nets[i] ); } };
@@ -1046,6 +1088,7 @@ int main( int argc, char** argv )
     auto starved = [&] { int s = 0; for( int i : poured ) s += fill( nets[i] ).starved; return s; };
     int vias, thin = starved(); double len = lengthOf( vias );
     if( talk ) cerr << "legal: " << out.size() << " nets laid again, " << openNow() << " open, " << thin << " starved, " << len << " mm, " << vias << " vias, " << now() << " s\n";
+    stopAt = end;
     // From here on a via and a bend cost more: in the rounds that only keeps the nets from getting out of each other's way
     P["via"] *= P["neat"]; P["bend"] *= P["calm"];
     // Each net once more, now that all others are there: shorter, fewer bends
@@ -1078,7 +1121,7 @@ int main( int argc, char** argv )
     if( P["tidy"] > 0 )
     {
         for( auto& h : history ) fill_n( h.begin(), h.size(), 0.f );
-        const double until = now() + P["tidy"]; const bool cuts = any_of( poured.begin(), poured.end(), [&]( int i ) { for( auto& p : nets[i].pours ) if( layerRoutable[p.layer] ) return true; return false; } );
+        const double until = stopAt = min( now() + P["tidy"], end - all / 20 ); const bool cuts = any_of( poured.begin(), poured.end(), [&]( int i ) { for( auto& p : nets[i].pours ) if( layerRoutable[p.layer] ) return true; return false; } );
         auto costOf = [&]( int i )
         {
             double c = nets[i].open * 1000.0;
@@ -1129,6 +1172,7 @@ int main( int argc, char** argv )
                 sort( todo.begin(), todo.end(), [&]( int a, int b ) { return span( a ) > span( b ); } );
                 mark( n ); laidNow.insert( i ); is += costOf( i ); if( is > was - 0.3 ) ok = false;
             }
+            if( now() > stopAt ) ok = false;   // some may lie as before, across others
             for( int i : todo ) mark( nets[i] );   // only if it failed: what is below puts all back
             if( ok && cuts ) for( int i : poured )
             {
@@ -1154,11 +1198,13 @@ int main( int argc, char** argv )
             if( talk ) cerr << "tidy: " << better << " better of " << tried << ", " << openNow() << " open, " << lengthOf( vias ) << " mm, " << vias << " vias, " << now() << " s\n";
             if( better == before && openNow() == 0 ) break;
         }
+        stopAt = end;
         if( cuts ) pourAgain();
         for( int k = 0; k < P["polish"]; k++ ) polish();   // those others made way for
     }
     // Between two cells a diagonal comes some um closer to a via, an end or a corner of others than the cells are. The counters don't
     // see that; it is rare. So where it is too close, that step is closed for the class, and the net laid once more
+    stopAt = max( end, now() + all / 20 );
     for( int round = 0; round < 20; round++ )
     {
         vector<int> track( (size_t) NXY * NL, -1 ), via( NXY, -1 ); map<int, set<size_t>> close; double most = 0;
@@ -1190,7 +1236,7 @@ int main( int argc, char** argv )
         if( close.empty() ) break;
         for( auto& [i, paths] : close )
         {
-            Net& n = nets[i]; unmark( n );
+            Net& n = nets[i]; unmark( n ); n.open += paths.size();
             for( auto w = paths.rbegin(); w != paths.rend(); w++ ) n.paths.erase( n.paths.begin() + *w );   // the rest of a net with a zone stays
             route( n, 0, true ); mark( n );
         }
@@ -1200,7 +1246,7 @@ int main( int argc, char** argv )
     if( talk ) cerr << "polished: " << openNow() << " open, " << starved() << " starved, " << len << " mm, " << vias << " vias, " << now() << " s, " << expanded / 1000000 << " M cells\n";
 
     // What the vias are for: the same net with as few as can be, past all the others as they lie
-    ostringstream reasons; const double viaCost = P["via"];
+    ostringstream reasons; int unasked = 0; stopAt = end; const double viaCost = P["via"];
     auto measure = [&]( const Net& n )
     {
         pair<int, double> m;   // vias, mm
@@ -1214,8 +1260,10 @@ int main( int argc, char** argv )
     for( int i : order )
     {
         Net& n = nets[i]; const auto has = measure( n ); if( !n.touched || !n.pours.empty() || n.open || !has.first ) continue;
+        if( now() > stopAt ) { unasked++; continue; }
         const auto old = n.paths; unmark( n ); P["via"] = 1000; route( n, 0, true ); P["via"] = viaCost;
-        const auto least = measure( n ); reasons << "vias " << n.id << " " << has.first << " " << ( n.open ? has.first : least.first ) << " " << ( n.open ? 0 : least.second - has.second ) << "\n";
+        const bool looked = now() < stopAt; unasked += !looked;
+        const auto least = measure( n ); if( looked ) reasons << "vias " << n.id << " " << has.first << " " << ( n.open ? has.first : least.first ) << " " << ( n.open ? 0 : least.second - has.second ) << "\n";
         n.paths = old; n.open = 0; mark( n );
     }
 
@@ -1247,11 +1295,11 @@ int main( int argc, char** argv )
         const int c = classes[n.cls].in[place]; lies.push_back( { n.id, l, c, classes[c].wide[l] / 2, { at( S[i] ), at( S[j] ) } } ); i = j;
     }
     ofstream o( argv[2] ); o.precision( 10 );
-    o << crossed.str() << clashes.str() << necks.str() << reasons.str();
+    o << crossed.str() << clashes.str() << necks.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
     for( int i : order )
     {
-        Net& n = nets[i]; const Class& c = classes[n.cls]; if( n.open ) { o << "open " << n.id << " " << n.open << ( n.hopeless ? " no-way" : " no-room" ); for( Cell s : n.stuck ) o << " " << cx( s % NXY % NX ) << " " << cy( s % NXY / NX ); o << "\n"; }
+        Net& n = nets[i]; const Class& c = classes[n.cls]; if( n.open ) { o << "open " << n.id << " " << n.open << ( n.late ? " no-time" : n.hopeless ? " no-way" : " no-room" ); for( Cell s : n.stuck ) o << " " << cx( s % NXY % NX ) << " " << cy( s % NXY / NX ); o << "\n"; }
         set<Cell> vs; map<Cell, pair<double, double>> pin;
         for( auto& t : n.terms ) for( Cell s : t.cells ) pin[s] = { t.x, t.y };
         for( auto& p : n.paths )

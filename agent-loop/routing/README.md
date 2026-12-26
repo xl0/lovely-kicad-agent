@@ -12,7 +12,9 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     test_apply.py [CASE ...]                               # `kc route --apply` beside a person, in a bed of its own: 7 minutes.
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
-    $P test_parked.py [ROUTER]                            # a pad outside the outline: no KiCad, a second. After every change to router.cpp
+    $P test_router.py [ROUTER]                             # the router alone, no KiCad, seconds: a pad outside the outline, does it keep its time.
+                                                           # After every change to router.cpp
+    $P bench.py [--seconds 40] ROUTER ROUTER -- SNAPSHOT ...   # two of them on the same text: `kc route` leaves `snapshot0` with each plan
     $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: a minute. After every
                                                            # change to the router or boardio.py: they are content with their own mistakes
     $P test_rules.py [--demo NAME] [FILE.kicad_dru ...]    # custom rules of all kinds, on a demo: does `kc route` lay it, does the DRC agree?

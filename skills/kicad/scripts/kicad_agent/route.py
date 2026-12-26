@@ -481,6 +481,7 @@ def lay_open(c, a, d):
     # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
     # tried again: the first round's copper is fixed then
     stuck, rivals, spare = {}, collections.defaultdict(set), []
+    late, unasked = set(), 0  # nets whose turn did not come, and how many were not asked if they can do with fewer vias
 
     def search(k, text, share, seeds, *more, aside=()):
         """aside: nets that take part, but what is laid of them is left away again"""
@@ -495,9 +496,11 @@ def lay_open(c, a, d):
 
     def heed(result, numbers):
         """Why lines stayed open, and where vias could be spared"""
+        nonlocal late, unasked
         by_word = {n.replace(' ', '_'): n for n in numbers.values()}  # as they are in the router's text
+        late, unasked = {numbers[int(w[1])] for w in result if w[0] == 'open' and w[3] == 'no-time'}, sum(int(w[1]) for w in result if w[0] == 'unasked')
         for w in result:
-            if w[0] == 'open':
+            if w[0] == 'open' and w[3] != 'no-time':  # that is tried again in the next round
                 stuck.setdefault(numbers[int(w[1])], (w[3] == 'no-way', [(float(x), float(y)) for x, y in zip(w[4::2], w[5::2])]))
             elif w[0] == 'clash':
                 rivals[by_word[w[3]]].update(by_word[x] for x in w[4:])
@@ -560,7 +563,7 @@ def lay_open(c, a, d):
         if not places:
             return 0
         text, numbers, _ = job(nets=room_for)
-        return sum(int(w[2]) for w in search('shut', only_near(cells_round(places), text, numbers, never), 20, 1, 'tidy=0', 'polish=0') if w[0] == 'open' and numbers[int(w[1])] in room_for)
+        return sum(int(w[2]) for w in search('shut', only_near(cells_round(places), text, numbers, never), 20, 1, 'tidy=0', 'polish=0') if w[0] == 'open' and w[3] != 'no-time' and numbers[int(w[1])] in room_for)
 
     if gone and (pairs or groups):
         api.remove_items([x for i, x in copper(api).items() if i in gone])
@@ -706,9 +709,11 @@ def lay_open(c, a, d):
             lines.append(f'{len(out)} of the open lines lead out of the area')
         is_open = [e for e in is_open if ends_in(e)]
     for e in is_open[:FEW]:
-        lines.append('open: ' + reason(e, stuck.get(e.net.name), rivals[e.net.name], label, pads, after, {x.id.value for x in new}))
+        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}))
     if len(is_open) > FEW:
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
+    if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:
+        lines.append(f'NOT LOOKED FOR to the end, as the time was up: {sum(hurried.values())} open lines in {some(sorted(hurried))}. Give more --seconds than {a.seconds}, or fewer nets at once')
     if more := {n: still[n] - was_open[n] for n in still if n not in names and still[n] > was_open[n]}:
         lines.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(more.items())))
     if joins:
@@ -755,7 +760,7 @@ def lay_open(c, a, d):
                               if own else 'nothing to add'))
     if own := [x for x in vias if x.net.name not in poured]:
         lines.append(f'{len(own)} vias in nets without a zone; ' + ('with the other lines as they lie, fewer would do in ' + some(
-            [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie'))
+            [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie') + f'. {unasked} nets were not asked, the time was up' * bool(unasked))
     by_layer = collections.Counter()
     for t in tracks:
         by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
@@ -809,12 +814,14 @@ def wrong_in(markers):
     return [(kind, items, n) for (kind, items), n in out.items()]
 
 
-def reason(edge, stuck, rivals, label, pads, items, new):
+def reason(edge, stuck, late, rivals, label, pads, items, new):
     """An open line and what stands in its way, in words. stuck: (whether no way was found even across other lines, places where searches
-    began in vain). rivals: nets that wanted the same room"""
+    began in vain). late: whether its turn did not come. rivals: nets that wanted the same room"""
     at = lambda p: (p.x_nm / MM, p.y_nm / MM)
     end = lambda e: label.get(e.item.value) or '{:.2f},{:.2f}'.format(*at(e.position))
     text = f'{edge.net.name} from {end(edge.start)} to {end(edge.end)}: '
+    if not stuck and late:
+        return text + 'not looked for to the end'
     if not stuck:
         return text + 'laid, but KiCad does not take it for joined: the zone does not reach it'
     no_way, places = stuck

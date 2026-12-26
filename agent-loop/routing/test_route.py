@@ -79,7 +79,7 @@ class Project:
 
     def route(self, *arguments, checked=True):
         """(exit code, what it told, plan.json, its directory). checked: by KiCad's command line too"""
-        code, out = self.kc('route', *arguments, '--seconds', '6')
+        code, out = self.kc('route', '--seconds', '9', *arguments)
         d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
         if d and checked:
             new = errors(glob.glob(f'{d}/*.kicad_pcb')[0])[0] - self.errors
@@ -259,11 +259,11 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
 
     walled = Walled()
     walled.kc('start', '--convert')
-    code, out, plan, d = walled.route('VDD', 'CLK*', 'DATA*')
+    code, out, plan, d = walled.route('VDD', 'CLK*', 'DATA*', '--seconds', '25')
     check('new lines that would close in ground pads leave them room, and it is told', not code and plan and not plan['open'] and 'lines of GND, still open, keep room for their vias' in out, out)
     walled.kc('route', '--apply', os.path.basename(d))
     check('  nothing of the ground is in that plan', walled.py("\nprint(sum(x.net.name == 'GND' for x in (*pcb.api.get_tracks(), *pcb.api.get_vias())))") == '0')
-    code, out, plan, d = walled.route('GND')
+    code, out, plan, d = walled.route('GND', '--seconds', '25')
     check('  and then all of the ground is joined', not code and plan and not plan['open'], out)
     walled.kc('stop', '--discard')
 
