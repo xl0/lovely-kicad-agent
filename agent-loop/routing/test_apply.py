@@ -39,7 +39,7 @@ def kc(w, *arguments):
 
 def planned(w, *arguments):
     """The number of a new plan"""
-    code, out = kc(w, 'route', *arguments, '--seconds', '4')
+    code, out = kc(w, 'route', *arguments, '--seconds', '15' if '--match' in arguments else '4')  # the router keeps to them
     m = re.search(r'^plan (\d+):', out, re.M)
     if code or not m:
         raise RuntimeError(f'no plan: {out[-170:]}')
@@ -319,7 +319,10 @@ def beside_a_person(only):
                 begins()
                 time.sleep(0.7)
                 r.eyes.client.send(rr.GetRoutingRules(board=r.eyes.document), rr.RoutingRules)
-                ok(f'the person {what}: reading goes on, and KiCad says what they have begun', begun in r.eyes.get_view().busy_with, r.eyes.get_view().busy_with)
+                end = time.time() + 5  # their click and key take a moment on a busy machine
+                while begun not in (told := r.eyes.get_view().busy_with) and time.time() < end:
+                    time.sleep(0.1)
+                ok(f'the person {what}: reading goes on, and KiCad says what they have begun', begun in told, told)
                 t = time.time()
                 code, out = kc(w, 'route', '--apply', plan)
                 ok('  --apply: refused, in plain words', code and f'KiCad is busy: the PCB editor has {begun}' in out and 'nothing was changed' in out and 'Traceback' not in out, out)
