@@ -1,4 +1,5 @@
 """The open schematic: parts, pins and nets, and small edits. Millimetres on the sheet, y down, as KiCad shows them."""
+import collections
 import itertools
 import math
 import re
@@ -400,6 +401,10 @@ class SchematicEdit(Edit):
         if not any(isinstance(p, (tuple, list)) for p in points):
             self._check()
             items = [self._pin(p) if isinstance(p, str) else p for p in points]
+            if len(items) == 2 and all(isinstance(i, Pin) for i in items) and (meet := self._open_ends(*items)):
+                self.wire(items[0], *meet, items[1])  # KiCad would go round them: a wire straight, through the open ends that lie on the way
+                self.changes.append(f'  it meets open ends on the way: {" ".join(f"{x:g},{y:g}" for x, y in meet)}')
+                return
             self._pairs += zip(items, items[1:])
             return
         line = [ends[0][0]]
@@ -418,6 +423,29 @@ class SchematicEdit(Edit):
         line = [p for p, before in zip(line, [None] + line) if p != before]
         self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) if len(line) > 1 else
                             f'no wire needed: {" and ".join(map(str, points))} touch at {line[0][0]:g},{line[0][1]:g}')
+
+    def _open_ends(self, a, b):
+        """The ends of wires that lie between two pins in line, (x, y) from `a` to `b`: those left open, of a net with no other pin or the
+        same as the pins' net, where KiCad's wire would steer round them and leave them open."""
+        if a.at[0] != b.at[0] and a.at[1] != b.at[1] or a.at == b.at:
+            return []
+        axis = 0 if a.at[1] == b.at[1] else 1
+        lo, hi = sorted((a.at[axis], b.at[axis]))
+        sheet = self.sheet or self.document.sheet()
+        wires = [i for i in self.scope.get_lines() if i.type == st.SLT_WIRE]
+        count = collections.Counter(p for w in wires for p in (mm(w.start), mm(w.end)))
+        count.update(self._joined)
+        count.update(p for w in self._drawn for p in w)
+        pins = self.document.net_pins()
+        nets = self.document.nets()
+        found = []
+        for w in wires:
+            net = nets.get((sheet_key(sheet), w.id.value))
+            for p in (mm(w.start), mm(w.end)):
+                if count[p] == 1 and p[1 - axis] == a.at[1 - axis] and lo + 1e-3 < p[axis] < hi - 1e-3 and (
+                        net in (a.net, b.net) or len(pins.get(net, ())) <= 1):
+                    found.append(p)
+        return sorted(set(found), key=lambda p: abs(p[axis] - a.at[axis]))
 
     def _connect(self):
         """The request for the wires that KiCad is to draw."""

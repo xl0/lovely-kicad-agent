@@ -6,7 +6,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.move('C5', to=(120, 80), angle=90)        # or by=(dx, dy), or near='U2.1': the closest free place
         e.move('J1', to='U2.7', pad='3', angle=0)   # pad='3': it is that pad that goes there (or by); angle alone: turns about it
         e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=
-        e.track('C5.2', (122, 80.7), width=0.3)     # layer='F.Cu', net of the first pad, width of the net's class
+        e.text('C5', free=True)                     # to the first place round the part that covers no pad, courtyard or text; told if none
+        e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
         e.track('C5.1', (118, 80), (116, 78), 'U2.1')   # from pad to pad, through points
         e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=
         e.unroute('SCL')                            # its tracks and vias
@@ -14,12 +15,14 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.assign(pcb.no_net(), 'SCL')               # tracks, vias, zones: here those without a net
         e.flip('C6')                                # to the other side; after its other edits
         e.zone('GND', 'B.Cu', [(100, 80), (140, 80), (140, 110), (100, 110)])   # layers: one name or a list; clearance=, min_width=, priority=
+        e.zone(None, ['F.Cu', 'B.Cu'], [(100, 80), (110, 80), (110, 90), (100, 90)], keepout='copper vias')    # a keep-out: no net; also tracks, pads, footprints
         e.outline((100, 80), (140, 110))            # Edge.Cuts: two corners a rectangle, more a closed loop; layer=, width=
         e.note('rev A', (120, 112), layer='B.SilkS', size=1.5)    # a text of its own (`e.text` is a part's)
 
 - Anything else made with `e.create(item)` (kicad-python's objects) is named in the report too, as `+ shape Edge.Cuts ...`. Its net:
   `e.assign([zone], 'GND')` takes a name; `pcb.net('GND')` only completes one to its full name (a string, not a `Net`).
-- `move` says which parts it now overlaps and how many track ends no longer meet its pads. Tracks do not follow a part.
+- A track that is told to run on a layer its pad is not on says so (`! C37.2 is on B.Cu, the track on F.Cu`). A block that hides or moves more than 5 texts counts them.
+- `move` says which parts it overlaps, as they all stand when the block ends, and how many track ends no longer meet its pads. Tracks do not follow a part.
 - `move` and `remove` list the tracks and vias left hanging: those that lead from the pad to nothing else than one more pad,
   branch or plane. `stubs=True` removes them too.
 - A pad with a hole may be what joins tracks on two layers. Then the part's going opens a connection between others: it says
@@ -36,7 +39,9 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 `kc sync` is "Update PCB from Schematic" with both documents as they are open; nothing needs saving. It names the new parts,
 which KiCad drops beside the board: place them. Footprints whose symbol is gone are removed: see `kc sync --dry` first. Parts
 are matched by their link to the symbol; `--by-reference` for boards that lost it. It tells in full what is changed on parts that were
-there (a footprint field, a group, ...) and counts what is routine (fields and pins of new parts, sheet names and unit metadata): `--verbose` lists all. Copper goes to another net with its pads;
+there (a footprint field, a group, ...) and counts what is routine (fields and pins of new parts, sheet names and unit metadata): `--verbose` lists all. It also names the parts whose footprint
+is not as in their library any more (pads, number of shapes, 3D models): `sync` leaves those as they are, and KiCad's API can't exchange them yet.
+Tell the person: Tools > Update Footprints from Library in the PCB Editor does it. Copper goes to another net with its pads;
 if some is left without a net, `sync` warns.
 What it cannot do (a footprint that is in no library of the table, say) it names last, one part each, and it ends with exit code 1: the
 board is not up to date then, and that part is not on it.
@@ -67,6 +72,14 @@ apply (clearance, track width, ... taken from the classes by priority), and `con
 one first, `Default` last: `c.constituents[0] if c.constituents else c.name` is the class that applied. A net with none has `Default`
 itself, `constituents` None.
 
+KiCad's default limits (0.2 mm track, 0.5 / 0.3 mm via) may be above what a class asks for: lower them, or the check complains of every such track. `set_design_rules`
+wants the `rules` of what `get_design_rules` returns, not the response; it goes into the project file at the next save.
+
+    rules = pcb.api.get_design_rules().rules
+    k = rules.proto.constraints                              # nm; also min_clearance, min_via_annular_width, hole_to_hole_min, ...
+    k.min_track_width.value_nm, k.min_via_size.value_nm, k.min_through_drill.value_nm = 150000, 500000, 300000
+    pcb.api.set_design_rules(rules)
+
 Net classes that the schematic gives by a directive label are not in `get_net_class_assignments`, but in `get_netclass_for_nets`.
 The stackup (layers, thicknesses, materials): a dielectric's thickness is in two places, change both:
 
@@ -74,6 +87,20 @@ The stackup (layers, thicknesses, materials): a dielectric's thickness is in two
     core = next(l for l in stackup.layers if l.type == 2)    # BSLT_DIELECTRIC; l.layer, l.thickness (nm), l.material_name
     core.thickness = core.dielectric.layers[0].thickness = 1000000
     pcb.api.update_stackup(stackup)                          # copper layers are enabled to match; a layer with items on it is refused
+
+From 2 to 4 layers (or 6, ...): enable the copper layers, then **set every thickness**; the stackup KiCad makes keeps the old core and adds two
+0.48 mm layers, a board of 2.4 mm. None of it can be undone (`kc undo` has nothing; windowless or in the person's KiCad, tried both).
+
+    from kipy.board_types import BoardLayer as L
+    b = pcb.api
+    b.set_enabled_layers(4, [l for l in b.get_enabled_layers() if not L.Name(l).endswith('_Cu')])   # the count, and the others as they are
+    stackup = b.get_stackup()
+    thickness = iter([210000, 1020000, 210000])              # nm, top to bottom: the three dielectrics of 1.6 mm with four coppers of 35 um
+    for l in stackup.layers:
+        if l.type == 2: l.thickness = l.dielectric.layers[0].thickness = next(thickness); l.dielectric.layers[0].epsilon_r = 4.5
+    b.update_stackup(stackup)                                # copper (type 1) has `thickness` too; read it back: b.get_stackup()
+
+After a `kc save` the file has `In1.Cu`, `In2.Cu` and the `(stackup ...)` with these values.
 
 ## Own footprints
 
@@ -99,6 +126,8 @@ From a stock one with other sizes: read it, change it, save it under another nam
         p.padstack.drill.diameter = Vector2.from_xy(1200000, 1200000)
         for layer in p.padstack.copper_layers: layer.size = Vector2.from_xy(2000000, 2000000)
     session.client.save_library_footprint(fp)             # overwrite=False: refuses if it is there; delete_library_footprint('mine:NAME')
+
+A keep-out in a footprint: a `Zone` made as `e.zone` makes it (`zone.proto.type = ZT_RULE_AREA`, `zone.proto.ClearField('copper_settings')`, `zone.proto.rule_area_settings.keepout_tracks = True`, its `outline` and `layers`), `fp.add_item(zone)`.
 
 From nothing (`fp.items = []` empties a read one; `del fp.proto.items[:]` leaves it as it was): a microphone with a 0.6 mm hole at the origin, a ring of copper, three pads and paste arcs.
 
@@ -134,8 +163,56 @@ From nothing (`fp.items = []` empties a read one; `del fp.proto.items[:]` leaves
     assert len(pads) == len(set(pads)), 'two pads of one number at one place'     # neither save nor sync says so
     session.client.save_library_footprint(mic)
 
-Reference and value are `REF**` and the name unless the footprint has those fields. Use it: `e.set('MK1', footprint='mine:MIC_SOUNDHOLE')`
+Reference and value are `REF**` and the name unless the footprint has those fields. A 3D model of a footprint (`fp.models`): set the whole vector,
+`m.offset = Vector3D.from_xyz(0, 0.77, 0)` (`from kipy.geometry import Vector3D`; mm, as in the file; also `scale`, `rotation`); `m.offset.y = 0.77` changes a copy and
+is lost. Use it: `e.set('MK1', footprint='mine:MIC_SOUNDHOLE')`
 in the schematic, `kc sync`, move it (also at 37 degrees), `kc look MK1`, `kc drc`. A footprint that the footprint editor holds unsaved is refused.
+
+## The same group again, elsewhere
+
+A group of parts placed and routed once, then at other places and angles: KiCad's API has no multi-channel tool. This does it for parts and their tracks and
+vias (tried on a demo, parts turned to 37 degrees). The copies are parts that are on the board already (`kc sync`) on the same side, their pads numbered
+as those of the group. Copper is taken for the nets the group has of its own, by their pads: those whose name is another in the copy (`MIC1_CLK` to `MIC2_CLK`); a net
+of one name in both (GND, a supply) is left to a zone or `kc route`. Arcs, zones and what lies outside the group's box, one `margin` wide, are not copied.
+
+    import math
+    from kipy.board_types import Track, Via
+    from kicad_agent.schematic import mm, vec
+
+    def repeat(e, src, dst, at, angle, margin=1.0):
+        # `dst` take the places of `src` (same order, same pads), the group turned to `angle` (that of its first part) with its first part at `at`
+        a = pcb.part(src[0]); da = math.radians(angle - a.angle)
+        P = lambda p: (at[0] + (p[0] - a.at[0]) * math.cos(da) + (p[1] - a.at[1]) * math.sin(da),
+                       at[1] - (p[0] - a.at[0]) * math.sin(da) + (p[1] - a.at[1]) * math.cos(da))
+        nets, boxes = {}, []
+        for s, d in zip(src, dst):
+            ps, pd = pcb.part(s), pcb.part(d)
+            boxes.append(ps.box())
+            for x in ps.pads:
+                y = next(q for q in pd.pads if q.number == x.number)
+                if x.net: nets[x.net] = y.net
+            e.move(d, to=P(ps.at), angle=(ps.angle + angle - a.angle) % 360)
+        x1, y1, x2, y2 = min(b[0] for b in boxes) - margin, min(b[1] for b in boxes) - margin, max(b[2] for b in boxes) + margin, max(b[3] for b in boxes) + margin
+        inside = lambda p: x1 <= p[0] <= x2 and y1 <= p[1] <= y2
+        made = 0
+        for t in pcb.api.get_tracks():
+            if nets.get(t.net.name, t.net.name) != t.net.name and inside(mm(t.start)) and inside(mm(t.end)):
+                c = Track(); c.proto.CopyFrom(t.proto); c.proto.ClearField('id')
+                c.start, c.end = vec(P(mm(t.start))), vec(P(mm(t.end)))
+                c.net = next(n for n in pcb.api.get_nets() if n.name == nets[t.net.name])
+                e.create(c, say=False); made += 1
+        for v in pcb.api.get_vias():
+            if nets.get(v.net.name, v.net.name) != v.net.name and inside(mm(v.position)):
+                c = Via(); c.proto.CopyFrom(v.proto); c.proto.ClearField('id')
+                c.position = vec(P(mm(v.position)))
+                c.net = next(n for n in pcb.api.get_nets() if n.name == nets[v.net.name])
+                e.create(c, say=False); made += 1
+        e.changes.append(f'+ {made} tracks and vias of the group at {at[0]:g},{at[1]:g}, {angle:g} degrees')
+
+    with pcb.edit('Channel 2') as e:
+        repeat(e, ['U1', 'C1', 'C2'], ['U2', 'C3', 'C4'], at=(40, 30), angle=90)
+
+Look at it (`kc look`), then `kc drc`: what the copy crosses is a clearance error.
 
 ## Reading
 

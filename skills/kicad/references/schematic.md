@@ -28,6 +28,8 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
 - `wire`: KiCad draws all wires of a block together, round symbols and texts, so put what belongs together in one block. An end
   may also be a label or a sheet's pin (an object: what `e.label` returns, or from `e.scope`). With an (x, y) among the points
   it goes just there, through whatever is in the way: only where KiCad finds no good way.
+  Between two pins in line it goes straight, through the open ends of other wires that lie on the way (of a net with no other pin, or the same
+  net) and says so; KiCad's own way would go round them and leave them open. An end of a net with other pins is not met: that would be a short.
 - Pins that touch are joined, and so is a pin or a wire's end on a wire. Two wires that only cross are not. Junctions come and go
   by themselves; the no-connect of a pin goes when it gets a wire, label, power symbol or a new part's pin.
 - A stub leads out of the pin, and `power` points that way: ground stands upright only at a pin that points down. Elsewhere wire

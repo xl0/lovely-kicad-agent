@@ -14,10 +14,12 @@ import time
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.board_types import (ArcTrack, BoardLayer, BoardRectangle, BoardSegment, BoardText, Field, Net, Pad, Track, Via, Zone,
+from kipy.board_types import (ArcTrack, BoardLayer, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, Net, Pad, Track, Via, Zone,
                               to_concrete_board_shape)
+from kipy.errors import ApiError
 from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
+from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
 from kipy.proto.common.types.base_types_pb2 import KIID
 
@@ -259,6 +261,26 @@ class Board(Document):
         self.left_markers(bool(markers))
         return markers, told
 
+    def differing(self):
+        """References of the parts whose footprint is not the library's any more: other pads (number, sizes, drill, and where, on the front),
+        3D models, or number of shapes. KiCad's `lib_footprint_mismatch` of `kc drc` says it exactly, but only after a whole check."""
+        def key(footprint, front):
+            items, models = footprint.items, footprint.models
+            pads = sorted((p.number, tuple(sorted((round(mm(l.size)[0], 3), round(mm(l.size)[1], 3)) for l in p.padstack.copper_layers)),
+                           tuple(round(v, 3) for v in mm(p.padstack.drill.diameter)), PadType.Name(p.pad_type), *([tuple(round(v, 3) for v in mm(p.position))] if front else []))
+                          for p in items if isinstance(p, Pad))
+            return pads, sum(isinstance(i, BoardShape) for i in items), sorted((m.filename, str(m.offset), str(m.scale), str(m.rotation)) for m in models)
+        found, library = [], {}
+        for p in self.parts():
+            try:
+                library.setdefault(p.lib, self.session.client.get_library_footprint(p.lib, self.api.document))
+            except (ApiError, ValueError):
+                continue  # not in a library of the table: `sync` says
+            front = p.side == 'front'
+            if key(p.item.definition, front) != key(library[p.lib], front):
+                found.append(p.ref)
+        return found
+
     def sync(self, dry_run=False, by_reference=False, verbose=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
         footprints' references; what it could not do, one line each, or [] if it all went through). What KiCad reports of the parts
@@ -355,20 +377,25 @@ class BoardEdit(Edit):
         self.update(part.item)
         self.changes.append(f'{part.ref} to {part.at[0]:g},{part.at[1]:g} {part.angle:g}°' +
                             (f', pad {pad.number} at {PadOf(part, pad.item).at[0]:g},{PadOf(part, pad.item).at[1]:g}' if pad else ''))
-        over = [o.ref for o in self._parts.values() if o is not part and o.side == part.side and meet(part.box(), o.box()) and crossing(part.hull(), o.hull())]
-        if over:
-            self.changes.append(f'  overlaps {", ".join(over)} (by the corners of their courtyards)')
+        self.changes.append(part)  # what it overlaps is judged when the block ends, as parts may change places in it
         loose = joined - self._ends_at(part)
         if loose:
             self.changes.append(f'  {len(loose)} track ends that were on its pads are not any more')
         return part
 
-    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference'):
-        """The text of a part's 'reference' or 'value': moves it `to` a point or `by` (dx, dy), turns it, shows or hides it."""
+    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference', free=False):
+        """The text of a part's 'reference' or 'value': moves it `to` a point or `by` (dx, dy), turns it, shows or hides it. `free`: to the first
+        place round the part where it covers no pad, courtyard or other text (told if there is none: it stays). Parts moved in the same block
+        count where they were."""
         part, name = self._part(ref), field.lower()
         if name not in ('reference', 'value'):
             raise Problem(f"only the texts 'reference' and 'value' can be moved, not {field!r}")
         field = part.item.reference_field if name == 'reference' else part.item.value_field
+        if free:
+            to = self._free_text(part, field)
+            if to is None:
+                self.changes.append(f'{part.ref}: no room for its {name}, left where it is')
+                return
         if by is not None:
             x, y = in_board(part.item, field.text.position)
             to = x + by[0], y + by[1]
@@ -381,6 +408,38 @@ class BoardEdit(Edit):
         self.update(part.item)  # never the field alone: KiCad would read its position in another frame
         x, y = in_board(part.item, field.text.position)
         self.changes.append(f'{name} {part.ref} at {x:g},{y:g}' + ('' if field.visible else ', hidden'))
+
+    def _free_text(self, part, field):
+        """The nearest place round the part (a point, the text's middle) where a text meets no pad, courtyard or other text; None if no.
+        A text is taken as a square as wide as it is long, whichever way it turns."""
+        def square(f, at):
+            size, n = mm(f.text.attributes.size), len(f.text.value)
+            side = max(n * 0.75 * size[0] + 0.15, size[1] * 1.1) + 0.1
+            return (at[0] - side / 2, at[1] - side / 2, at[0] + side / 2, at[1] + side / 2)
+        if not hasattr(self, '_yards'):
+            self._yards = [(o.box(), o.hull()) for o in self._parts.values()]
+            self._pads = [b for o in self._parts.values() for b in
+                          [(p.at[0] - reach(p.item), p.at[1] - reach(p.item), p.at[0] + reach(p.item), p.at[1] + reach(p.item)) for p in o.pads]]
+        texts = [square(f, in_board(o.item, f.text.position)) for o in self._parts.values() for f in (o.item.reference_field, o.item.value_field)
+                 if f.visible and f is not field and f.text.value]
+        edge, (x1, y1, x2, y2) = self.document.outline(), part.box()
+        s = square(field, (0, 0))[2] * 2
+        for gap in (0.1, 0.3, 0.6, 1.0):
+            for side in ('top', 'bottom', 'right', 'left'):
+                length = (x2 - x1) if side in ('top', 'bottom') else (y2 - y1)
+                for k in range(int((length / 2 + s / 2) / 0.25) + 1):
+                    for sign in ((1,) if k == 0 else (1, -1)):
+                        along = sign * k * 0.25
+                        c = {'top': ((x1 + x2) / 2 + along, y1 - gap - s / 2), 'bottom': ((x1 + x2) / 2 + along, y2 + gap + s / 2),
+                             'right': (x2 + gap + s / 2, (y1 + y2) / 2 + along), 'left': (x1 - gap - s / 2, (y1 + y2) / 2 + along)}[side]
+                        b = (c[0] - s / 2, c[1] - s / 2, c[0] + s / 2, c[1] + s / 2)
+                        if edge and not (edge[0] < b[0] and edge[1] < b[1] and b[2] < edge[2] and b[3] < edge[3]):
+                            continue
+                        poly = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
+                        if not any(meet(b, o) for o in self._pads) and not any(meet(b, o) for o in texts) and not any(
+                                meet(b, box) and crossing(poly, hull) for box, hull in self._yards):
+                            return (round(c[0], 3), round(c[1], 3))
+        return None
 
     def flip(self, ref):
         """Puts a part on the other side, where it is, mirrored left to right. The last thing in a block for that part."""
@@ -426,18 +485,23 @@ class BoardEdit(Edit):
         raise Problem(f'no free place for {part.ref} within 50 mm' + (
             f': {point[0]:g},{point[1]:g} is outside the board outline ({edge[0]:g},{edge[1]:g} - {edge[2]:g},{edge[3]:g}); the search stays inside it' if outside else ''))
 
-    def track(self, *points, layer='F.Cu', width=None, net=None):
-        """Track from point to point, straight, on one layer. The net is that of the first pad named, or `net`; the width
-        that of the net's class."""
+    def track(self, *points, layer=None, width=None, net=None):
+        """Track from point to point, straight, on one layer: that of the first pad named if it is on one copper layer only, else F.Cu. The net is
+        that of the first pad named, or `net`; the width that of the net's class."""
         net = self._net(points, net)
         line = [self._point(p) for p in points]
+        copper = lambda p: sorted(layer_name(l) for l in on_layers(self._pad(p).item) if BoardLayer.Name(l).endswith('_Cu'))
+        pads = [(p, copper(p)) for p in points if isinstance(p, str)]
+        layer = layer or next((c[0] for _, c in pads if len(c) == 1), 'F.Cu')
         width, on = width or self._class(net).track_width / 1e6, self.document.layer(layer)
+        warned = [f'  ! {p} is on {" ".join(c)}, the track on {layer}: they do not touch' for p, c in pads if layer not in c]
         for a, b in zip(line, line[1:]):
             t = Track()
             t.start, t.end, t.layer, t.net = vec(a), vec(b), on, net
             t.width = round(width * 1e6)
             self.create(t, say=False)
         self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))
+        self.changes += warned
 
     def via(self, at, net=None, diameter=None, drill=None):
         net = self._net([at], net)
@@ -449,17 +513,30 @@ class BoardEdit(Edit):
         self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}')
         return self.create(v, say=False)
 
-    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None):
+    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None):
         """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
-        Filled with the rest of the block's edits."""
-        net, layers = self._net([], net), [layers] if isinstance(layers, str) else layers
+        Filled with the rest of the block's edits. `keepout='copper tracks vias'` (also `pads`, `footprints`) makes it a keep-out area instead:
+        it has no net (`None`) and no fill."""
+        layers = [layers] if isinstance(layers, str) else layers
         zone, line = Zone(), PolyLine()
         corners = [self._point(p) for p in points]
         for c in corners:
             line.append(PolyLineNode.from_point(vec(c)))
         zone.outline = PolygonWithHoles()
         zone.outline.outline = line
-        zone.layers, zone.net = [self.document.layer(l) for l in layers], net
+        zone.layers = [self.document.layer(l) for l in layers]
+        if keepout:
+            if net is not None:
+                raise Problem('a keep-out has no net: e.zone(None, layers, points, keepout=...)')
+            kinds = keepout.split()
+            if bad := [k for k in kinds if k not in ('copper', 'tracks', 'vias', 'pads', 'footprints')]:
+                raise Problem(f'keepout {" ".join(bad)}: say copper, tracks, vias, pads or footprints')
+            zone.proto.type = ZT_RULE_AREA
+            zone.proto.ClearField('copper_settings')
+            for k in kinds:
+                setattr(zone.proto.rule_area_settings, f'keepout_{k}', True)
+        else:
+            zone.net = net = self._net([], net)
         for attribute, value in (('clearance', clearance), ('min_thickness', min_width)):
             if value is not None:
                 setattr(zone, attribute, round(value * 1e6))
@@ -467,7 +544,8 @@ class BoardEdit(Edit):
             zone.priority = priority
         if name:
             zone.name = name
-        self.changes.append(f'+ zone {net.name} {" ".join(layers)}: {len(corners)} corners ' + ' - '.join(f'{x:g},{y:g}' for x, y in corners))
+        self.changes.append(f'+ {"keep-out " + keepout if keepout else "zone " + net.name} {" ".join(layers)}: {len(corners)} corners ' +
+                            ' - '.join(f'{x:g},{y:g}' for x, y in corners))
         return self.create(zone, say=False)
 
     def outline(self, *points, layer='Edge.Cuts', width=0.1):
@@ -610,6 +688,26 @@ class BoardEdit(Edit):
                 found += [(i, ref, stubs) for t in runs if not broken or t not in through for i in t]
         return found
 
+    def _judged(self):
+        """The report as told: what each moved part overlaps by where all stand at the end; texts that were moved or hidden counted."""
+        last = {id(c): i for i, c in enumerate(self.changes) if isinstance(c, Footprint)}
+        lines, texts = [], []
+        for i, c in enumerate(self.changes):
+            if isinstance(c, Footprint):
+                over = [o.ref for o in self._parts.values() if o is not c and o.side == c.side and meet(c.box(), o.box()) and crossing(c.hull(), o.hull())]
+                if over and last[id(c)] == i:
+                    lines.append(f'  overlaps {", ".join(over)} (by the corners of their courtyards)')
+            elif re.match(r'(reference|value) \S+ at ', c):
+                texts.append(c)
+            else:
+                lines.append(c)
+        if len(texts) > 5:  # not a line for each of 130
+            shown = sum(not c.endswith(', hidden') for c in texts)
+            lines.append(f'{len(texts)} texts of parts: {shown} shown, {len(texts) - shown} hidden')
+        else:
+            lines += texts
+        self.changes = lines
+
     def finish(self):
         told = {}
         for item, ref, stubs in self._hanging() if self._left else ():
@@ -619,6 +717,7 @@ class BoardEdit(Edit):
         for (ref, stubs, net), items in told.items():
             self.changes.append(f'  removed with {ref}: {counted(items)} of {net}' if stubs else
                                 f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
+        self._judged()
         for part in self._flips:
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
 

@@ -198,6 +198,8 @@ def run(a):
     elif a.command == 'sync':
         changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose)
         print('\n'.join(changes) or 'the board has it all already')
+        if stale := s.pcb.differing():
+            print(f'their footprints differ from the library now, which this leaves as they are: {facts.names(stale)}')
         if new:
             print(f'new on the board, to be placed: {" ".join(new)}')
         if failed:  # last, where it is seen

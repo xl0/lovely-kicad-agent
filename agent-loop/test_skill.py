@@ -23,6 +23,7 @@ import bed as beds
 
 DEMOS = f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/kicad/demos'
 PROJECT = f'{DEMOS}/pic_programmer/pic_programmer.kicad_pro'
+BOARD_DOC = f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/skills/kicad/references/board.md'
 TWICE = f'{DEMOS}/complex_hierarchy/complex_hierarchy.kicad_pro'
 
 STATE = r'''
@@ -251,6 +252,8 @@ try:
     raise AssertionError('moved after a flip')
 except Problem: pass
 with pcb.edit('Text on the back') as e: e.text('C8', to=(172, 114))
+with pcb.edit('A track from a pad on one layer') as e: e.track('C8.1', (pcb.pad('C8.1').at[0] + 0.5, pcb.pad('C8.1').at[1]))
+assert any(t.layer == pcb.layer('B.Cu') and math.dist(mm(t.start), pcb.pad('C8.1').at) < 1e-3 for t in pcb.api.get_tracks()), 'not on B.Cu'
 assert math.dist(pcb.part('C8').text_at, (172, 114)) < 1e-3, pcb.part('C8').text_at
 '''
 SELECT = '''
@@ -272,11 +275,13 @@ from kipy.board_types import BoardText
 with pcb.edit('Zone, outline, texts') as e:
     e.zone('GND', 'B.Cu', [(300, 200), (310, 200), (310, 210), (300, 210)], clearance=0.3)
     e.outline((300, 190), (310, 195), layer='Dwgs.User')
+    e.zone(None, ['F.Cu', 'B.Cu'], [(320, 200), (330, 200), (330, 210), (320, 210)], keepout='copper vias', name='hole')
     e.outline((300, 215), (310, 215), (305, 220), layer='Cmts.User')
     e.note('hello', (305, 188), layer='B.SilkS', size=1.5)
     raw = BoardText()
     raw.value, raw.position, raw.layer = 'raw', pcb.part('R8').item.position, pcb.layer('F.Fab')
     e.create(raw)
+print('keepout', [(r.keepout_copper, r.keepout_vias, r.keepout_tracks) for z in pcb.api.get_zones() if z.is_rule_area() and z.name == 'hole' for r in [z.proto.rule_area_settings]])
 print(*(z.net.name for z in pcb.api.get_zones() if z.layers == [pcb.layer('B.Cu')] and z.filled and z.clearance == 300000))
 '''
 PADS = '''
@@ -352,6 +357,38 @@ x = sch.part(x.ref).item
 print('fields', x.reference_field.text.position != x.position and x.value_field.text.position != x.position)
 '''
 # (placed only in a KiCad without a window: in a bed it would be one more undo step of a kind that the steps do not account for)
+LAYERS = '''
+from kipy.board_types import BoardLayer as L
+b = pcb.api
+b.set_enabled_layers(4, [l for l in b.get_enabled_layers() if not L.Name(l).endswith('_Cu')])
+stackup = b.get_stackup()
+thickness = iter([210000, 1020000, 210000])
+for l in stackup.layers:
+    if l.type == 2: l.thickness = l.dielectric.layers[0].thickness = next(thickness)
+b.update_stackup(stackup)
+print('layers', b.get_copper_layer_count(), [l.thickness for l in b.get_stackup().layers if l.type == 2])
+'''
+RD = '''
+session.symbol('mine:RD', left=['A'], right=['B'], footprint='mine:R_DRILL_1.2')
+with sch.edit('A part with an own footprint', sheet=1) as e: e.place('mine:RD', at=(266.7, 160.02), ref='K9')
+'''
+RD_PLACED = '''
+ref = 'K9'
+with pcb.edit('Put it somewhere') as e: e.move(ref, to=(120, 52), angle=33)
+with pcb.edit('On the back') as e: e.flip(ref)
+print('placed', ref)
+'''
+RD_WHERE = '''
+ref = 'K9'
+print(ref, pcb.part(ref).at, pcb.part(ref).angle, pcb.part(ref).side)
+'''
+RD_CHANGED = '''
+from kipy.board_types import Pad
+from kipy.geometry import Vector2
+fp = session.client.get_library_footprint('mine:R_DRILL_1.2', pcb.api.document)
+for p in (i for i in fp.items if isinstance(i, Pad)): p.padstack.drill.diameter = Vector2.from_xy(1000000, 1000000)
+session.client.save_library_footprint(fp)
+'''
 SHEET = '''
 from kipy.schematic_types import SheetSymbol
 from kicad_agent.schematic import vec
@@ -387,6 +424,35 @@ for p in (i for i in stock.items if isinstance(i, Pad)): p.padstack.drill.diamet
 session.client.save_library_footprint(stock)
 back = session.client.get_library_footprint('mine:R_DRILL_1.2', pcb.api.document)
 print('drills', [p.padstack.drill.diameter.x for p in back.items if isinstance(p, Pad)])
+'''
+# A wire between two pins in line, and a branch that ends on the way, open: KiCad would go round its end
+MEET = '''
+with sch.edit('Parts', sheet=1) as e:
+    ra = e.place('Device:R', at=(121.92, 165.1), value='1k')
+    rb = e.place('Device:R', at=(121.92, 185.42), value='1k')
+    rc = e.place('Device:R', at=(134.62, 175.26), value='1k', angle=90)
+with sch.edit('A branch that ends on the line', sheet=1) as e: e.wire(f'{rc.ref}.1', (121.92, 175.26))
+with sch.edit('The line', sheet=1) as e: e.wire(f'{ra.ref}.2', f'{rb.ref}.1')
+print('nets', len({sch.part(r).pin(p).net for r, p in ((ra.ref, '2'), (rb.ref, '1'), (rc.ref, '1'))}))
+'''
+def recipe(heading):
+    """The code of a recipe of board.md, up to its example block."""
+    doc = open(BOARD_DOC).read()
+    lines = [l[4:] for l in doc[doc.index(heading):].split('\n## ')[0].splitlines() if l.startswith('    ')]
+    return '\n'.join(lines[:next(i for i, l in enumerate(lines) if l.startswith('with pcb.edit'))])
+
+
+FREE = '''
+with pcb.edit('Their references, round the parts') as e:
+    for p in pcb.parts(): e.text(p.ref, free=True)
+'''
+SWAP = '''
+a, b = pcb.part('D2').at, pcb.part('D3').at
+with pcb.edit('Two parts change places') as e:
+    e.move('D2', to=b)
+    e.move('D3', to=a)
+with pcb.edit('Hide all') as e:
+    for p in pcb.parts(): e.text(p.ref, visible=False)
 '''
 CROWD = "with pcb.edit('Crowd R8') as e: e.move('R8', by=(0.8, 0))"  # onto a track: a clearance error, so a marker
 BAD_FOOTPRINT = '''
@@ -490,11 +556,12 @@ def steps(run, step):
     says('a via there closes it', kc('describe', 'Net-(Q2-C)'), 'routed: all joined')
     kc('look', 'C8', 'U1', '-o', f'{run.out}/look-c8-board.png')
     made = {}
-    both = f"{SHAPES}\nprint('--')\n{CORNER}\nprint('--')\n{PADS}"  # one script: one undo step
-    step('items', 'PCB', lambda: made.update(zip(('shapes', 'corner', 'pads'), kc('py', stdin=both).split('\n--\n'))))
+    both = f"{SHAPES}\nprint('--')\n{SWAP}\nprint('--')\n{CORNER}\nprint('--')\n{PADS}"  # one script: one undo step
+    step('items', 'PCB', lambda: made.update(zip(('shapes', 'texts', 'corner', 'pads'), kc('py', stdin=both).split('\n--\n'))))
     r = made['shapes']
-    says('what an edit creates is told', r, '+ zone GND B.Cu: 4 corners 300,200', '+ rectangle on Dwgs.User: 300,190 - 310,195', '+ loop on Cmts.User',
+    says('what an edit creates is told', r, '+ zone GND B.Cu: 4 corners 300,200', '+ keep-out copper vias F.Cu B.Cu: 4 corners 320,200', '+ rectangle on Dwgs.User: 300,190 - 310,195', '+ loop on Cmts.User',
          "+ text 'hello' on B.SilkS", "+ text 'raw' F.Fab")
+    says('a keep-out has what it says', r, 'keepout [(True, True, False)]')
     run.check('the zone is filled in the same step', r.rstrip().endswith('GND'), r)
     r = made['corner']
     run.check('a part in the empty corner of an upright box overlaps nothing', not any('overlaps' in l and 'R8' in l for l in r.splitlines()), r)
@@ -506,7 +573,18 @@ def steps(run, step):
     step('away', 'PCB', route_away)
     says('a zone that does not reach the pads is not said to join them', planned[0], '/DATA-RB7 has a zone, which does not reach P2.28', ': 0 vias and')
     run.check('and not "to it"', 'tracks to it' not in planned[0], planned[0])
+    run.check('parts that change places in one block overlap nothing at the end', 'overlaps' not in made['texts'].split('board: Hide all')[0], made['texts'])
+    says('texts of all parts: a count, not a line each', made['texts'], ' texts of parts: 0 shown, ')
     says('by a pad', made['pads'], 'R8 to 150,110.16 90°, pad 2 at 150,100', 'pad (150.0, 100.0) 90.0', 'pad (150.0, 100.0)\n', 'pad (151.0, 102.0)')
+    meet = []
+    step('meet', 'Schematic', lambda: meet.append(kc('py', stdin=MEET)))
+    says('a wire meets the open ends on its way', meet[0], 'it meets open ends on the way: 121.92,175.26', 'nets 1')
+    freed, repeated = [], []
+    step('free', 'PCB', lambda: freed.append(kc('py', stdin=FREE)))
+    run.check('references to the first free place, or told that there is none', ' texts of parts: ' in freed[0] and 0 < freed[0].count('no room for its reference') < 14, freed[0])
+    step('repeat', 'PCB', lambda: repeated.append(kc('py', stdin=recipe('## The same group again') +
+                                                    "\nwith pcb.edit('Channel') as e: repeat(e, ['R12', 'R13'], ['R17', 'R19'], at=(95, 75), angle=37)\n")))
+    says('a group again, elsewhere and turned', repeated[0], 'R17 to 95,75 37°', 'tracks and vias of the group at 95,75, 37 degrees')
     step('wires', 'Schematic', lambda: says('KiCad draws wires, no-connects go', kc('py', stdin=WIRES), '- the no-connect at 114.3,105.41',
                                             '+ wire U5.17 to U5.18', '+ wire U5.16 to U5.15', 'U5.17: unconnected-(U5-RA0-Pad17) -> Net-(U5-RA0)',
                                             'U5.1: unconnected-(U5-RA2-Pad1) -> Net-(U5-RA2)', 'free (142.24, 91.44, 172.24, 111.44)'))
@@ -930,6 +1008,17 @@ def headless(out):
         seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
         run.says('own footprints: saved, changed from a stock one', run.kc('py', stdin=FOOT), 'drills [1200000, 1200000]')  # not in a bed: a footprint library added to a table there leaves the board's libraries "not enabled"
         run.says('and listed', run.kc('lib', '--footprints', 'mine:*'), 'mine:R_DRILL_1.2', 'mine:HOLE')
+        run.says('two layers to four, with their thicknesses', run.kc('py', stdin=LAYERS), 'layers 4 [210000, 1020000, 210000]')
+        run.kc('save')
+        run.check('which the saved file has', '"In1.Cu"' in text(run.files[1]) and '(thickness 1.02)' in text(run.files[1]))
+        run.kc('py', stdin=RD)
+        run.kc('sync', code=None)
+        run.kc('py', stdin=RD_PLACED)
+        before = run.kc('py', stdin=RD_WHERE)
+        ref = before.split()[0]
+        run.check('a footprint that is the library\'s is not told as different', ref not in run.kc('sync', code=None))
+        run.kc('py', stdin=RD_CHANGED)
+        run.says('footprints that differ from the library are named', run.kc('sync', code=None), 'differ from the library now', ref)
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
     finally:
