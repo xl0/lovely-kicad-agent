@@ -76,30 +76,35 @@ put a label on it.
 
 ## Own symbols
 
-KiCad's API saves a symbol into a library of the project's table. Changes go into the library at once and no undo takes them back.
-The symbol is then there for `e.place('mine:TWO', ...)`, `kc describe mine:TWO`, `kc lib 'mine:*'`.
+A box with pins, saved into a library of the project (made, with its row in the table, if the project has none of that name). No undo takes it back.
 
-    from kipy.common_types import LibraryTableEntry
-    from kipy.geometry import Vector2
-    from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
-    from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
-    from kipy.schematic_types import SchematicPin, SchematicSymbol
-    row = LibraryTableEntry()
-    row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.kicad_sym', T.LT_SYMBOL
-    session.client.add_library_table_entry(row, S.LTS_PROJECT)      # writes the project's sym-lib-table; once
-    session.client.create_library(T.LT_SYMBOL, S.LTS_PROJECT, 'mine')       # makes the file; once
-    new = SchematicSymbol()                                         # from nothing: a body (`SchematicGraphicShape`) is more of the same
-    new.proto.id.library_nickname, new.proto.id.entry_name = 'mine', 'TWO'
-    new.reference_field.text.value, new.value_field.text.value = 'U', 'TWO'
-    new.footprint_field.text.value = 'mine:MIC_SOUNDHOLE'           # optional
-    for number, y, kind in ('1', -2.54, E.EPT_INPUT), ('2', 2.54, E.EPT_TRISTATE):
-        pin = SchematicPin()                                        # position and length in nm, in the symbol's own frame, y up
-        pin.number, pin.name, pin.electrical_type, pin.length, pin.position = number, 'P' + number, kind, 2540000, Vector2.from_xy(-5080000, round(y * 1e6))
-        new.add_item(pin)
-    session.client.save_library_symbol(new)
+    session.symbol('mine:SPH0655', left=['SEL:input', 'WS=1:input'], right=['BCLK:input', 'DATA:output'],
+                   top=['VDD:power_in'], bottom=['GND:power_in'], reference='MK', footprint='mine:MIC', datasheet='https://...')
+    with sch.edit('A mic') as e: e.place('mine:SPH0655', at=(120.65, 63.5))
+
+A pin is `'NAME'`, `'NAME=NUMBER'`, `'NAME:TYPE'` or `'NAME=NUMBER:TYPE'`; the type is `input output bidirectional tristate passive free
+unspecified power_in power_out open_collector open_emitter no_connect` (`passive` if left out). Unnumbered pins are numbered 1, 2, ... in the
+order left, right, top, bottom, skipping numbers given: **it prints each pin with its number, check them against the footprint's pads.** The body
+is sized for the names, its pins 2.54 apart and 2.54 long, on the grid, with fields above and below as in KiCad's own libraries. Several units,
+other shapes, or a drawing: the raw way below, from a stock symbol or from nothing; both are saved with `session.client.save_library_symbol(s)`.
+
+A hidden power pin (`pin.visible = False`) **joins the global net of its own name**, whatever is drawn to it: a buffer's supply became `VDD`.
+Keep every pin visible; if one must be hidden, check `kc nets` after placing. From nothing, set what a stock symbol has (look at one:
+`session.client.get_library_symbol('Sensor_Audio:SPH0645LM4H')`):
+- the symbol: `show_pin_names = show_pin_numbers = True` and `proto.pin_name_offset.value_nm = 508000` (else no names, numbers);
+  the fields (`reference_field`, `value_field`) `visible` and `proto.allow_auto_place = True` (else both texts stay on the body when placed),
+  text size 1.27 mm (`text.attributes.size`); a `SchematicSymbolChild` has `unit` and `body_style` 1 for all its items;
+- a pin: `visible = True`, `name_text_size = number_text_size = 1270000`, `orientation` the way the pin points *into* the body, so
+  `SPO_RIGHT` for one on the left; its `position` is the outer end, in nm, **y down** (a pin on top has a negative y: the stock microphone's VDD
+  is at -7.62 mm);
+- the body: a `SchematicGraphicShape` whose `proto.shape.rectangle` has the corners, stroke 254000 nm, and
+  `proto.shape.attributes.fill.fill_type = GFT_FILLED_WITH_BACKGROUND_BODY_COLOR` (the yellow one).
+`kc erc` says `lib_symbol_mismatch` for an own symbol that was placed in the same session, until the schematic is saved and opened again: KiCad
+compares the pins of its copy in the library and in the sheet in another order. It means nothing here.
 
 A stock symbol with a pin of another type (two microphones on one data line: `EPT_OUTPUT` makes an ERC error, `EPT_TRISTATE` does not):
 
+    from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
     s = session.client.get_library_symbol('Device:R')               # any symbol the libraries have
     s.proto.id.library_nickname, s.proto.id.entry_name = 'mine', 'R_TRI'
     s.pins[0].electrical_type = E.EPT_TRISTATE                      # E.keys() lists the types

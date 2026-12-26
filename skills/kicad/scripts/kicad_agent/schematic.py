@@ -358,8 +358,13 @@ class SchematicEdit(Edit):
         if footprint is not None:
             s.footprint_field.text.value = footprint
         self._fields(part, fields)
-        for f in (s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field):
-            f.text.position = s.position  # all of them there: KiCad finds their places
+        for name in ('reference', 'value', 'footprint', 'datasheet', 'description'):
+            f, there = getattr(s, f'{name}_field'), getattr(library, f'{name}_field')
+            f.text.position = s.position  # where KiCad finds their places, if the symbol lets it (`allow_auto_place`, as the stock ones do)
+            if not there.allow_auto_place:  # else where the library has it, turned and mirrored with the part
+                (lx, ly), a = mm(there.text.position), math.radians(angle)
+                lx, ly = -lx if mirror == 'y' else lx, -ly if mirror == 'x' else ly
+                f.text.position = vec((s.position.x / 1e6 + lx * math.cos(a) + ly * math.sin(a), s.position.y / 1e6 - lx * math.sin(a) + ly * math.cos(a)))
         self._parts[part.ref, unit] = part
         self.create(s, self.scope, say=False)
         self._placed.add(p.id.value)

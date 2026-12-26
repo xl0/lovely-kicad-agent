@@ -391,6 +391,11 @@ class Session:
                 raise Problem(f'no {kind} library {nickname!r}: write LIBRARY:NAME; `kc lib {entry or nickname}` finds it') from None
             raise Problem(f'no {kind} {name!r}: `kc lib {entry}` finds the like') from None
 
+    def symbol(self, lib_id, **kw):
+        """An own symbol: a box with pins, saved in a library of the project (`references/schematic.md`)."""
+        from .symbol import make_symbol
+        print('\n'.join(make_symbol(self, lib_id, **kw)))
+
     @property
     def sch(self):
         return self._document(SCH)

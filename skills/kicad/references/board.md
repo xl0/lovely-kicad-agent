@@ -100,7 +100,7 @@ From a stock one with other sizes: read it, change it, save it under another nam
         for layer in p.padstack.copper_layers: layer.size = Vector2.from_xy(2000000, 2000000)
     session.client.save_library_footprint(fp)             # overwrite=False: refuses if it is there; delete_library_footprint('mine:NAME')
 
-From nothing: a microphone with a 0.6 mm hole at the origin, a ring of copper, three pads and paste arcs.
+From nothing (`fp.items = []` empties a read one; `del fp.proto.items[:]` leaves it as it was): a microphone with a 0.6 mm hole at the origin, a ring of copper, three pads and paste arcs.
 
     import math
     from kipy.board_types import BoardArc, BoardCircle, BoardLayer as L, Footprint, Pad
@@ -130,6 +130,8 @@ From nothing: a microphone with a 0.6 mm hole at the origin, a ring of copper, t
         arc.start, arc.mid, arc.end = (at(1.1 * math.cos(math.radians(d)), 1.1 * math.sin(math.radians(d))) for d in (a - 40, a, a + 40))
         arc.attributes.stroke.width = nm(0.2)
         mic.add_item(arc)
+    pads = [(p.number, p.position.x, p.position.y) for p in mic.items if isinstance(p, Pad)]
+    assert len(pads) == len(set(pads)), 'two pads of one number at one place'     # neither save nor sync says so
     session.client.save_library_footprint(mic)
 
 Reference and value are `REF**` and the name unless the footprint has those fields. Use it: `e.set('MK1', footprint='mine:MIC_SOUNDHOLE')`

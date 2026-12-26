@@ -39,7 +39,7 @@
   (`agent-loop/all.sh`, `build/ctl/test.sh`).
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
-  `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`.
+  `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`, `symbol.py` (`session.symbol`: a box with pins as KiCad's own libraries draw it).
   Edits are collected and sent as one request when the block ends (`ApplyEdits`), so no commit stays open. With them goes how the
   items were when read; if one is another now, KiCad does nothing and says what differs. What KiCad works out itself (`MoveItems`)
   is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,

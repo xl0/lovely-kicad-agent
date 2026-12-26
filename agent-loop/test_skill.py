@@ -329,28 +329,29 @@ core.thickness = core.dielectric.layers[0].thickness = thickness
 pcb.api.update_stackup(stackup)
 '''
 OWN = '''
-from kipy.common_types import LibraryTableEntry
-from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import ElectricalPinType as E
-from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
-from kipy.schematic_types import SchematicPin, SchematicSymbol
-row = LibraryTableEntry()
-row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.kicad_sym', T.LT_SYMBOL
-session.client.add_library_table_entry(row, S.LTS_PROJECT)
-session.client.create_library(T.LT_SYMBOL, S.LTS_PROJECT, 'mine')
-new = SchematicSymbol()
-new.proto.id.library_nickname, new.proto.id.entry_name = 'mine', 'TWO'
-new.reference_field.text.value, new.value_field.text.value = 'U', 'TWO'
-for number, y, kind in ('1', -2.54, E.EPT_INPUT), ('2', 2.54, E.EPT_TRISTATE):
-    pin = SchematicPin()
-    pin.number, pin.name, pin.electrical_type, pin.length, pin.position = number, 'P' + number, kind, 2540000, Vector2.from_xy(-5080000, round(y * 1e6))
-    new.add_item(pin)
-session.client.save_library_symbol(new)
+session.symbol('mine:TWO', left=['P1:input'], right=['P2:tristate'])      # the library is made too
 changed = session.client.get_library_symbol('Device:R')
 changed.proto.id.library_nickname, changed.proto.id.entry_name = 'mine', 'R_TRI'
 changed.pins[0].electrical_type = E.EPT_TRISTATE
 session.client.save_library_symbol(changed)
 '''
+BOX = '''
+from kipy.proto.schematic.schematic_types_pb2 import SPO_DOWN, SPO_RIGHT
+session.symbol('mine:BOX', left=['A:input', 'B=7:input'], right=['Y:output'], top=['VDD:power_in'], bottom=['GND:power_in'], reference='X')
+s = session.client.get_library_symbol('mine:BOX', sch.api.document)
+pins = {p.number: p for p in s.pins}
+print('numbers', sorted(pins))
+assert s.proto.show_pin_names and s.proto.show_pin_numbers and all(p.visible for p in pins.values())   # a hidden power pin joins a global net
+assert all(p.name_text_size == p.number_text_size == 1270000 for p in pins.values())
+assert all(p.position.x % 1270000 == 0 and p.position.y % 1270000 == 0 for p in pins.values())
+assert pins['3'].orientation == SPO_DOWN and pins['3'].position.y < 0 and pins['1'].orientation == SPO_RIGHT and pins['1'].position.x < 0   # y down
+assert s.reference_field.proto.allow_auto_place and s.reference_field.visible and s.value_field.visible and not s.footprint_field.visible
+with sch.edit('A box', sheet=1) as e: x = e.place('mine:BOX', at=(266.7, 190.5))
+x = sch.part(x.ref).item
+print('fields', x.reference_field.text.position != x.position and x.value_field.text.position != x.position)
+'''
+# (placed only in a KiCad without a window: in a bed it would be one more undo step of a kind that the steps do not account for)
 SHEET = '''
 from kipy.schematic_types import SheetSymbol
 from kicad_agent.schematic import vec
@@ -519,6 +520,10 @@ def steps(run, step):
     says('files', ' '.join(os.listdir(f'{run.out}/fab')), *(f'pic_programmer{e}' for e in ('.pdf', '-gerbers.zip', '-bom.csv', '-pos.csv')))
     says('net classes and the stackup are read and set', kc('py', stdin=RULES), 'class POWER 600000', 'core 1000000')
     kc('py', stdin=OWN)
+    here = os.path.basename(run.out) == 'headless'
+    r = kc('py', stdin=BOX if here else BOX.split("with sch.edit('A box'")[0])
+    says('an own symbol that is a box: as the stock ones are', r, 'numbers [\'1\', \'2\', \'3\', \'4\', \'7\']', *['fields True'] * here)
+    says('and its pins are told', r, '7=B (input) left', '3=VDD (power_input) top')
     says('an own symbol, from no file, with a pin of another type', kc('describe', 'mine:TWO') + kc('describe', 'mine:R_TRI'), 'pin 2=P2 (tristate)', 'pin 1 (tristate)')
 
 def variants(run):
