@@ -125,6 +125,11 @@ them goes into it.
 - KiCad under Xvfb: `TMPDIR` gives an instance its own API socket
   (`$TMPDIR/kicad/api.sock`, path under about 100 characters), `KICAD_CONFIG_HOME` and
   `XDG_DATA_HOME` its own settings. Reading the selection takes 1.3 ms.
+- `/ide`, client 2.1.358, a running session (`agent-loop/ide_reconnect.py`): on a lost connection it retries the same `ws://127.0.0.1:PORT`
+  5 times, 1, 2, 4, 8 s apart (last try ~15 s after the loss), then gives up for good: not at the next prompt, not with `autoConnectIde`
+  or CLAUDE_CODE_AUTO_CONNECT_IDE (those act only at start; `--ide` too), and a new lock or another port is never looked at. Each try
+  reads `<port>.lock` again: a new token is taken up; no lock at all, a lock with a dead pid: the old token is used. At the start a
+  lock needs a live `pid`, `authToken`, and a `workspaceFolders` entry equal to or above the cwd; two matching IDEs: no auto connect.
 - `/ide`: Claude Code passes `selection_changed`'s `text` to the model as it is, whatever
   the file type, and shows "N lines selected" by the `selection` range. Of the server's
   tools the model sees only `getDiagnostics` and `executeCode`. `at_mentioned` puts

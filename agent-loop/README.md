@@ -152,6 +152,12 @@ KiCad's `/ide` server with the real `claude` client: what reaches the model. Pri
 3 to 5 minutes, or run its parts side by side. `demo` checks awkward names, variants and
 sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for the API. Needs Xvfb, openbox, protoc, ImageMagick and `claude`.
 
+    taskset -c 0-3 python3 agent-loop/ide_reconnect.py same|token|port|nolock|pid|two [--down 1,10,60] [--start flag|env|config|none] [--watch 40]
+    taskset -c 0-3 python3 agent-loop/ide_reconnect.py lock ok deadpid nopid otherfolder parentfolder childfolder nofolders badtoken notoken second
+
+Does a running `claude` come back to an /ide server that went away? A fake WebSocket IDE (stdlib + `websockets`), the real client in a private
+config dir and HOME, the mock API; no KiCad. One line a run, logs in /tmp/iderXXXX (debug.log has the client's `MCP server "ide"` lines). Findings: CODE.md.
+
 ## After a merge of KiCad branches
 
     python3 agent-loop/qa_cmake_check.py MERGED_TREE BASE_TREE
