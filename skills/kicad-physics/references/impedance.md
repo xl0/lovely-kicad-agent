@@ -10,7 +10,7 @@
 | no plane, or another plane | the nearest fill above and below the track at each cut, against the usual one of that layer | any |
 | layer change without a return path | planes before and after a via of the net; if they differ: distance to the nearest via of the plane net (both plane layers), or to the nearest capacitor between two plane nets | 1 mm (a rule of thumb: assumed) |
 | width or gap not as the rules ask | the usual width and gap on a layer against what KiCad's rules ask of new tracks there (GetRoutingRules: net class, custom rules per layer) | 2 µm, 5 µm |
-| crosstalk | the nearest track of another net on the same layer, within 5 × the height over the plane, is a conductor of the section: backward (near-end) and forward (far-end) coefficients from the capacitance and inductance matrices; near-end over the coupled length at the rise time | near-end 5 % (assumed) |
+| crosstalk | the nearest track of another net on the same layer, within 5 × the height over the plane, and the nearest one on another layer with no plane between (running along, not crossing), are conductors of the section: backward (near-end) and forward (far-end) coefficients from the capacitance and inductance matrices; near-end over the coupled length at the rise time | near-end 5 % (assumed) |
 | far-end crosstalk | Kf × length / rise, while the two modes drift apart by less than the rise (2 Kf length < rise); beyond, "beyond what the estimate can tell" and no number | told, no limit |
 | no plane under the track | how far a checked track runs with no fill of any net on the layer its plane is on: the layer above or below that more than half of the net's samples on that track layer have, else the one most have (the seams KiCad cuts fills along are no gap; the antipads of its own vias aside; a plane that changes its net shows as the split between the two). A slot, a split, the fill's end: "Gaps in the plane a track runs along", the longest first, each with that layer and what the other layers have there, all nets in one line. A clearance hole of another net's via or pad (under 1 mm), weighed as a mismatch of 3 tolerances over its length at the rise time: below 1 one summary line ("no fault"), else in the gaps' line | gaps: any; holes: as off target |
 | split plane | a gap with fills of two nets on its sides (of the plane's layer, straight on within 2 mm; a foreign fill left again within 2 mm is none): told apart from the gaps, with the nearest two-pad part between the two nets. One plane of a net other than ground all along is no fault | no capacitor within 5 mm: as a fault |
@@ -113,8 +113,8 @@ read 3 % (microstrip) to 14 % (edge-coupled pairs) high, as this solver, Hammers
 - Bends, pads, vias and breakouts are 3D: cuts there are left out or short; a spot under a few mm long is weighed by its length.
 - The drawing, not the fab's copper: etch shape, plating on outer layers, pressed prepreg thickness, resin content and εr at your
   frequency are not in the file. Together ±5–10 %, about what fabs promise. Ask for the fab's stackup.
-- All other copper is AC ground; neighbours quiet. Only the nearest neighbour on the same layer counts for crosstalk, not
-  tracks on the next layer (broadside).
+- All other copper is AC ground; neighbours quiet. For crosstalk only the nearest neighbour on the same layer and the nearest
+  on another layer count, each by itself.
 - Mask over the copper is taken as conformal with the stackup's thickness; a mask without εr in the stackup gets 3.5 (named).
   Real mask fills the gap of an edge-coupled pair: about 3.7 % lower differential impedance on a 0.1 / 0.1 mm pair under
   20 µm mask (εr 3.8). Narrow gaps lose most; the fab's stackup tool knows their mask.

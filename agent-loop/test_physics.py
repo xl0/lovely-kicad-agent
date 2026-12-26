@@ -235,7 +235,7 @@ def boards():
                    {'net': 'DATA', 'layer': 'F.Cu', 'w': W, 'a': [0, W + 0.13], 'b': [10, W + 0.13]}]
     d['nets'] = {'CLK': {'class': '50ohm', 'profile': None}, 'DATA': {'class': 'Default', 'profile': None}}
     r = impedance.check(d, jobs=JOBS)
-    xt = report.crosstalk(r).get(('CLK', 'DATA'))
+    xt = report.crosstalk(r).get(('CLK', 'DATA', None))
     boxes = [(-W / 2, W / 2), (W / 2 + 0.13, 1.5 * W + 0.13)]
     hand = f2.Section(3.0, H + T + 2.0, [(-1.5, 1.5, 0, H, ER), (-1.5, 1.5, H, H + MT, MER)] +
                       [(x0 - MT, x1 + MT, H, H + T + MT, MER) for x0, x1 in boxes], [(x0, x1, H, H + T) for x0, x1 in boxes])
@@ -267,6 +267,43 @@ def boards():
             right = (m['w'] > W) == (want < m['z0'])
             check(f'mend for {want} Ω', want in (85, 115) and right and abs(z.v - want) < 0.02 * want,
                   f"{m['w']:.3f} mm ({'wider' if m['w'] > W else 'narrower'} than {W}) gives {z.v:.1f} Ω ±{z.err:.1f} by hand")
+
+    # a clock on B.Cu exactly under a data line on In2 for 5.5 mm of its 10, 0.099 mm of laminate and no plane between
+    def stacked(data_layer='In2.Cu', aside=0.0, crossing=False, planes=('In1.Cu',)):
+        d = board()
+        d['tracks'] = [{'net': 'CLK', 'layer': 'B.Cu', 'w': W, 'a': [0, 0], 'b': [10, 0]},
+                       {'net': 'DATA', 'layer': data_layer, 'w': W, 'a': [2, aside], 'b': [7.5, aside]} if not crossing else
+                       {'net': 'DATA', 'layer': data_layer, 'w': W, 'a': [5, -3], 'b': [5, 3]}]
+        d['nets'] = {'CLK': {'class': '50ohm', 'profile': None}, 'DATA': {'class': 'Default', 'profile': None}}
+        d['zones'] = [dict(d['zones'][0], layer=l) for l in planes]
+        return d, impedance.check(d, ['CLK=50'], jobs=JOBS)
+
+    d, r = stacked()
+    xt = report.crosstalk(r).get(('CLK', 'DATA', 'In2.Cu'))
+    hit = [f[1] for f in report.findings(r, d, 10) if 'one over the other' in f[1]]
+    check('a line over another on the next layer: told, with length and distance', len(hit) == 1 and xt and abs(xt['length'] - 5.5) < 0.3
+          and 'DATA on In2.Cu 0.099 mm above (at' in hit[0] and 'near-end' in hit[0], hit[0] if hit else 'none')
+    # as by hand: B.Cu under its plane two dielectrics up, the other track on the layer between
+    core = 1.2 + 0.0152
+    hand = f2.Section(3.0, 2.0 + T + MT + H + 0.0152 + core, [], [])
+    y = 2.0 + MT                                   # B.Cu's foot above the floor
+    hand.dielectrics = [(-1.5, 1.5, y + T, y + T + H, ER), (-1.5, 1.5, y + T + H, y + T + H + 0.0152, ER),
+                        (-1.5, 1.5, y + T + H + 0.0152, y + T + H + 0.0152 + 1.2, 4.6), (-1.5, 1.5, y - MT, y, MER),
+                        (-W / 2 - MT, W / 2 + MT, y - MT, y + T, MER)]
+    hand.conductors = [(-W / 2, W / 2, y, y + T), (-W / 2, W / 2, y + T + H, y + T + H + 0.0152)]
+    hand.height = y + T + H + 0.0152 + 1.2
+    kb = f2.value([f2.crosstalk(c, c0, [0], 1)[0] for c, c0 in f2.levels(hand, 3)])
+    check('and how much couples, as by hand', xt and abs(xt['kb'] - kb.v) < 0.03 * kb.v,
+          f"near-end {100 * xt['kb'] if xt else 0:.2f} %, the section by hand {100 * kb.v:.2f} %")
+    for what, kw in (('a plane between them', {'data_layer': 'F.Cu', 'planes': ('In1.Cu', 'In2.Cu')}), ('a track that only crosses', {'crossing': True})):
+        d, r = stacked(**kw)
+        found = list(report.crosstalk(r))
+        check(f'{what}: no neighbour', not found, found)
+    d, r = stacked(aside=3.0)
+    xt = report.crosstalk(r).get(('CLK', 'DATA', 'In2.Cu'))
+    check('3 mm to the side: weak, and no line', xt and abs(xt['spacing'] - (3.0 - W)) < 0.01 and xt['kb'] < 0.05
+          and not any('one over the other' in f[1] for f in report.findings(r, d, 10)), (xt['spacing'], xt['kb']) if xt else 'none')
+
 
 
 # ---- kp drop: known answers (dump format, net N, 35 µm copper, 1 A) ----
@@ -436,10 +473,10 @@ def review_z():
     # (the review's simulation: 0.231 of the step at 100 mm and 150 ps, 0.50 at 300 mm and 50 ps; Kf -0.3374 ps/mm)
     x = {'fext': 0.3374 * 100, 'length': 100, 'spacing': 0.1, 'kb': 0.097, 'next': 0.097, 'at': {'at': [0, 0]}, 'layer': 'F.Cu', 'pair': None,
          'rise': (150, 'given', True)}
-    t = report.xt_text('A', 'B', x, None)
+    t = report.xt_text(('A', 'B', None), x, None)
     check('far-end 100 mm, 150 ps', '22.5 %' in t, t[t.index('far-end'):][:40])
     x.update(fext=0.3374 * 300, length=300, rise=(50, 'given', True))
-    t = report.xt_text('A', 'B', x, None)
+    t = report.xt_text(('A', 'B', None), x, None)
     check('far-end 300 mm, 50 ps: beyond the estimate', 'beyond' in t and '%' not in t.split('far-end')[1][:30], t[t.index('far-end'):][:70])
 
 

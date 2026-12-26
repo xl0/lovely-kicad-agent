@@ -1,6 +1,6 @@
 """Do the tracks have the impedance they should, and where not: along every track of the chosen nets a cut every `step` mm, each
 distinct cross-section solved by field2d; and the checks that need no field: a plane under the whole route, a return via where a
-route changes layers, widths and gaps as the rules ask, crosstalk from the nearest neighbour."""
+route changes layers, widths and gaps as the rules ask, crosstalk from the nearest neighbour beside and above or below."""
 import fnmatch
 import math
 import os
@@ -128,16 +128,16 @@ def solve(item):
 
 
 def results(mats, kind):
-    """Value of Z (and of Kb, Kf if a neighbour is the last conductor), delay in ps/mm, and for a line of a pair checked
+    """Value of Z, the (Kb, Kf) of each neighbour (the last kind[1] conductors), delay in ps/mm, and for a line of a pair checked
     single-ended the pair's differential impedance, from one matrix pair per grid"""
     z = f2.value([f2.z_diff(c, c0) if kind[0] == 'pair' else f2.z_single(c, c0) for c, c0 in mats])
     c, c0 = mats[-1]
     delay = np.sqrt(f2.eeff_odd(c, c0) if kind[0] == 'pair' else f2.eeff_single(c, c0)) / f2.C0 * 1e9     # ps/mm
-    xt = None
-    if kind[1]:
+    xt = []
+    for k in range(kind[1], 0, -1):
         v = [0, 1] if kind[0] == 'pair' else [0]
-        per = [f2.crosstalk(c, c0, v, len(c) - 1) for c, c0 in mats]
-        xt = (f2.value([p[0] for p in per]), f2.value([p[1] for p in per]))
+        per = [f2.crosstalk(c, c0, v, len(c) - k) for c, c0 in mats]
+        xt.append((f2.value([p[0] for p in per]), f2.value([p[1] for p in per])))
     zd = f2.value([f2.z_diff(c, c0) for c, c0 in mats]) if kind[0] == 'se' else None
     return z, xt, delay, zd
 
@@ -225,13 +225,34 @@ def check(d, wanted=(), nets=(), tol=10.0, jobs=None, rise=None, long=False):
                     if s['refs'] == [None, None]:
                         s['kind'] = 'noplane'
                         continue
+                    # and the nearest one on another layer with no plane between: a track that runs along (not one that crosses)
+                    over = []
+                    for l in B.order:
+                        if l == t['layer']:
+                            continue
+                        (y, th), (yl, tl) = B.layer_y[t['layer']], B.layer_y[l]
+                        away, plane = (y - yl - tl, sec.planes[0]) if yl < y else (yl - y - th, sec.planes[1])
+                        if away > reach or plane is not None and away > plane - 1e-6:
+                            continue
+                        for r in cut[l]:
+                            aside = max(0.0, r[0] - span[1], span[0] - r[1])
+                            if r[2] and r[2] not in drive and r[2] not in quiet and aside <= reach and r[1] - r[0] <= 1.15 * widest[r[2], l]:
+                                over.append((math.hypot(aside, away), aside, away, l, r))
+                    beside = [min(near)[1]] if near else []
+                    aggressors = [(t['layer'], r) for r in beside]
                     if near:
-                        gap, r = min(near)
-                        box = (r[0], r[1], sec.conductors[0][2], sec.conductors[0][3])
-                        sec.grounds = [g for g in sec.grounds if not (abs(g[0] - r[0]) < 1e-9 and abs(g[1] - r[1]) < 1e-9 and g[2:] == box[2:])]
+                        s['aggressor'], s['spacing'] = beside[0][2], min(near)[0]
+                    if over:
+                        _, aside, away, l, r = min(over)
+                        s['broad'] = (r[2], l, away, aside, B.layer_y[l][0] > B.layer_y[t['layer']][0])
+                        aggressors.append((l, r))
+                    ylo = B.layer_y[t['layer']][0] - sec.conductors[0][2]          # the section's floor
+                    for l, r in aggressors:
+                        yl, tl = B.layer_y[l]
+                        box = (r[0], r[1], yl - ylo, yl + tl - ylo)
+                        sec.grounds = [g for g in sec.grounds if not all(abs(p - q) < 1e-9 for p, q in zip(g, box))]
                         sec.conductors.append(box)
-                        s['aggressor'], s['spacing'] = r[2], gap
-                    s['key'] = k = key(sec, (s['kind'], bool(near)))
+                    s['key'] = k = key(sec, (s['kind'], len(aggressors), bool(near)))
                     todo.setdefault(k, sec)
                     where.setdefault(k, (c, n, t['layer'], drive + ([s['aggressor']] if near else []), half, air))
                     s['cut'] = (c, n, t['layer'], drive + ([s['aggressor']] if near else []))
@@ -289,7 +310,9 @@ def check(d, wanted=(), nets=(), tol=10.0, jobs=None, rise=None, long=False):
         edge = {(net, layer): walls[k] for (net, layer), k in top.items()}
         for s in samples:
             if 'key' in s:
-                z, s['xt'], s['delay'], s['zdiff'] = got[s['key']]
+                z, xt, s['delay'], s['zdiff'] = got[s['key']]
+                s['xt'] = xt[0] if 'aggressor' in s else None
+                s['xt_broad'] = xt[-1] if 'broad' in s else None
                 s['walls'] = edge[s['net'], s['layer']] * z.v          # added to the grid's error: the window's share
                 s['z'] = f2.Value(z.v, z.err + s['walls'], z.p)
         # a cut whose neighbours 0.5 mm along the same piece differ from it (a bend, a pad, a plane's edge or a pour coming
@@ -443,7 +466,7 @@ def widths(pool, d, samples, todo, tol):
         typical = next(s for s in ss if s['key'] == lengths.most_common(1)[0][0])
         if abs(typical['z'].v - target) > tol / 100 * target:
             rule = (d['sizes'].get(net) or {}).get(layer, [None] * 6)[1]
-            items.append(((net, layer), ([{k: v for k, v in s.items() if k != 'xt'} for s in ss], target, tol, rule)))
+            items.append(((net, layer), ([{k: v for k, v in s.items() if k not in ('xt', 'xt_broad')} for s in ss], target, tol, rule)))
     return dict(zip([k for k, _ in items], pool.map(mend_task, [it for _, it in items], chunksize=1)))
 
 

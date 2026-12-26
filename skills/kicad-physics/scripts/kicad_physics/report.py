@@ -261,13 +261,13 @@ def findings(r, d, tol):
             t = (f"change from {l1} (over {p1[0]}:{p1[1]}) to {l2} (over {p2[0]}:{p2[1]}) without a {x['what']} within {REACH:g} mm")
             many[t].append((min(3, (x['dist'] or 3 * REACH) / REACH), x['name'], {'at': x['at']}, x['dist'], t))
     xt = defaultdict(list)
-    for (victim, agg), x in crosstalk(r).items():
+    for key, x in crosstalk(r).items():
         if x['next'] > NEXT_LIMIT or x['fext_beyond']:
-            xt[victim].append((agg, x))
+            xt[key[0]].append((key, x))
     for victim, xs in xt.items():
         xs.sort(key=lambda a: -a[1]['next'])
-        agg, x = xs[0]
-        one.append((max(x['next'] / NEXT_LIMIT, 2 if x['fext_beyond'] else 0), xt_text(victim, agg, x, r['rise']) + (f'; and {len(xs) - 1} more neighbours above '
+        key, x = xs[0]
+        one.append((max(x['next'] / NEXT_LIMIT, 2 if x['fext_beyond'] else 0), xt_text(key, x, r['rise']) + (f'; and {len(xs) - 1} more neighbours above '
                     f'{100 * NEXT_LIMIT:g} %' if len(xs) > 1 else ''), x['at']))
     for xs in many.values():
         xs = sorted(xs, key=lambda x: -x[0])
@@ -283,20 +283,26 @@ def findings(r, d, tol):
 
 
 def crosstalk(r):
-    """{(victim, aggressor): {length, spacing, kb, next, fext (ps), at, layer, pair}} from the samples that had a neighbour. kb is
+    """{(victim, aggressor, None, or the aggressor's layer if it is not the victim's): {length, spacing (to the side), kb, next,
+    fext (ps), at, layer, pair, (away: mm above or below), (above)}} from the samples that had a neighbour. kb is
     the near-end coefficient of a long coupled run; next what reaches the victim over this one at the victim's rise time (it
     saturates when the run's delay there and back is the rise time)"""
     out = {}
     for s in r['samples']:
+        found = []
         if s.get('xt'):
-            kb, kf = s['xt']
-            x = out.setdefault((s['net'], s['aggressor']), {'length': 0, 'spacing': 9, 'kb': 0, 'fext': 0, 'at': s, 'layer': s['layer'],
-                                                             'pair': s['pair'], 'rise': s['rise'], 'delay': s['delay']})
+            found.append(((s['net'], s['aggressor'], None), s['xt'], s['spacing'], {}))
+        if s.get('xt_broad'):
+            net, layer, away, aside, above = s['broad']
+            found.append(((s['net'], net, layer), s['xt_broad'], aside, {'away': away, 'above': above}))
+        for key, (kb, kf), spacing, more in found:
+            x = out.setdefault(key, {'length': 0, 'spacing': 9, 'kb': 0, 'fext': 0, 'at': s, 'layer': s['layer'],
+                                     'pair': s['pair'], 'rise': s['rise'], 'delay': s['delay'], **more})
             x['length'] += s['len']
             x['fext'] += abs(kf.v) * s['len']
             if abs(kb.v) > x['kb']:
                 x['kb'], x['at'], x['layer'] = abs(kb.v), s, s['layer']
-            x['spacing'] = min(x['spacing'], s['spacing'])
+            x['spacing'] = min(x['spacing'], spacing)
             if s.get('gap') is not None:
                 x['gap'] = min(x.get('gap', 9), s['gap'])
     for x in out.values():
@@ -305,7 +311,8 @@ def crosstalk(r):
     return out
 
 
-def xt_text(victim, agg, x, rise):
+def xt_text(key, x, rise):
+    victim, agg, over = key
     name = short(victim) + (f" / {short(x['pair'])}" if x['pair'] else '')
     ps = x['rise'][0] if x['rise'] else None
     # far-end: Kf x length / rise holds while the even and odd modes drift apart by less than the rise (2 Kf x length)
@@ -320,8 +327,11 @@ def xt_text(victim, agg, x, rise):
         fext = f"far-end {x['fext']:.1f} ps / rise time (for rise times above {2 * x['fext']:.1f} ps)"
     near = (f"near-end {100 * x['next']:.1f} % at a {ps:g} ps rise ({x['rise'][1]}; {100 * x['kb']:.1f} % on a long run)" if ps
             else f"near-end up to {100 * x['kb']:.1f} %")
-    return (f"{name} ← {short(agg)}: side by side for {x['length']:.1f} mm, {x['spacing']:.3f} mm apart (closest at {at(x['at'])} on "
-            f"{x['layer']}); {near}, {fext}" + (' (differential, what reaches the pair)' if x['pair'] else ''))
+    how = (f"one over the other with no plane between for {x['length']:.1f} mm, {short(agg)} on {over} {x['away']:.3f} mm "
+           f"{'above' if x['above'] else 'below'}" + (f" and {x['spacing']:.3f} mm to the side" if x['spacing'] > 0.0005 else '') + ' (at'
+           if over else f"side by side for {x['length']:.1f} mm, {x['spacing']:.3f} mm apart (closest at")
+    return (f"{name} ← {short(agg)}: {how} {at(x['at'])} on {x['layer']}); {near}, {fext}"
+            + (' (differential, what reaches the pair)' if x['pair'] else ''))
 
 
 def text(r, d, tol, given_stackup, show_all, picture):
@@ -395,7 +405,7 @@ def text(r, d, tol, given_stackup, show_all, picture):
         lines.append('Nothing to say.')
     xt = sorted(crosstalk(r).items(), key=lambda kv: -kv[1]['next'])
     if xt and not any(x['next'] > NEXT_LIMIT for _, x in xt):
-        lines.append(f'Crosstalk: none above {100 * NEXT_LIMIT:g} % near-end; the most: ' + xt_text(*xt[0][0], xt[0][1], r['rise']))
+        lines.append(f'Crosstalk: none above {100 * NEXT_LIMIT:g} % near-end; the most: ' + xt_text(*xt[0], r['rise']))
     measured = defaultdict(list)
     for s in r['samples']:
         if s.get('z') and not s['target'] and (s['kind'] == 'pair') == (s['mode'] == 'd'):
@@ -417,7 +427,7 @@ def text(r, d, tol, given_stackup, show_all, picture):
                      f"{np.median([z.v for z in zd]):.1f} Ω ±{np.median([z.err for z in zd]):.1f}")
     if show_all:
         lines.append('Crosstalk, most first:')
-        lines += ['    ' + xt_text(*k, x, r['rise']) for k, x in xt[:10]]
+        lines += ['    ' + xt_text(k, x, r['rise']) for k, x in xt[:10]]
         lines.append('All checked nets (median Z ± solver error, by layer):')
         for net, ss in sorted(zs.items()):
             per = defaultdict(list)
