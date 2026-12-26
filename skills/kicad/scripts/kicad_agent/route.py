@@ -3,6 +3,7 @@ own without a window. The open board stays as it is. What comes out is a plan: t
 check, and a picture. Plans are in a directory that only this user can read, and go after a day."""
 import collections
 import contextlib
+import fcntl
 import fnmatch
 import glob
 import hashlib
@@ -104,16 +105,13 @@ def dropped(project, number, root=ROOT):
 @contextlib.contextmanager
 def new_plan(project, root=ROOT):
     """(number, directory) of a new plan. If it comes to nothing, nothing of it stays."""
-    root, number = plans(project, root), 0
-    if os.path.exists(f'{root}/last'):  # a number is not given twice, though its plan may be gone
-        with open(f'{root}/last') as f:
-            number = int(f.read())
-    while True:
-        number += 1
-        with contextlib.suppress(FileExistsError):  # another agent makes one too
-            os.mkdir(f'{root}/{number}', 0o700)
-            break
-    with open(f'{root}/last', 'w') as f:
+    root = plans(project, root)
+    with open(f'{root}/last', 'a+') as f:  # a number is not given twice, though its plan may be gone
+        fcntl.flock(f, fcntl.LOCK_EX)  # another agent makes one too
+        f.seek(0)
+        number = int(f.read() or 0) + 1
+        os.mkdir(f'{root}/{number}', 0o700)
+        f.truncate(0)
         f.write(str(number))
     try:
         with end_with_us(lambda: shutil.rmtree(f'{root}/{number}', ignore_errors=True)):
@@ -835,6 +833,15 @@ def lay_open(c, a, d):
             lines.append(f'NO WAY FOUND for the pairs {some([p[0] for p in apart_])}, though what was in their way was laid elsewhere where it could be. ' +
                          ('Move a part, or let other nets be laid anew with them' if a.again else
                           'If older tracks are named below, it may help to lay these nets anew together with the pair (--again); else move a part'))
+            # Side by side it can't even leave its pads then
+            classes_, tight = api.get_netclass_for_nets([nets[n] for p in apart_ for n in p]), []
+            for one, other in apart_:
+                if (of := classes_.get(one)) and (needs := ((of.diff_pair_track_width or 0) + (of.diff_pair_gap or 0)) / MM):
+                    at, pitch = min(((str(p), math.dist(p.at, q.at)) for p in pads for q in p.part.pads if p.net == one and q.net == other), key=lambda x: x[1], default=('', math.inf))
+                    if pitch < needs - 0.005:
+                        tight.append(f'{short(one)} at {at}: {pitch:.2f} mm from pad to pad, {needs:.2f} from track to track')
+            if tight:
+                lines.append(f'WIDER than the pitch of the pads it starts from: {some(tight)}. A rule area at the part with a smaller gap or width, or other sizes for the pair, would let it out')
         if ended:
             lines.append('single tracks to pads that the pair does not reach side by side: ' + some(f'{n} {mm:.1f} mm' for n, mm in sorted(ended.items())))
         if lines_left or apart_:

@@ -56,6 +56,7 @@ The answer says which, and how much went there all the same.
   elsewhere, a few rounds at most; `NO WAY FOUND` names those that it did not work out for. Skew is told but not evened out. Takes some
   minutes on a board with dozens of pairs. Not with `--may-move` or `--inside`. KiCad knows a pair by names that differ in the last P
   and N, or + and -, only: others, such as `X_H` and `X_L`, are laid as single tracks, and the answer says so.
+  `WIDER than the pitch`: with its width and gap it can't leave its pads side by side; a rule area at the part with smaller ones lets it out.
 - A net with a zone is joined by it; it gets a via or a short track only where the zone does not reach.
 - Ground may come last: if the lines you name would close in open pads of a net with a zone, they are laid once more so that those keep
   room for their vias ("keep room"; the search takes its seconds again then), if that leaves fewer lines open all in all. `FOR THAT`:

@@ -118,6 +118,15 @@ class Dense(Project):
         self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
 
 
+MANY_AT_ONCE = '''
+import subprocess, tempfile
+one = "import sys, time; from kicad_agent.route import new_plan; m = new_plan('/x/y.kicad_pro', sys.argv[1]); print(m.__enter__()[0], flush=True); time.sleep(3)"
+d = tempfile.mkdtemp()
+for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdout=subprocess.PIPE, text=True) for _ in range(16)]:
+    print(p.communicate()[0].strip())
+'''
+
+
 class Fenced(Project):
     """OLD is whole and lies in a U round a pad of A, up to the edge; B lies elsewhere. All on two layers"""
     def __init__(self):
@@ -255,6 +264,19 @@ print(*next((n, n[:-1] + '-') for n in sorted(names) if n.endswith('+') and n[:-
         check('--match: how many came to one length, and why the others did not', not code and plan and
               (m := re.search(r'(\d) of 4 nets of one length', out)) and out.count('NOT MATCHED') == 4 - int(m[1]), out)
     hub.kc('stop', '--discard')
+    project = open(hub.pro).read()
+    wide = json.loads(project)
+    for c in wide['net_settings']['classes']:
+        c.update(diff_pair_width=0.4, diff_pair_gap=1.5)
+    with open(hub.pro, 'w') as f:
+        json.dump(wide, f)
+    hub.kc('start', '--convert')
+    hub.py(UNROUTE, '/U5D+', '/U5D-')
+    code, out, plan, _ = hub.route('U5D?', '--pairs', checked=False)
+    check('--pairs with a pair wider than the pitch of its pads: says so', not code and 'WIDER than the pitch' in out and '1.90 from track to track' in out, out)
+    hub.kc('stop', '--discard')
+    with open(hub.pro, 'w') as f:
+        f.write(project)
     with open(hub.pro.replace('.kicad_pro', '.kicad_dru'), 'w') as f:
         f.write("""(version 1)\n(rule none (condition "A.NetName == '/LED1'") (constraint disallow track))\n""")
     hub.kc('start')
@@ -308,6 +330,8 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
 
     fenced = Fenced()
     fenced.kc('start', '--convert')
+    numbers = fenced.py(MANY_AT_ONCE)
+    check('sixteen plans begun in the same moment: a number for each', sorted(map(int, numbers.split())) == list(range(1, 17)), numbers)
     code, out, plan, _ = fenced.route('A', 'B', '--may-move', 'OLD', '--planes', 'B.Cu')
     check('--may-move: a line that is in the way goes another way', not code and plan and not plan['open'] and plan['removed'], out)
     out, plan = fenced.torn('--planes', 'B.Cu')
