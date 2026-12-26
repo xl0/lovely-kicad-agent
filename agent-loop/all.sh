@@ -5,7 +5,7 @@
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files, physics.
+# live, files, physics, parts.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # --here, or without build/host: here, on a copy of the build, so that the next one may replace it; three suites at a time,
@@ -104,6 +104,8 @@ parts = {
     # kicad-physics: its known answers in parts, and both commands through kc on a demo
     'physics': [(n.replace(':', '-'), f'KP_JOBS=2 /r/skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py --part {n}')
                 for n in literal('agent-loop/test_physics.py', 'SIDE_BY_SIDE') + ['demo']],
+    # kicad-parts: on invented parts, without KiCad
+    'parts': [('known', '$python agent-loop/test_parts.py')],
 }
 for suite, ps in parts.items():
     for name, command in ps if not only or suite in only else ():
@@ -158,6 +160,7 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
   suite live $python agent-loop/live_test.py "$copy" --source "$source"
   suite files bash -c '"$0" agent-loop/files_test.py "$1" --source "$2" --jobs 4 --only "$3" && agent-loop/files/random_runs.py "$1" --runs 4 --kicads 4' \
     $python "$copy" "$source" "$files"
-  suite physics "$root/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4; } &
+  suite physics "$root/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4
+  suite parts $python agent-loop/test_parts.py; } &
 wait
 [ ! -e "$logs/failed" ]

@@ -164,6 +164,14 @@ config dir and HOME, the mock API; no KiCad. One line a run, logs in /tmp/iderXX
 
 Source lists in `qa/**/CMakeLists.txt` that a merge left with an entry twice or one for a file that is not there, only those
 BASE_TREE (the tree merged into, or `git archive` of it) does not have already.
+## test_parts.py: the parts skill
+
+    python3 agent-loop/test_parts.py
+
+`kb` on a tiny database of invented parts and an invented design: no KiCad, no download, no network. Never put rows of the
+real database into a test: its data has no licence. `kb check --design FILE.json` (what `read.py` writes) checks a design
+without KiCad.
+
 ## freecad/
 
 The tests of `skills/freecad`, with FreeCAD in containers on the build host: `freecad/README.md`.

@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""The kicad-parts skill, without KiCad and without the real database: a tiny one of invented parts and an invented design.
+`python3 agent-loop/test_parts.py`, standard library only."""
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.join(HERE, '..', 'skills', 'kicad-parts', 'scripts')
+sys.path.insert(0, SKILL)
+from kicad_parts import live, package, search, spec  # noqa: E402
+
+MLCC = 'Multilayer Ceramic Capacitors MLCC - SMD/SMT'
+RES = 'Chip Resistor - Surface Mount'
+COLUMNS = ('lcsc', 'fetched_at', 'category', 'subcategory', 'mfr', 'package', 'manufacturer', 'library_type', 'preferred', 'description',
+           'datasheet', 'stock', 'price', 'attributes')
+
+
+def part(lcsc, sub, mfr, pkg, attributes, library='expand', preferred=0, stock=100000, price=0.01, descr=None):
+    return (lcsc, 1700000000, sub and 'x', sub, mfr, pkg, 'Invented', library, preferred, descr or f'{" ".join(attributes.values())} {pkg} {sub} ROHS',
+            '', stock, f'1-:{price}', json.dumps(attributes))
+
+
+def cap(value, volts, diel, tol='±10%'):
+    return {'Capacitance': value, 'Voltage Rating': volts, 'Temperature Coefficient': diel, 'Tolerance': tol}
+
+
+def res(value, tol='±1%'):
+    return {'Resistance': value, 'Tolerance': tol, 'Power(Watts)': '62.5mW'}
+
+
+PARTS = [
+    part(101, MLCC, 'INV-CAP-BASIC', '0402', cap('100nF', '16V', 'X7R'), 'base', price=0.004),
+    part(102, MLCC, 'INV-CAP-CHEAP', '0402', cap('100nF', '25V', 'X7R'), price=0.001),
+    part(103, MLCC, 'INV-CAP-LOW', '0402', cap('100nF', '6.3V', 'X5R'), 'base', price=0.0005),
+    part(104, MLCC, 'INV-CAP-BIG', '0805', cap('10uF', '25V', 'X5R'), 'base'),
+    part(105, MLCC, 'INV-CAP-FEW', '0402', cap('1uF', '16V', 'X7R'), stock=1),
+    part(106, MLCC, 'INV-CAP-MANY', '0402', cap('1uF', '25V', 'X7R')),
+    part(201, RES, 'INV-10K', '0402', res('10kΩ'), 'base'),
+    part(202, '', 'INV-100K', '0402', res('100kΩ'), 'base', descr=f'100kΩ 0402 {RES} ROHS'),    # no subcategory, as a quarter of the real ones
+    part(301, 'Logic Gates', 'INVGATE1DBVR', 'SOT-23-5', {}, price=0.05),
+    part(401, 'MEMS Microphones', 'INVMIC9', 'SMD-5P,4x3mm', {'Voltage - Supply': '1.8V'}, stock=3, price=1.5),
+]
+
+
+def design(**parts):
+    def one(value, footprint, fields=None, **more):
+        return {'value': value, 'footprint': footprint, 'datasheet': '', 'fields': fields or {}, 'dnp': False, 'no_bom': False, 'nets': [],
+                'pads': 2, **more}
+    return {'project': '/nowhere/invented', 'parts': {ref: one(*args) for ref, args in parts.items()}}
+
+
+C0402, R0402 = 'Capacitor_SMD:C_0402_1005Metric', 'Resistor_SMD:R_0402_1005Metric'
+
+
+class Numbers(unittest.TestCase):
+    def test_units(self):
+        self.assertEqual(spec.ohms('10m'), 0.01)
+        self.assertEqual(spec.ohms('10M'), 1e7)
+        self.assertEqual(spec.farads('4u7'), 4.7e-6)
+        self.assertTrue(spec.dielectric_does('X7R', 'X5R'))
+        self.assertFalse(spec.dielectric_does('X5R', 'X7R'))
+        self.assertTrue(spec.dielectric_does('C0G', 'X7R'))
+
+    def test_packages(self):
+        for pkg, footprint, verdict in (
+                ('SOT-23-5', 'SOT-353_SC-70-5', 'no'), ('SOT-26', 'SOT-23-6', 'yes'), ('SOT-23', 'SOT-23-5', 'no'),
+                ('0402', '1005_C', 'yes'), ('0603', C0402, 'no'), ('SOIC-8', 'SOIC-8_3.9x4.9mm_P1.27mm', 'probable'),
+                ('SOIC-8-208mil', 'SOIC-8_3.9x4.9mm_P1.27mm', 'no'), ('SOIC-8-150mil', 'SOIC-8_3.9x4.9mm_P1.27mm', 'yes'),
+                ('QFN-32-EP(5x5)', 'QFN-32-1EP_5x5mm_P0.5mm_EP3.6x3.6mm', 'probable'), ('SON-8(5x6)', 'PQFN-8_L5.8-W4.9-P1.27-LS6.0', 'probable'),
+                ('DFN1006-2', 'D_0402', 'probable'), ('DFN-2', 'D_0402', 'unsure'), ('SMD,P=1mm', 'JST_SH_SM04B', 'unsure'),
+                ('SMD3215-2P', 'Crystal_SMD_3215-2Pin_3.2x1.5mm', 'probable')):
+            self.assertEqual(package.fits(pkg, footprint)[0], verdict, f'{pkg} on {footprint}')
+
+    def test_query(self):
+        q = search.parse('10uF 25V X5R 0805')
+        self.assertEqual((q.cls, q.volts, q.diel, q.package, q.words), ('C', 25, 'X5R', '0805', []))
+        self.assertAlmostEqual(q.value, 1e-5)
+        self.assertEqual(search.parse('600R@100MHz bead 0603').cls, 'bead')
+        self.assertEqual(search.parse('LDO 3.3V SOT-23-5').words, ['LDO'])
+
+    def test_live_page(self):
+        body = json.dumps('{"componentModelEn":"INV9","componentCode":"C9","componentName":"x","describe":"a \\"b\\" ROHS",'
+                          '"componentSpecificationEn":"0402","canPresaleNumber":7,"componentLibraryType":"expand"}')[1:-1]
+        got = live.read(f'<script>self.__next_f.push([1,"{body}"])</script>', 9)
+        self.assertEqual((got['stock'], got['kind'], got['mfr'], got['package'], got['described']), (7, 'extended', 'INV9', '0402', 'a "b" ROHS'))
+        self.assertIsNone(live.read('<html>blocked</html>', 9))
+
+
+class Commands(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.TemporaryDirectory()
+        source = os.path.join(cls.dir.name, 'parts.sqlite3')
+        db = sqlite3.connect(source)
+        db.execute(f'create table jlc_components({", ".join(COLUMNS)})')
+        db.executemany(f'insert into jlc_components values({",".join("?" * len(COLUMNS))})', PARTS)
+        db.commit()
+        db.close()
+        cls.env = {**os.environ, 'KICAD_PARTS_DB': source, 'KICAD_PARTS_CACHE': os.path.join(cls.dir.name, 'cache'),
+                   'KICAD_PARTS_PYTHON': sys.executable}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dir.cleanup()
+
+    def kb(self, *args, env=None):
+        r = subprocess.run([os.path.join(SKILL, 'kb'), *args], capture_output=True, text=True, env=env or self.env)
+        return r.stdout + r.stderr
+
+    def numbers(self, text):
+        return [line.split()[0] for line in text.splitlines() if line.startswith('C')]
+
+    def test_no_database(self):
+        out = self.kb('find', '10k', env={**self.env, 'KICAD_PARTS_DB': '/nowhere/parts.sqlite3'})
+        self.assertIn('ask the person first', out)
+
+    def test_find(self):
+        # 6.3 V does not do 16 V and X5R not X7R; basic before cheaper
+        self.assertEqual(self.numbers(self.kb('find', '100nF 16V X7R 0402')), ['C101', 'C102'])
+        self.assertEqual(self.numbers(self.kb('find', '100nF 0402', '--basic')), ['C103', 'C101'])
+        self.assertEqual(self.numbers(self.kb('find', '100k 0402')), ['C202'])
+        self.assertIn('without volts: 1 part', self.kb('find', '10uF 50V 0805'))
+        self.assertIn('does not mean it is not sold', self.kb('find', 'XYZ123'))
+        self.assertEqual(self.numbers(self.kb('find', 'microphone')), ['C401'])
+
+    def test_show(self):
+        self.assertIn('200000 needed: NOT enough', self.kb('find', 'C101', '--qty', '200000'))
+        out = self.kb('show', 'C301', 'C999', '--footprint', 'SOT-353_SC-70-5')
+        self.assertIn('on SOT-353_SC-70-5: no', out)
+        self.assertIn('C999: not in the snapshot', out)
+
+    def test_check(self):
+        d = design(
+            C1=('100nF', C0402, {'LCSC': 'C202'}),                      # a resistor's number
+            C2=('100nF 25V', C0402, {'LCSC': 'C101'}),                  # 16 V part
+            C3=('100nF', C0402, {'LCSC': 'C102'}),                      # fits; a basic one does the same
+            C4=('100nF', C0402),                                        # no number
+            C5=('100nF', C0402, {}, ),
+            R1=('10k', R0402, {'LCSC Part': 'C201'}),
+            R2=('22k', R0402, {'LCSC': 'C201'}),                        # 10k
+            R3=('10k', R0402, {'LCSC': 'C999'}),
+            U1=('INVGATE1', 'Package_TO_SOT_SMD:SOT-353_SC-70-5', {'MPN': 'INVGATE1DBVR'}),
+            MK1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'}),
+            TP1=('TestPoint', 'TestPoint:TestPoint_Pad_D1.0mm'))
+        d['parts']['C5']['dnp'] = True
+        d['parts']['C3']['board'] = {'LCSC': 'C101'}                    # schematic and board differ
+        path = os.path.join(self.dir.name, 'design.json')
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        out = self.kb('check', '--design', path, '--boards', '5')
+        sections = {block.split(':')[0].split()[0]: block for block in out.split('\n\n')}    # by their first word
+        self.assertIn('not a capacitor', sections['WRONG'])
+        self.assertIn('rated volts of C101', sections['WRONG'])
+        self.assertIn('is 10kΩ, the design says 22kΩ', sections['WRONG'])
+        self.assertIn('does not go on this footprint: part is SOT-23-5', sections['WRONG'])
+        self.assertIn('C999', sections['LOOK'])
+        self.assertIn('C102 in the schematic, C101 on the board', sections['LOOK'])
+        self.assertIn('5 needed, 3 in stock', sections['SHORT'])
+        self.assertIn('take C101', sections['NO'])
+        self.assertIn('R1  10k', sections['FITS'])
+        self.assertIn('not populated', out)
+        self.assertIn('test points', out)
+
+    def run_check(self, d):
+        path = os.path.join(self.dir.name, 'volts.json')
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        out = self.kb('check', '--design', path, '--boards', '5')
+        return out, {block.split(':')[0].split()[0]: block for block in out.split('\n\n')}
+
+    def test_net_volts(self):
+        number = {'LCSC': 'C101'}    # 16 V
+        d = design(
+            C1=('100nF', C0402, number), C2=('100nF', C0402, {'LCSC': 'C103'}), C3=('100nF', C0402, number), C4=('100nF', C0402, number),
+            C5=('100nF', C0402, number), C6=('100nF', C0402, number),
+            R1=('0', R0402, {'LCSC': 'C999'}),
+            D1=('SMBJ24A', 'Diode_SMD:D_SMB', {'MPN': 'SMBJ24A'}),
+            F2=('Fuse', 'x:PCB_fuse'))
+        for ref, nets in (('C1', ['+24V', 'GND']), ('C2', ['+5V', 'GND']), ('C3', ['+3V3', 'GND']), ('C4', ['Net-(U1-IN)', 'GND']),
+                          ('C5', ['/SYS', 'GND']), ('C6', ['/IN', 'GND']), ('R1', ['+24V', 'Net-(U1-IN)']), ('D1', ['/IN', 'GND'])):
+            d['parts'][ref]['nets'] = nets
+        out, sections = self.run_check(d)
+        self.assertIn('rated 16 V, and +24V is 24 V', sections['WRONG'])
+        self.assertIn('C1 C4', sections['WRONG'])    # through the 0 ohm link
+        self.assertIn('under 1.3 times', sections['LOOK'])    # 6.3 V on 5 V
+        self.assertIn('stands off 24 V', sections['LOOK'])
+        self.assertIn(' v C5  ', sections['FITS'])
+        self.assertIn('16 V on SYS: C5', sections['VOLTS'].replace('\n  ', ' '))
+        self.assertIn('  C3  100nF', sections['FITS'])
+        self.assertIn('exclude it from the BOM?', sections['NO'])
+
+    def test_short_and_all_refs(self):
+        d = design(**{f'R{n}': ('10k', R0402, {'LCSC': 'C201'}) for n in range(1, 41)})
+        d['parts']['U1'] = design(U1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'}))['parts']['U1']
+        d['parts'].update(design(C9=('1uF', C0402, {'LCSC': 'C105'}))['parts'])
+        out, sections = self.run_check(d)
+        self.assertNotIn('+3', out.split('BASIC')[0])
+        self.assertIn('R40', sections['FITS'])
+        self.assertIn('no substitute by the data', sections['SHORT'])
+        self.assertIn('instead take C106', sections['SHORT'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -36,6 +36,10 @@ There are two parts:
    open, and cases that fit your board, its connectors and their plugs, and follow when the board changes. It takes the ordinary
    FreeCAD 26.3; a small add-on comes with it. Optional.
 
+A further skill, [`skills/kicad-parts`](skills/kicad-parts/SKILL.md), finds parts that JLCPCB can buy and assemble and
+checks a design's order numbers against what it says. Optional. It uses a community snapshot of JLCPCB's parts list that you
+download yourself on first use.
+
 What you can count on:
 
 - **Each edit is one step in your undo list**, with a name that says what it did. If any part of it fails, none of it happens.

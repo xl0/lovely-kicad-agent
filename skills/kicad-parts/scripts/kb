@@ -1,0 +1,5 @@
+#!/bin/sh
+# kb: parts to buy for a KiCad design, for an agent. Python's standard library only; `kb check` reads the design through the
+# kicad skill's `kc`, beside this skill.
+here=$(dirname "$(readlink -f "$0")")
+PYTHONPATH="$here" exec "${KICAD_PARTS_PYTHON:-python3}" -P -m kicad_parts "$@"

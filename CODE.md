@@ -89,6 +89,16 @@
   - `drop.py`: sparse square cells, only where copper is; links from the copper crossing each face; cells holding a gap narrower
     than themselves are refined, else solved joined and cut (bounds); 4h, 2h, h, then h moved (½, ¼) cell, for the value and
     its error. Direct solve up to 1.5 M unknowns; beyond, and past two minutes, it stops unless `--long` (seeded pyamg).
+- `skills/kicad-parts/`: `kb find|show|check|fetch`, parts JLCPCB can buy and assemble. Standard library only, no venv.
+  - `data.py`: the community snapshot (CDFER/jlcpcb-parts-database; data without licence, so downloaded by the person into
+    `~/.cache/kicad-parts`, never shipped or committed) and an index built from it once (a minute or two under load, 460 MB): numbers with
+    units, FTS5 words. A quarter of the parts have no subcategory: it is read off the description.
+  - `package.py`: package text against footprint name: yes, probable, unsure, no. Never yes on a name that says too little.
+  - `check.py`: reads the design by `kc py read.py` (schematic, and the board's footprint fields, which can differ).
+  - `volts.py`: volts of nets by their names, joined through 0 Ohm, beads, fuses; copied from the review skill's `design.py`.
+  - The snapshot's stock is two to three months old, and it lacks parts that are on sale. `live.py` asks jlcpcb.com's part
+    page for a few picked numbers only; `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs.
+  - `KICAD_PARTS_DB`, `KICAD_PARTS_CACHE`, `KICAD_KC`. Test without KiCad or the real data: `agent-loop/test_parts.py`.
 - `skills/freecad/`: the FreeCAD skill. `scripts/fc` (standard library only) talks to `addon/AgentBridge`, a FreeCAD add-on that
   `fc install` links into the user Mod directory FreeCAD itself names (26.3: `~/.local/share/FreeCAD/v26-3/Mod`).
   - `agent_bridge.py`: Unix socket `$TMPDIR/freecad-agent/<pid>.sock`; requests reach the GUI thread by a queued Qt signal.

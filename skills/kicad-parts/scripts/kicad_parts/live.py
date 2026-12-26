@@ -1,0 +1,52 @@
+"""`--live`: today's stock of a few picked parts, from JLCPCB's public part page. One at a time, with a pause, under a name of
+its own and nothing about the person. A refusal is told, and nothing is tried against it."""
+import json
+import re
+import time
+import urllib.request
+
+from .data import AGENT
+
+PAGE = 'https://jlcpcb.com/partdetail/C{}'
+MOST = 10
+PAUSE = 3
+
+
+def read(page, lcsc):
+    """{stock: for assembly, kind: basic | extended | None, mfr, package, described} as the page has them, or None."""
+    text = ''.join(json.loads(f'"{m}"') for m in re.findall(r'self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)', page))
+    at = text.find(f'"componentCode":"C{lcsc}","componentName"')
+    stock = re.compile(r'"canPresaleNumber":(\d+)').search(text, at) if at >= 0 else None
+    if not stock:
+        return None
+    def said(name, since=at):
+        m = re.compile(rf'"{name}":"((?:[^"\\]|\\.)*)"').search(text, since)
+        return m and json.loads(f'"{m[1]}"')
+    # the model stands before the number on the page
+    before = text.rfind('"componentModelEn"', 0, at)
+    return {'stock': int(stock[1]), 'kind': {'base': 'basic', 'expand': 'extended'}.get(said('componentLibraryType')),
+            'mfr': said('componentModelEn', before) if before >= 0 and at - before < 400 else None,
+            'package': said('componentSpecificationEn'), 'described': said('describe')}
+
+
+def lines(numbers, unknown=()):
+    """`unknown`: numbers the snapshot lacks, of which the page's own words are told too."""
+    out = [f'Live, from jlcpcb.com, one part every {PAUSE} s:']
+    for i, lcsc in enumerate(numbers[:MOST]):
+        if i:
+            time.sleep(PAUSE)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(PAGE.format(lcsc), headers={'User-Agent': AGENT}), timeout=30) as r:
+                got = read(r.read().decode(errors='replace'), lcsc)
+        except OSError as e:
+            out.append(f'  C{lcsc}: not answered ({e}). Stopped: the person can look at {PAGE.format(lcsc)}')
+            break
+        if got is None:
+            out.append(f'  C{lcsc}: the page does not say (no such part, or the page has changed): {PAGE.format(lcsc)}')
+        else:
+            out.append(f'  C{lcsc}: stock {got["stock"]}' + (f', {got["kind"]}' if got['kind'] else ''))
+            if lcsc in unknown and got['described']:
+                out.append(f'      {got["mfr"] or ""} package {got["package"]}: {got["described"].removesuffix(" ROHS")}')
+    if len(numbers) > MOST:
+        out.append(f'  only the first {MOST} of {len(numbers)}: it is for the parts picked, not for lists')
+    return out
