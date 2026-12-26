@@ -413,6 +413,14 @@ with pcb.edit('A zone that follows it') as e: e.zone('GND', 'B.Cu', 'outline')
 z = [z for z in pcb.api.get_zones() if not z.is_rule_area() and z.layers == [pcb.layer('B.Cu')] and z.net.name == 'GND'][-1]
 print('zone', sorted((round(n.point.x / 1e6, 2), round(n.point.y / 1e6, 2)) for n in z.outline.outline.nodes))
 '''
+BOTH_IN_ONE = '''
+with pcb.edit('A new outline, and what follows it') as e:
+    e.outline((70, 40), (230, 110), replace=True)
+    e.outline((55, 30), (240, 30), (240, 120), (55, 120), replace=True)
+    e.zone('GND', 'B.Cu', 'outline', name='follows')
+z, = [z for z in pcb.api.get_zones() if z.name == 'follows']
+print('zone', sorted((round(n.point.x / 1e6, 2), round(n.point.y / 1e6, 2)) for n in z.outline.outline.nodes), 'edge', pcb.outline(), len(pcb.edges()))
+'''
 OPEN_OUTLINE = '''
 edge = [s for s in pcb.api.get_shapes() if s.layer == pcb.layer('Edge.Cuts')]
 with pcb.edit('An outline that is not closed') as e: e.remove(edge[0])
@@ -1115,6 +1123,12 @@ def six_layers(out):
         run.says('a new keep-out names what lies in it', run.kc('py', stdin=VIA_KEPT_OUT), "! in a keep-out 'antenna': ", 'track /IO/SCL F.Cu at ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
         run.says('a part moved onto copper of others', run.kc('py', stdin=VIA_PUSHED), '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ', 'via GND at ')
+        repeat = lambda src, more='': run.kc('py', stdin=recipe('## The same group again') + f"\nwith pcb.edit('Again') as e: repeat(e, ['{src}'], ['C101'], at=(95, 80), angle=30{more})\n")
+        run.says('a group again: nets of one name in both are left alone', repeat('C102'), '+ 0 tracks and vias of the group at 95,80')
+        r = repeat('C102', ', same_nets=True')
+        run.says('or copied too, and judged as every new track', r, '+ 5 tracks and vias of the group at 95,80', '! via +5V at 97.3511,80.2823: touches via GND; room at ')
+        run.check('nothing foreign in its box', 'not the group' not in r, r)
+        run.says('what is not the group\'s in its box is named', repeat('C501', ', same_nets=True'), "! pads of these nets that are not the group's, in its box: C701.1 (+5V), R101.1 (+5V)")
         run.says('a new outline names what is beyond it', run.kc('py', stdin=VIA_NARROWER), "! beyond the board's edge or too near to it: ", 'pad H103.1 (GND) at ')
         run.kc('stop', '--discard')
         for path in [f'{d}/{f}' for d, _, files in os.walk(f'{directory}/files') for f in files if f.endswith('.kicad_sch')]:
@@ -1262,6 +1276,7 @@ def headless(out):
         run.says('an outline there is says so, and is replaced if told', r, 'refused: the board has an outline already', 'outline (60.0, 30.0, 240.0, 120.0) 4')
         run.says('and two at once are refused too', r, 'refused again: the board has an outline already')
         run.says('a zone that follows the outline, drawn in 0.5 mm', r, 'zone [(60.5, 30.5), (60.5, 119.5), (239.5, 30.5), (239.5, 119.5)]')
+        run.says('in one block with a new outline it follows that one, and the last outline is the only one', run.kc('py', stdin=BOTH_IN_ONE), 'zone [(55.5, 30.5), (55.5, 119.5), (239.5, 30.5), (239.5, 119.5)] edge (55.0, 30.0, 240.0, 120.0) 4')
         run.kc('py', stdin=OPEN_OUTLINE)
         run.says('a plan on a malformed outline is refused', run.kc('route', '--all', '--seconds', '5', code=1), 'the board outline is malformed')
         run.says('parts move together', run.kc('py', stdin=TOGETHER), 'D4 to', 'D5 to')

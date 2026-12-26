@@ -215,14 +215,17 @@ in the schematic, `kc sync`, move it (also at 37 degrees), `kc look MK1`, `kc dr
 
 A group of parts placed and routed once, then at other places and angles: KiCad's API has no multi-channel tool. This does it for parts and their tracks and
 vias (tried on a demo, parts turned to 37 degrees). The copies are parts that are on the board already (`kc sync`) on the same side, their pads numbered
-as those of the group. Copper is taken for the nets the group has of its own, by their pads: those whose name is another in the copy (`MIC1_CLK` to `MIC2_CLK`); a net
-of one name in both (GND, a supply) is left to a zone or `kc route`. Arcs, zones and what lies outside the group's box, one `margin` wide, are not copied.
+as those of the group. Copper is taken for the nets the group has of its own, by their pads: those whose name is another in the copy (`MIC1_CLK` to `MIC2_CLK`). A net
+of one name in both (GND, a shared supply) is left to a zone or `kc route`; `same_nets=True` copies it too, which round a sensor is most of the copper. All of these
+nets inside the box is taken then: so nothing of theirs may lie there that is not the group's, or it is copied too. Pads of other parts there are named; for
+tracks and vias of a neighbour look yourself, and make `margin` smaller.
+Arcs, zones and what lies outside the group's box, one `margin` wide, are not copied.
 
     import math
     from kipy.board_types import Track, Via
     from kicad_agent.schematic import mm, vec
 
-    def repeat(e, src, dst, at, angle, margin=1.0):
+    def repeat(e, src, dst, at, angle, margin=1.0, same_nets=False):
         # `dst` take the places of `src` (same order, same pads), the group turned to `angle` (that of its first part) with its first part at `at`
         a = pcb.part(src[0]); da = math.radians(angle - a.angle)
         P = lambda p: (at[0] + (p[0] - a.at[0]) * math.cos(da) + (p[1] - a.at[1]) * math.sin(da),
@@ -237,25 +240,28 @@ of one name in both (GND, a supply) is left to a zone or `kc route`. Arcs, zones
             e.move(d, to=P(ps.at), angle=(ps.angle + angle - a.angle) % 360)
         x1, y1, x2, y2 = min(b[0] for b in boxes) - margin, min(b[1] for b in boxes) - margin, max(b[2] for b in boxes) + margin, max(b[3] for b in boxes) + margin
         inside = lambda p: x1 <= p[0] <= x2 and y1 <= p[1] <= y2
+        wanted = lambda n: n in nets and (same_nets or nets[n] != n)
+        foreign = [f'{p} ({p.net})' for q in pcb.parts() if q.ref not in (*src, *dst) for p in q.pads if wanted(p.net) and inside(p.at)]
         made = 0
         for t in pcb.api.get_tracks():
-            if nets.get(t.net.name, t.net.name) != t.net.name and inside(mm(t.start)) and inside(mm(t.end)):
+            if wanted(t.net.name) and inside(mm(t.start)) and inside(mm(t.end)):
                 c = Track(); c.proto.CopyFrom(t.proto); c.proto.ClearField('id')
                 c.start, c.end = vec(P(mm(t.start))), vec(P(mm(t.end)))
                 c.net = next(n for n in pcb.api.get_nets() if n.name == nets[t.net.name])
                 e.create(c, say=False); made += 1
         for v in pcb.api.get_vias():
-            if nets.get(v.net.name, v.net.name) != v.net.name and inside(mm(v.position)):
+            if wanted(v.net.name) and inside(mm(v.position)):
                 c = Via(); c.proto.CopyFrom(v.proto); c.proto.ClearField('id')
                 c.position = vec(P(mm(v.position)))
                 c.net = next(n for n in pcb.api.get_nets() if n.name == nets[v.net.name])
                 e.create(c, say=False); made += 1
         e.changes.append(f'+ {made} tracks and vias of the group at {at[0]:g},{at[1]:g}, {angle:g} degrees')
+        if foreign: e.changes.append(f'! pads of these nets that are not the group\'s, in its box: {", ".join(foreign[:9])}. Copper that leads to them is copied too')
 
     with pcb.edit('Channel 2') as e:
-        repeat(e, ['U1', 'C1', 'C2'], ['U2', 'C3', 'C4'], at=(40, 30), angle=90)
+        repeat(e, ['U1', 'C1', 'C2'], ['U2', 'C3', 'C4'], at=(40, 30), angle=90)      # same_nets=True: with its ground and supply
 
-Look at it (`kc look`), then `kc drc`: what the copy crosses is a clearance error.
+What the copy comes too near to is told as for every new track (`!`). Look at it (`kc look`), then `kc drc`.
 
 ## Reading
 

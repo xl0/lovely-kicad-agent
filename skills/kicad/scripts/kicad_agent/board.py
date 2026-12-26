@@ -206,15 +206,19 @@ class Board(Document):
                     vias=sum(isinstance(i, Via) for i in items), items=items,
                     zones=sorted({l for z in items if isinstance(z, Zone) for l in z.layers}))
 
-    def outline(self):
-        """(x1, y1, x2, y2) around what is on Edge.Cuts, or None."""
-        boxes = [s.bounding_box() for s in self.api.get_shapes() if s.layer == BoardLayer.BL_Edge_Cuts]
+    def edges(self):
+        """What is on Edge.Cuts"""
+        return [i for i in self.api.get_shapes() if i.layer == BoardLayer.BL_Edge_Cuts]
+
+    def outline(self, edges=None):
+        """(x1, y1, x2, y2) around what is on Edge.Cuts, or None. edges: these shapes instead."""
+        boxes = [s.bounding_box() for s in (self.edges() if edges is None else edges)]
         return around([upright(*mm(b.pos), *mm(b.pos + b.size)) for b in boxes]) if boxes else None
 
-    def outline_polygon(self, inset=0):
+    def outline_polygon(self, inset=0, edges=None):
         """The corners of the board's outline, drawn in from the edge by `inset` mm: a rectangle, or lines that make one closed loop (the
-        corners are mitred). No arcs."""
-        shapes = [i for i in self.api.get_shapes() if i.layer == BoardLayer.BL_Edge_Cuts]
+        corners are mitred). No arcs. edges: these shapes instead of those on the board."""
+        shapes = self.edges() if edges is None else edges
         if len(shapes) == 1 and isinstance(shapes[0], BoardRectangle):
             (x1, y1), (x2, y2) = mm(shapes[0].top_left), mm(shapes[0].bottom_right)
             loop = [(min(x1, x2), min(y1, y2)), (max(x1, x2), min(y1, y2)), (max(x1, x2), max(y1, y2)), (min(x1, x2), max(y1, y2))]
@@ -402,6 +406,11 @@ class BoardEdit(Edit):
         super().delete(item, scope)
         self._gone |= {item.id.value} - {''}  # none: made in this block
 
+    def _edges(self):
+        """The board's edge as the block leaves it so far"""
+        made = {id(i): i for _, i in (*self.new.values(), *self.created) if getattr(i, 'layer', None) == BoardLayer.BL_Edge_Cuts}
+        return [i for i in self.document.edges() if i.id.value not in self._gone] + list(made.values())
+
     def _room(self):
         """What is on the board as the block leaves it so far (room.py)"""
         from .room import Room
@@ -508,7 +517,7 @@ class BoardEdit(Edit):
                 self._yards[o.item.id.value] = body.side, around([(*c, *c) for c in hull]), hull
             self._pads = [(on_layers(p.item), (p.at[0] - r, p.at[1] - r, p.at[0] + r, p.at[1] + r)) for o in self._parts.values() for p in o.pads for r in (reach(p.item),)]
         back, copper = int(part.item.layer == B_CU), part.item.layer
-        edge, (x1, y1, x2, y2) = self.document.outline(), self._yards[part.item.id.value][1]
+        edge, (x1, y1, x2, y2) = self.document.outline(self._edges()), self._yards[part.item.id.value][1]
         w, h = (2 * v for v in room(part, field, (0, 0))[2:])
         s = max(w, h)
         around_it = (x1 - 1.5 - 2 * s, y1 - 1.5 - 2 * s, x2 + 1.5 + 2 * s, y2 + 1.5 + 2 * s)  # no place that is tried lies farther off
@@ -636,7 +645,7 @@ class BoardEdit(Edit):
         w, h = (x2 - x1) / 2, (y2 - y1) / 2
         others = [(o.box(), o.hull()) for o in self._parts.values() if o is not part and o.side == part.side]
         hull = part.hull()
-        edge = self.document.outline()
+        edge = self.document.outline(self._edges())
         for ring in range(1, 200):
             r = ring * 0.25
             steps = max(8, int(2 * math.pi * r / 0.25))
@@ -751,10 +760,10 @@ class BoardEdit(Edit):
     def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None, inset=0.5):
         """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
         Filled with the rest of the block's edits. `keepout='copper tracks vias'` (also `pads`, `footprints`) makes it a keep-out area instead:
-        it has no net (`None`) and no fill. `points='outline'`: the board's outline, drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
+        it has no net (`None`) and no fill. `points='outline'`: the board's outline (a new one of this block, if it has one), drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
         layers = [layers] if isinstance(layers, str) else layers
         zone, line = Zone(), PolyLine()
-        corners = self.document.outline_polygon(inset) if points == 'outline' else [self._point(p) for p in points]
+        corners = self.document.outline_polygon(inset, self._edges()) if points == 'outline' else [self._point(p) for p in points]
         for c in corners:
             line.append(PolyLineNode.from_point(vec(c)))
         zone.outline = PolygonWithHoles()
@@ -790,16 +799,14 @@ class BoardEdit(Edit):
         if len(corners) < 2:
             raise Problem('an outline needs two corners (a rectangle) or three points or more (a loop)')
         if layer == 'Edge.Cuts':
-            old = [i for i in self.document.api.get_shapes() if i.layer == BoardLayer.BL_Edge_Cuts]
-            if (old or getattr(self, '_edge', False)) and not replace:
-                box = self.document.outline()
-                raise Problem(f'the board has an outline already ({len(old)} shapes on Edge.Cuts' + (f', {box[0]:g},{box[1]:g} - {box[2]:g},{box[3]:g}' if box else '') +
-                              '): `replace=True` takes it away, or give a `layer=` for other lines. Nothing was done')
+            old = self._edges()
+            if old and not replace:
+                box = self.document.outline(old)
+                raise Problem(f'the board has an outline already ({len(old)} shapes on Edge.Cuts, {box[0]:g},{box[1]:g} - {box[2]:g},{box[3]:g}): `replace=True` takes it away, or give a `layer=` for other lines. Nothing was done')
             for i in old:
                 self.delete(i)
             if old:
                 self.changes.append(f'- the old outline: {len(old)} shapes')
-            self._edge = True
         shapes = [BoardRectangle()] if len(corners) == 2 else [BoardSegment() for _ in corners]
         for shape, a, b in zip(shapes, corners, corners[1:] + corners[:1]):
             shape.layer, shape.attributes.stroke.width = on, round(width * 1e6)
