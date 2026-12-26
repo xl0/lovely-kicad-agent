@@ -105,6 +105,9 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
   is turned by 45 degrees, or has an odd pitch, the grid is made to fit it. Parts that it does not fit are named: with `only 69 of 225 places`
   most of their inner pads can't be reached. Turn or move that part (square on, its pads at multiples of 0.05 mm), or lay its lines in a plan of their own (`--at`).
   What lies on such a grid only a plan with the same grid can move (`could not be moved ... not on the router's grid`): name a net of that part too.
+- `run over one another`: two lines along each other on neighbouring copper layers couple through 0.1 mm of laminate as if they lay side by side without a gap, and no rule check
+  finds it. Look who they are: a clock over a data line wants another way, two slow ones do not matter. Told from 3 mm on; supplies with a zone are left out.
+  `--prefer F.Cu=v B.Cu=h`, neighbours across each other, takes most of it away and costs next to nothing (on one demo 120 mm left of 560); try both ways round.
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.
 - "rules that ... were kept to everywhere": KiCad can't tell where they hold, so nothing was laid nearer anywhere.
 - "rules that the router does not go by": errors by these are to be expected. Look at each: move a part, or lay that line by hand.

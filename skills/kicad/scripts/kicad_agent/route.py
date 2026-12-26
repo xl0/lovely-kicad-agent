@@ -49,6 +49,7 @@ ROOT = f'{tempfile.gettempdir()}/kicad-route-{os.getuid()}'
 KEPT = 24 * 3600  # seconds a plan is there
 STEPS, CELLS = (0.05, 0.1), 3e6  # mm, the router's grid: the finer one, which saves vias, if the board has no more cells than that
 VIA = 4  # what the router takes a via for, in mm of track
+LONG_OVER, THIN = 3, 0.5  # mm: along the track of another net on the next copper layer; laminate that is thin enough for that to matter (0.48: what KiCad takes for four layers if nobody has set it)
 FAR = 10  # times the straight way, and 30 mm more than it: such a line is left open
 FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that is that dear
 WAY = 3  # mm: so near to a pad a free place for its via is looked for
@@ -983,6 +984,11 @@ def lay_open(c, a, d):
         lines.append(f'no tracks on {", ".join(x + ".Cu" for x in of_power)}: declared as power planes. --planes none allows them')
     if dear:
         lines.append(f'tracks avoid {", ".join(x + ".Cu" for x in dear)}, which zones fill or the board declares as power planes: {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
+    thin_between = {k: mm for k, mm in laminates(api).items() if mm <= THIN}
+    if over := [x for x in upon(tracks, after.values(), thin_between, poured) if x[0] >= LONG_OVER]:
+        lines.append(f'{len(over)} pairs of lines run over one another on neighbouring copper layers, with nothing but laminate between, for {LONG_OVER} mm and more: ' +
+                     some([f'{short(a)} on {layer_name(k)} {mm:.1f} mm over {short(b)} on {layer_name(m)} ({h:.2g} mm between)' for mm, a, k, b, m, h in over], 6) +
+                     '. They couple there; clocks and fast lines should cross others instead: --prefer gives each layer its direction')
     for both, one, other, mm in apart:
         if near := beside(tracks, after.values(), one, other, mm):
             lines.append(f'nearer than {mm:g} mm, asked for {both}: ' + some(f'{x} and {y} for {length:.1f} mm' for length, x, y in near))
@@ -1056,6 +1062,46 @@ def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone, detou
             near.append((far, f'{"new " * (i in new)}{"via" if isinstance(x, Via) else "track"} [{short(x.net.name)}]' + ('' if isinstance(x, Via) else f' {layer_name(x.layer)}')))
     around = list(dict.fromkeys(what for far, what in sorted(near) if far < 1.5))[:4]
     return text + '; stuck at {:.2f},{:.2f}'.format(*place) + (f' near {", ".join(around)}' if around else '')
+
+
+def laminates(board):
+    """{(copper layer, the next one below): mm between them}"""
+    out, above, mm = {}, None, 0
+    for x in (x for x in board.get_stackup().layers if x.proto.enabled):
+        if bt.BoardLayer.Name(x.layer).endswith('_Cu'):
+            if above is not None:
+                out[above, x.layer] = mm
+            above, mm = x.layer, 0
+        else:
+            mm += x.thickness / MM
+    return out
+
+
+def upon(new, items, between, quiet):
+    """[(mm, net, layer, net, layer, mm between)]: how far new tracks run along tracks of other nets on the next copper layer, at most their width beside
+    them. between: `laminates`; quiet: nets that don't matter, as supplies"""
+    ends = lambda t: ((t.start.x / MM, t.start.y / MM), (t.end.x / MM, t.end.y / MM))
+    pieces = lambda a, b, long: ((tuple(p + (q - p) * k / n for p, q in zip(a, b)), tuple(p + (q - p) * (k + 1) / n for p, q in zip(a, b))) for n in (max(1, math.ceil(math.dist(a, b) / long)),) for k in range(n))
+    next_to, cells, out = collections.defaultdict(dict), collections.defaultdict(list), collections.Counter()
+    for (one, other), mm in between.items():
+        next_to[one][other] = next_to[other][one] = mm
+    for t in items:
+        if not isinstance(t, Via) and t.layer in next_to and t.net.name not in quiet:
+            for p, q in pieces(*ends(t), 1):
+                cells[t.layer, int(p[0]), int(p[1])].append((t.net.name, t.width / MM, p, q))
+    for t in new:
+        if t.net.name in quiet:
+            continue
+        for p, q in pieces(*ends(t), 0.25) if t.layer in next_to else ():
+            long, (x, y) = math.dist(p, q), ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            for layer in next_to[t.layer]:
+                met = {n for i in (-2, -1, 0, 1, 2) for j in (-2, -1, 0, 1, 2) for n, w, a, b in cells[layer, int(x) + i, int(y) + j]
+                       if n != t.net.name and long and abs((q[0] - p[0]) * (b[0] - a[0]) + (q[1] - p[1]) * (b[1] - a[1])) > 0.9 * long * math.dist(a, b) > 0
+                       and distance((x, y), a, b) < w + t.width / MM}
+                for n in met:
+                    out[(t.net.name, t.layer), (n, layer)] += long
+    # Two new ones have met from both sides
+    return sorted(((mm, *a, *b, next_to[a[1]][b[1]]) for (a, b), mm in out.items() if (mm, a) >= (out.get((b, a), 0), b)), reverse=True)
 
 
 def beside(new, items, one, other, gap):

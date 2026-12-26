@@ -139,27 +139,34 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 '''
 
 
-class Fenced(Project):
-    """OLD is whole and lies in a U round a pad of A, up to the edge; B lies elsewhere; a long wall between the pads of C. All on two layers"""
-    def __init__(self):
-        self.dir, self.errors = f'{TMP}/fenced', collections.Counter()
-        self.pro = f'{self.dir}/fenced.kicad_pro'
+class Small(Project):
+    """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer"""
+    def __init__(self, name, pads, tracks, inner=0, side='F.Cu'):
+        self.dir, self.errors = f'{TMP}/{name}', collections.Counter()
+        self.pro = f'{self.dir}/{name}.kicad_pro'
         os.makedirs(self.dir)
-        pads = dict(OLD=((10, 6), (50, 6)), A=((30, 20), (30, 40)), B=((55, 20), (55, 40)), C=((56, 44), (56, 46)))
-        number = {n: i + 1 for i, n in enumerate(pads)}
-        parts = [f'(footprint "x:P" (layer "F.Cu") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "F.Fab")) (attr smd) '
-                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
-        way, corner = [(10, 6), (10, 30), (50, 30), (50, 6)], [(5, 5), (60, 5), (60, 50), (5, 50)]
-        tracks = [f'(segment (start {a} {b}) (end {c} {d}) (width 0.2) (layer "F.Cu") (net 1))' for (a, b), (c, d) in zip(way, way[1:])]
-        tracks += [f'(segment (start {6 + .7 * (k % 30)} {42 + .7 * (k // 30)}) (end {6.4 + .7 * (k % 30)} {42 + .7 * (k // 30)}) (width 0.2) (layer "F.Cu") (net 0))' for k in range(300)]  # many, for how often they are read
-        tracks.append('(segment (start 28.5 45) (end 59.3 45) (width 0.2) (layer "F.Cu") (net 0))')
+        number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3])]))}
+        parts = [f'(footprint "x:P" (layer "{side}") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) '
+                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
+        corner = [(5, 5), (60, 5), (60, 50), (5, 50)]
+        lines = [f'(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.2) (layer "{layer}") (net {number.get(n, 0)}))' for layer, (a, b), (c, d), n in tracks]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
-        with open(f'{self.dir}/fenced.kicad_pcb', 'w') as f:
-            f.write('(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
-                    ' (44 "Edge.Cuts" user) (49 "F.Fab" user)) (setup) (net 0 "") ' + '\n'.join([*(f'(net {i} "{n}")' for n, i in number.items()), *parts, *tracks, *edge]) + ')\n')
+        copper = ' '.join(f'({k + 1} "In{k + 1}.Cu" signal)' for k in range(inner))
+        with open(f'{self.dir}/{name}.kicad_pcb', 'w') as f:
+            f.write(f'(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) {copper} (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
+                    ' (44 "Edge.Cuts" user) (48 "B.Fab" user) (49 "F.Fab" user)) (setup) (net 0 "") ' + '\n'.join([*(f'(net {i} "{n}")' for n, i in number.items()), *parts, *lines, *edge]) + ')\n')
         with open(self.pro, 'w') as f:
             json.dump({'net_settings': {'classes': [dict(name='Default', clearance=0.2, track_width=0.2, via_diameter=0.6, via_drill=0.3, priority=2147483647)], 'meta': {'version': 4}},
-                       'meta': {'filename': 'fenced.kicad_pro', 'version': 3}}, f)
+                       'meta': {'filename': f'{name}.kicad_pro', 'version': 3}}, f)
+
+
+class Fenced(Small):
+    """OLD is whole and lies in a U round a pad of A, up to the edge; B lies elsewhere; a long wall between the pads of C. All on two layers"""
+    def __init__(self):
+        way = [(10, 6), (10, 30), (50, 30), (50, 6)]
+        super().__init__('fenced', dict(OLD=((10, 6), (50, 6)), A=((30, 20), (30, 40)), B=((55, 20), (55, 40)), C=((56, 44), (56, 46))),
+                         [*(('F.Cu', a, b, 'OLD') for a, b in zip(way, way[1:])), ('F.Cu', (28.5, 45), (59.3, 45), None),
+                          *(('F.Cu', (6 + .7 * (k % 30), 42 + .7 * (k // 30)), (6.4 + .7 * (k % 30), 42 + .7 * (k // 30)), None) for k in range(300))])  # many, for how often they are read
 
     def torn(self, *arguments):
         """`kc route` with a router that does not know of OLD at first and brings it back open"""
@@ -417,6 +424,13 @@ with pcb.edit('Begun') as e:
     code, out, plan, _ = fenced.route('C', '--planes', 'B.Cu', '--far')
     check('  --far lays it', not code and plan and not plan['open'] and plan['new'], out)
     fenced.kc('stop', '--discard')
+
+    over = Small('over', dict(D5=((12, 20), (48, 20)), D7=((30, 12), (30, 28))), [('In2.Cu', (10, 20), (50, 20), 'D6')], 2, 'B.Cu')
+    over.kc('start', '--convert')
+    code, out, plan, _ = over.route('D5', 'D7', '--planes', 'F.Cu,In1.Cu,In2.Cu', '--cost', 'via=9')
+    told = re.search(r'1 pairs of lines run over one another .*: D5 on B.Cu (\d+)[\d.]* mm over D6 on In2.Cu', out)
+    check('a new line along another one on the next copper layer is told, one across it is not', not code and plan and told and int(told[1]) >= 3 and "D7 on" not in out, out)
+    over.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')
