@@ -4,9 +4,10 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 
     with pcb.edit('What it does') as e:
         e.move('C5', to=(120, 80), angle=90)        # or by=(dx, dy), or near='U2.1': the closest free place
+        e.move(['C5', 'C6'], by=(1, 0))             # several together: overlaps are judged when the block ends, with all of them moved
         e.move('J1', to='U2.7', pad='3', angle=0)   # pad='3': it is that pad that goes there (or by); angle alone: turns about it
         e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=
-        e.text('C5', free=True)                     # to the first place round the part that covers no pad, courtyard or text; told if none
+        e.text('C5', free=True)                     # to the first place round the part that covers no pad, courtyard or text (their real boxes, from KiCad); told if none
         e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
         e.track('C5.1', (118, 80), (116, 78), 'U2.1')   # from pad to pad, through points
         e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=
@@ -14,9 +15,12 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.remove('TP3', stubs=True)
         e.assign(pcb.no_net(), 'SCL')               # tracks, vias, zones: here those without a net
         e.flip('C6')                                # to the other side; after its other edits
+        e.turn_over()                               # the whole board over, about the middle of its outline: parts, copper, zones, drawings (not with others in the block)
         e.zone('GND', 'B.Cu', [(100, 80), (140, 80), (140, 110), (100, 110)])   # layers: one name or a list; clearance=, min_width=, priority=
+        e.zone('GND', ['F.Cu', 'B.Cu'], 'outline', inset=0.5)       # points='outline': the board's outline (rectangle or closed loop of lines), drawn in
         e.zone(None, ['F.Cu', 'B.Cu'], [(100, 80), (110, 80), (110, 90), (100, 90)], keepout='copper vias')    # a keep-out: no net; also tracks, pads, footprints
-        e.outline((100, 80), (140, 110))            # Edge.Cuts: two corners a rectangle, more a closed loop; layer=, width=
+        e.outline((100, 80), (140, 110))            # Edge.Cuts: two corners a rectangle, more a closed loop; layer=, width=. One there already: refused,
+                                                    # `replace=True` takes the old away. `kc route` refuses on an outline that is not closed
         e.note('rev A', (120, 112), layer='B.SilkS', size=1.5)    # a text of its own (`e.text` is a part's)
 
 - Anything else made with `e.create(item)` (kicad-python's objects) is named in the report too, as `+ shape Edge.Cuts ...`. Its net:

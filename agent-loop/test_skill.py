@@ -389,6 +389,37 @@ fp = session.client.get_library_footprint('mine:R_DRILL_1.2', pcb.api.document)
 for p in (i for i in fp.items if isinstance(i, Pad)): p.padstack.drill.diameter = Vector2.from_xy(1000000, 1000000)
 session.client.save_library_footprint(fp)
 '''
+OUTLINE = '''
+try:
+    with pcb.edit('A second outline') as e: e.outline((60, 30), (240, 150))
+except Problem as x: print('refused:', x)
+with pcb.edit('A new outline, the old one away') as e: e.outline((60, 30), (240, 30), (240, 120), (60, 120), replace=True)
+print('outline', pcb.outline(), sum(s.layer == pcb.layer('Edge.Cuts') for s in pcb.api.get_shapes()))
+try:
+    with pcb.edit('Two at once') as e:
+        e.outline((60, 30), (240, 120), replace=True)
+        e.outline((70, 40), (230, 110))
+except Problem as x: print('refused again:', x)
+with pcb.edit('A zone that follows it') as e: e.zone('GND', 'B.Cu', 'outline')
+z = [z for z in pcb.api.get_zones() if not z.is_rule_area() and z.layers == [pcb.layer('B.Cu')] and z.net.name == 'GND'][-1]
+print('zone', sorted((round(n.point.x / 1e6, 2), round(n.point.y / 1e6, 2)) for n in z.outline.outline.nodes))
+'''
+OPEN_OUTLINE = '''
+edge = [s for s in pcb.api.get_shapes() if s.layer == pcb.layer('Edge.Cuts')]
+with pcb.edit('An outline that is not closed') as e: e.remove(edge[0])
+'''
+TOGETHER = '''
+with pcb.edit('Together') as e: e.move(['D4', 'D5'], by=(0, 0.3))
+'''
+TURN = '''
+box = pcb.outline()
+mid = (box[0] + box[2]) / 2
+before = {str(p): (p.at, p.net) for q in pcb.parts() for p in q.pads}
+with pcb.edit('Turn the board over') as e: e.turn_over()
+after = {str(p): (p.at, p.net) for q in pcb.parts() for p in q.pads}
+wrong = [k for k in before if abs(after[k][0][0] - (2 * mid - before[k][0][0])) > 1e-3 or abs(after[k][0][1] - before[k][0][1]) > 1e-3 or after[k][1] != before[k][1]]
+print('pads', len(before), 'wrong', len(wrong), set(q.side for q in pcb.parts()))
+'''
 SHEET = '''
 from kipy.schematic_types import SheetSymbol
 from kicad_agent.schematic import vec
@@ -1090,6 +1121,16 @@ def headless(out):
         run.check('a footprint that is the library\'s is not told as different', ref not in run.kc('sync', code=None))
         run.kc('py', stdin=RD_CHANGED)
         run.says('footprints that differ from the library are named', run.kc('sync', code=None), 'differ from the library now', ref)
+        r = run.kc('py', stdin=OUTLINE)
+        run.says('an outline there is says so, and is replaced if told', r, 'refused: the board has an outline already', 'outline (60.0, 30.0, 240.0, 120.0) 4')
+        run.says('and two at once are refused too', r, 'refused again: the board has an outline already')
+        run.says('a zone that follows the outline, drawn in 0.5 mm', r, 'zone [(60.5, 30.5), (60.5, 119.5), (239.5, 30.5), (239.5, 119.5)]')
+        run.kc('py', stdin=OPEN_OUTLINE)
+        run.says('a plan on a malformed outline is refused', run.kc('route', '--all', '--seconds', '5', code=1), 'the board outline is malformed')
+        run.says('parts move together', run.kc('py', stdin=TOGETHER), 'D4 to', 'D5 to')
+        run.kc('py', stdin="with pcb.edit('Closed again') as e: e.outline((60, 30), (240, 30), (240, 120), (60, 120), replace=True)")
+        r = run.kc('py', stdin=TURN)
+        run.says('the board turned over: every pad where it should be, on the other side', r, 'wrong 0')
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
     finally:

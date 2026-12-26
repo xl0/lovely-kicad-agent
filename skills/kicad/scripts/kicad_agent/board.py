@@ -14,10 +14,11 @@ import time
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.board_types import (ArcTrack, BoardLayer, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, Net, Pad, Track, Via, Zone,
+from kipy.board_types import (ArcTrack, BoardLayer, ViaType, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, Net, Pad, Track, Via, Zone,
                               to_concrete_board_shape)
 from kipy.errors import ApiError
-from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode
+from kipy.common_types import Text
+from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
 from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
@@ -208,6 +209,47 @@ class Board(Document):
         boxes = [s.bounding_box() for s in self.api.get_shapes() if s.layer == BoardLayer.BL_Edge_Cuts]
         return around([upright(*mm(b.pos), *mm(b.pos + b.size)) for b in boxes]) if boxes else None
 
+    def outline_polygon(self, inset=0):
+        """The corners of the board's outline, drawn in from the edge by `inset` mm: a rectangle, or lines that make one closed loop (the
+        corners are mitred). No arcs."""
+        shapes = [i for i in self.api.get_shapes() if i.layer == BoardLayer.BL_Edge_Cuts]
+        if len(shapes) == 1 and isinstance(shapes[0], BoardRectangle):
+            (x1, y1), (x2, y2) = mm(shapes[0].top_left), mm(shapes[0].bottom_right)
+            loop = [(min(x1, x2), min(y1, y2)), (max(x1, x2), min(y1, y2)), (max(x1, x2), max(y1, y2)), (min(x1, x2), max(y1, y2))]
+        elif shapes and all(isinstance(i, BoardSegment) for i in shapes):
+            left = [(mm(i.start), mm(i.end)) for i in shapes]
+            loop = [left[0][0], left[0][1]]
+            left = left[1:]
+            while left:
+                nxt = next((l for l in left if math.dist(l[0], loop[-1]) < 1e-3 or math.dist(l[1], loop[-1]) < 1e-3), None)
+                if nxt is None:
+                    break
+                left.remove(nxt)
+                loop.append(nxt[1] if math.dist(nxt[0], loop[-1]) < 1e-3 else nxt[0])
+            if left or math.dist(loop[0], loop[-1]) > 1e-3:
+                raise Problem(f'the outline is not one closed loop of lines ({len(left)} of {len(shapes)} lines do not join): `kc drc` says where')
+            loop.pop()
+        else:
+            raise Problem('the outline is ' + ('missing' if not shapes else 'not one rectangle or a loop of straight lines (arcs, circles?)'))
+        if not inset:
+            return loop
+        area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(loop, loop[1:] + loop[:1]))
+        side = 1 if area > 0 else -1  # which way is in, for a loop turning this way (y down)
+        lines = []
+        for a, b in zip(loop, loop[1:] + loop[:1]):
+            length = math.dist(a, b)
+            nx, ny = side * -(b[1] - a[1]) / length * inset, side * (b[0] - a[0]) / length * inset
+            lines.append(((a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny)))
+        corners = []
+        for (a, b), (c, d) in zip(lines[-1:] + lines[:-1], lines):
+            den = (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])
+            if abs(den) < 1e-9:
+                corners.append(c)  # in line
+                continue
+            t = ((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0])) / den
+            corners.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+        return corners
+
     def edit(self, message):
         """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit."""
         return BoardEdit(self, message)
@@ -354,7 +396,12 @@ class BoardEdit(Edit):
     def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False, pad=None):
         """Moves a part: `to` a point, `by` (dx, dy), or to the free place `near`est a point; turns it to `angle`.
         `pad='3'`: it is that pad that goes to the point, or by (dx, dy); with an `angle` alone it stays where it is, the part turns about it.
-        Tracks stay where they are: what then hangs loose is told or, with `stubs`, removed. Says what it now overlaps."""
+        Tracks stay where they are: what then hangs loose is told or, with `stubs`, removed. Says what it overlaps when the block ends. A list of
+        parts moves them together `by` (dx, dy) (and turns each to `angle`)."""
+        if isinstance(ref, (list, tuple)):
+            if to is not None or near is not None or pad is not None:
+                raise Problem('several parts move together `by=(dx, dy)`: not `to`, `near` or `pad`')
+            return [self.move(r, by=by, angle=angle, stubs=stubs) for r in ref]
         part = self._part(ref)
         self._leave(part, stubs)
         joined = self._ends_at(part)
@@ -412,9 +459,15 @@ class BoardEdit(Edit):
     def _free_text(self, part, field):
         """The nearest place round the part (a point, the text's middle) where a text meets no pad, courtyard or other text; None if no.
         A text is taken as a square as wide as it is long, whichever way it turns."""
+        extents = self.__dict__.setdefault('_extents', {})
+
         def square(f, at):
-            size, n = mm(f.text.attributes.size), len(f.text.value)
-            side = max(n * 0.75 * size[0] + 0.15, size[1] * 1.1) + 0.1
+            t = Text(f.text.as_text().proto)  # KiCad says how big it is, in its font: the box of the text upright
+            t.position, t.attributes.angle = Vector2.from_xy(0, 0), 0
+            key = t.value, t.attributes.proto.SerializeToString()
+            if key not in extents:
+                extents[key] = mm(self.document.session.client.get_text_extents(t).size)
+            side = max(extents[key]) + 0.1
             return (at[0] - side / 2, at[1] - side / 2, at[0] + side / 2, at[1] + side / 2)
         if not hasattr(self, '_yards'):
             self._yards = [(o.box(), o.hull()) for o in self._parts.values()]
@@ -440,6 +493,80 @@ class BoardEdit(Edit):
                                 meet(b, box) and crossing(poly, hull) for box, hull in self._yards):
                             return (round(c[0], 3), round(c[1], 3))
         return None
+
+    def turn_over(self):
+        """Turns the whole board over, as a sheet of paper about the vertical middle line of its outline's box: every part to the other side
+        at the mirrored place, tracks, vias and zones mirrored with their layers swapped (inner ones too), so the same board seen from behind. Drawings and
+        texts of their own turn too, and the outline. Zones are filled anew."""
+        self._check()
+        box = self.document.outline()
+        if box is None:
+            raise Problem('no outline: it says where the middle of the board is')
+        x = lambda v: 2 * (box[0] + box[2]) / 2 - v
+        copper = sorted((l for l in self.document.api.get_enabled_layers() if BoardLayer.Name(l).endswith('_Cu')), key=lambda l: (l == B_CU, l))
+        swap = dict(zip(copper, reversed(copper)))
+        for part in self._parts.values():
+            part.item.position = vec((x(part.at[0]), part.at[1]))
+            self.update(part.item)
+        for t in self._tracks:
+            for end in ('start', 'end', 'mid'):
+                if hasattr(t, end):
+                    p = mm(getattr(t, end))
+                    setattr(t, end, vec((x(p[0]), p[1])))
+            t.layer = swap[t.layer]
+            self.update(t)
+        vias = self.document.api.get_vias()
+        if blind := [v for v in vias if v.type != ViaType.VT_THROUGH]:
+            raise Problem(f'{len(blind)} vias are blind or buried (at {places(blind)}): not turned here. Nothing was done')
+        for v in vias:
+            p = mm(v.position)
+            v.position = vec((x(p[0]), p[1]))
+            self.update(v)
+        zones = self.document.api.get_zones()
+        for z in zones:
+            for ring in (z.outline.outline, *z.outline.holes):
+                for node in ring.nodes:
+                    if not node.has_point or node.has_arc:
+                        raise Problem(f'a zone has arcs in its outline (at {places([z])}): not turned here. Nothing was done')
+                    p = mm(node.point)
+                    node.point = vec((x(p[0]), p[1]))
+            z.layers = [swap[l] for l in z.layers]
+            self.update(z)
+        pairs = {l: next((m for m in BoardLayer.values() if BoardLayer.Name(m) == 'BL_B_' + BoardLayer.Name(l)[5:]), l) for l in BoardLayer.values()
+                 if BoardLayer.Name(l).startswith('BL_F_')}
+        pairs |= {b: f for f, b in pairs.items()} | swap  # silk, mask, paste, fab, courtyard, copper
+        own = 0
+        for i in [*self.document.api.get_shapes(), *self.document.api.get_text()]:
+            i.layer = pairs.get(i.layer, i.layer)
+            if isinstance(i, BoardText):
+                i.position = vec((x(mm(i.position)[0]), mm(i.position)[1]))
+                i.attributes.mirrored = not i.attributes.mirrored
+            elif isinstance(i, BoardRectangle):
+                (l, u), (r, d) = mm(i.top_left), mm(i.bottom_right)
+                i.top_left, i.bottom_right = vec((x(max(l, r)), min(u, d))), vec((x(min(l, r)), max(u, d)))
+            elif hasattr(i, 'center') and hasattr(i, 'radius_point'):
+                for name in ('center', 'radius_point'):
+                    p = mm(getattr(i, name))
+                    setattr(i, name, vec((x(p[0]), p[1])))
+            elif hasattr(i, 'start') and hasattr(i, 'end'):
+                for name in ('start', 'mid', 'end'):
+                    if hasattr(i, name):
+                        p = mm(getattr(i, name))
+                        setattr(i, name, vec((x(p[0]), p[1])))
+            elif hasattr(i, 'polygons'):
+                for polygon in i.polygons:
+                    for ring in (polygon.outline, *polygon.holes):
+                        for node in ring.nodes:
+                            p = mm(node.point)
+                            node.point = vec((x(p[0]), p[1]))
+            else:
+                raise Problem(f'a drawing of a kind not turned here ({type(i).__name__}): nothing was done')
+            self.update(i)
+            own += 1
+        for part in self._parts.values():
+            self.flip(part)
+        self.changes.append(f'the board turned over about x = {(box[0] + box[2]) / 2:g}: {len(self._parts)} parts, {len(self._tracks)} tracks, {len(vias)} vias, '
+                            f'{len(zones)} zones, {own} drawings and texts of its own')
 
     def flip(self, ref):
         """Puts a part on the other side, where it is, mirrored left to right. The last thing in a block for that part."""
@@ -513,13 +640,13 @@ class BoardEdit(Edit):
         self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}')
         return self.create(v, say=False)
 
-    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None):
+    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None, inset=0.5):
         """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
         Filled with the rest of the block's edits. `keepout='copper tracks vias'` (also `pads`, `footprints`) makes it a keep-out area instead:
-        it has no net (`None`) and no fill."""
+        it has no net (`None`) and no fill. `points='outline'`: the board's outline, drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
         layers = [layers] if isinstance(layers, str) else layers
         zone, line = Zone(), PolyLine()
-        corners = [self._point(p) for p in points]
+        corners = self.document.outline_polygon(inset) if points == 'outline' else [self._point(p) for p in points]
         for c in corners:
             line.append(PolyLineNode.from_point(vec(c)))
         zone.outline = PolygonWithHoles()
@@ -548,11 +675,23 @@ class BoardEdit(Edit):
                             ' - '.join(f'{x:g},{y:g}' for x, y in corners))
         return self.create(zone, say=False)
 
-    def outline(self, *points, layer='Edge.Cuts', width=0.1):
-        """Lines on a layer, default the board's edge: two points are the corners of a rectangle, more are a closed loop through them."""
+    def outline(self, *points, layer='Edge.Cuts', width=0.1, replace=False):
+        """Lines on a layer, default the board's edge: two points are the corners of a rectangle, more are a closed loop through them. The board
+        has one outline: if there is one already (or one made in this block) it says so, and `replace=True` takes the old one away."""
         corners, on = [self._point(p) for p in points], self.document.layer(layer)
         if len(corners) < 2:
             raise Problem('an outline needs two corners (a rectangle) or three points or more (a loop)')
+        if layer == 'Edge.Cuts':
+            old = [i for i in self.document.api.get_shapes() if i.layer == BoardLayer.BL_Edge_Cuts]
+            if (old or getattr(self, '_edge', False)) and not replace:
+                box = self.document.outline()
+                raise Problem(f'the board has an outline already ({len(old)} shapes on Edge.Cuts' + (f', {box[0]:g},{box[1]:g} - {box[2]:g},{box[3]:g}' if box else '') +
+                              '): `replace=True` takes it away, or give a `layer=` for other lines. Nothing was done')
+            for i in old:
+                self.delete(i)
+            if old:
+                self.changes.append(f'- the old outline: {len(old)} shapes')
+            self._edge = True
         shapes = [BoardRectangle()] if len(corners) == 2 else [BoardSegment() for _ in corners]
         for shape, a, b in zip(shapes, corners, corners[1:] + corners[:1]):
             shape.layer, shape.attributes.stroke.width = on, round(width * 1e6)

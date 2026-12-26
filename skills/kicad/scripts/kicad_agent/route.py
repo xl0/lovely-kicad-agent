@@ -448,6 +448,9 @@ def lay_open(c, a, d):
     job = lambda gone=(), nets=None, near=False, **more: snapshot(api, step, planes, names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, **more)
 
     errors_before, before = judged(board), copper(api)
+    if bad := [m for ms in errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
+        raise Problem(f'the board outline is malformed ({bad[0].description} at {bad[0].position.x_nm / 1e6:.2f},{bad[0].position.y_nm / 1e6:.2f}): a plan on it '
+                      'would be checked against nothing. Mend it first, `kc drc` says where')
     gone, laid = free(api, names | of_pairs, within) if a.again else set(), []
     if give:
         may = free(api, give)
