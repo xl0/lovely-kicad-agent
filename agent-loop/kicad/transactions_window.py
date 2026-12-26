@@ -591,13 +591,13 @@ def window_fill(project):
         thread.start()
         seen = []
         while thread.is_alive():
-            for title in set(w.titles()) - before:
-                seen.append(title)
-                w.key('Escape', title)
-            time.sleep(0.03)
+            seen += set(w.titles()) - before - set(seen)
+            w.key('Escape', BOARD)  # which waits until the status bar says that it cancels
+            time.sleep(0.1)
         thread.join()
         ok('cancelled: the edit is made, and the answer says that zones are stale', answers and answers[0].status == OK and answers[0].zones_stale,
-           f'{answers and status(answers[0].status)}, {other(start, fills(b))} zones are filled anew, Escape in {seen}')
+           f'{answers and status(answers[0].status)}, {other(start, fills(b))} zones are filled anew')
+        ok('  no window came up for it', not seen, seen)
         asked('an edit that changes nothing', True)
         track = b.get_tracks()[0]
         track.width += 1000

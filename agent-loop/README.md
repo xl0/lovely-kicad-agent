@@ -69,6 +69,9 @@ failed, and opens no window on your display.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them; a footprint the editor
   holds unsaved changes to is not saved over; a new sheet on a new file, undone and redone by the person.
+- `focus.py` (checks `window-focus-*`): each kind of request, one by one, beside a window of another program: KiCad's windows stay
+  where they are, and the keyboard and the pointer the person's; what they do themselves still raises. Alone, `focus.py --desk follow`
+  prints a table of what disturbs what. A new kind of request goes into `requests_of`.
 - `zone_priority.py` (check `zone-priority`, or alone: `zone_priority.py dist/NAME`): overlapping zones of one net, the lower
   one must fill what the higher leaves open. A build with the fix for 25366, which is not wanted, fails it.
 - What the tools do can be traced without a new build: `KICAD_ENABLE_WXTRACE=1 WXTRACE=KICAD_TOOL_STACK`, into the bed's `kicad.log`.

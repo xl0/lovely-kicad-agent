@@ -24,6 +24,7 @@ PCB, SCH = FrameType.FT_PCB_EDITOR, FrameType.FT_SCHEMATIC_EDITOR
 SYMBOL, FOOTPRINT = FrameType.FT_SYMBOL_EDITOR, FrameType.FT_FOOTPRINT_EDITOR
 PAGE = 'ctrl+alt+p'  # opens Page Settings, a modal dialog
 BOARD_SETUP, REVERT, ZOOM = 'ctrl+alt+b', 'ctrl+alt+r', 'ctrl+alt+z'  # for what the window in front shows, unlike run_action()
+TO_SHEET, TO_BOARD = 'ctrl+alt+s', 'ctrl+alt+b'  # from one editor to the other
 
 
 class Window(bed.Bed):
@@ -73,7 +74,8 @@ def window(project, *open_first, pcbnew=None):
         plain(directory, version, *more)
         with open(f'{directory}/{version}/user.hotkeys', 'w') as f:
             f.write('common.Control.pageSettings\tCtrl+Alt+P\npcbnew.EditorControl.boardSetup\tCtrl+Alt+B\n'
-                    'common.Control.revert\tCtrl+Alt+R\ncommon.Control.zoomFitSelection\tCtrl+Alt+Z\n')
+                    'common.Control.revert\tCtrl+Alt+R\ncommon.Control.zoomFitSelection\tCtrl+Alt+Z\n'
+                    'pcbnew.EditorControl.showEeschema\tCtrl+Alt+S\neeschema.EditorControl.showPcbNew\tCtrl+Alt+B\n')
         if pcbnew:
             with open(f'{directory}/{version}/pcbnew.json', 'w') as f:
                 json.dump(pcbnew, f)

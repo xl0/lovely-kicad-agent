@@ -428,18 +428,14 @@ def long_filling(project):
 
         def cancels():
             while going:
-                for t in w.titles():
-                    if t.startswith('Refill'):
-                        seen.append(t)
-                        w.key('Escape', t)
-                time.sleep(0.03)
-        going, seen = True, []
+                w.key('Escape', 'PCB Editor')
+                time.sleep(0.1)
+        going = True
         thread = threading.Thread(target=cancels)
         thread.start()
         code, out = kc(w, 'route', '--apply', plan)
         going = False
         thread.join()
-        note(f'windows seen: {sorted(set(seen))}')
         ok('the person cancels the filling: that is told', not code and 'STILL FILLED AS BEFORE' in out, out)
         r.undo()
         same('  undone, all is as before', base, r.now())

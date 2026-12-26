@@ -287,6 +287,7 @@ def start(project=None, window=False):
         raise Problem('KiCad started but its API does not answer (Preferences > Plugins > KiCad API is off?)')
     session = Session(project, socket, client)
     if window:
+        session.to_front = True
         return session.open()
     for kind in (PCB, SCH):
         if os.path.exists(project + SUFFIX[kind]):
@@ -316,6 +317,7 @@ class Session:
         self.tells = not self.headless  # what happened meanwhile; without a window there is nobody else
         self._documents = {}
         self._rules_told = False
+        self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
 
     def open(self):
         """Both editors, where the project has the file."""
@@ -354,7 +356,7 @@ class Session:
                 end = time.time() + 30
                 while True:  # right after the person closed one, KiCad is not ready for that for a moment
                     try:
-                        self.client.open_editor(EDITOR[kind])
+                        self.client.open_editor(EDITOR[kind], **({'to_front': True} if self.to_front else {}))
                         break
                     except ApiError as e:
                         if 'not ready' not in str(e):
