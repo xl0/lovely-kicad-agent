@@ -6,7 +6,7 @@
 #   board    {outline: [x1, y1, x2, y2], copper: [{layer, t}], thickness,
 #             classes: {net: name}, sizes: {class: {track, clearance}},
 #             footprints: {ref: {lib, value, at, angle, side, mount: 'smd', 'th' or '', dnp, no_bom, no_pos (left out of the position file),
-#                                middles: {body, courtyard, pads: [x, y] from the footprint's origin}, silk: [polyline], texts,
+#                                middles: {body, courtyard, pads: [x, y] from the footprint's origin}, spans: {the same: [width, height]}, silk: [polyline], texts,
 #                                pads: [{num, net, at, size, pin, type, hole, and of `making` below: copper, paste, via, ground}]}}
 #             (pads and silk: `at` on the board; silk only of footprints with two pads)
 #             screws: the mounting holes with the copper near them, see `screws` below
@@ -276,6 +276,7 @@ if 'board' in out['documents']:
         a = f.proto.attributes
         footprints.setdefault(f.ref, {
             'lib': f.lib, 'value': f.value, 'at': f.at, 'angle': f.angle, 'side': f.side, 'pads': pads, 'silk': lines, 'texts': texts,
+            'spans': {k: [round(max(v) - min(v), 2) for v in zip(*ps)] for k, ps in extent.items()},
             'middles': {k: [round((min(v) + max(v)) / 2, 3) for v in zip(*ps)] for k, ps in extent.items()},
             'mount': {board_types_pb2.FMS_SMD: 'smd', board_types_pb2.FMS_THROUGH_HOLE: 'th'}.get(a.mounting_style, ''),
             'dnp': a.do_not_populate, 'no_bom': a.exclude_from_bill_of_materials, 'no_pos': a.exclude_from_position_files})

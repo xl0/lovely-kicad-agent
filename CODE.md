@@ -138,7 +138,8 @@
     agreement. What it can't read it prints as it stands there, never as "agrees". `--typed` compares with a table the agent typed, word for word.
     No names as text: `unread` names the pages that speak of pins and hold large pictures.
   - `notes.py`: `PROJECT.review.toml` beside the project: what the person said, and what they accepted with a fingerprint of the parts it hangs on.
-  - Only `kr fetch` and `kr order NUMBER` work without a KiCad. What goes out says what it is (`AGENT`), and a refusal is told, not got round.
+  - A net is told by its short name unless several sheets have one of it (`Design.name`); the keys for `kr accept` too.
+  - Only `kr fetch` and `kr order NUMBER` work without a KiCad (and without a project). What goes out says what it is (`AGENT`), and a refusal is told, not got round.
     `kr order` asks skills/kicad-parts first, if it lies beside this one: nothing goes out for what that has.
 - `skills/kicad-parts/`: `kb find|show|check|fetch`, parts JLCPCB can buy and assemble. Standard library only, no venv.
   - `data.py`: the community snapshot (CDFER/jlcpcb-parts-database; data without licence, so downloaded by the person into

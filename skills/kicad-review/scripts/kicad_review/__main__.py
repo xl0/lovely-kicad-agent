@@ -108,10 +108,10 @@ def open_questions(d, said):
     """What the review needs and nobody has said."""
     supplies = [n for n in d.nets if d.supply(n) and d.piece(n) == n]
     lines = []
-    unknown = [design.last(n) for n in supplies if n not in d.volts]
+    unknown = [d.name(n) for n in supplies if n not in d.volts]
     if unknown:
         lines.append(f'  volts of: {", ".join(unknown[:20])}  (first look whether a regulator, a text on the sheet or a data sheet says it)')
-    amps = [design.last(n) for n in supplies if 'amps' not in d.said(n)]
+    amps = [d.name(n) for n in supplies if 'amps' not in d.said(n)]
     if amps:
         lines.append(f'  the most amperes of: {", ".join(amps[:20])}')
     plugs = [r for r in words.by_ref(d.parts) if checks.plug(d.parts[r]) and r not in said.get('connectors', {}) and len(d.parts[r]['pins']) > 1]
@@ -207,8 +207,11 @@ def main(a):
             sys.exit(f'kr: no file {a.file}')
         print('\n'.join(pins.compare_typed(part, a.file) if a.typed else pins.compare(part, a.file, only, a.column)))
         return
-    if a.command == 'fetch' and (project := on_disk(a.project)):  # needs no KiCad
-        place = files_of(project)
+    if a.command == 'fetch':  # needs no KiCad, and no project
+        project = on_disk(a.project)
+        if a.project and not project:
+            sys.exit(f'kr: no project at {a.project} (or several: name one)')
+        place = files_of(project or 'no-project')
     else:
         d, place, said = read(a.project)
         project = d.data['project']
@@ -242,9 +245,10 @@ def main(a):
                 print(words.part_text(d, ref, {}, pin) if len(p['pins']) > 2 else words.passives(d, [ref])[0])
                 f = not pin and d.board and d.board['footprints'].get(ref)
                 if f:
-                    print(f'  on the board: {f["lib"]} at {f["at"][0]:g},{f["at"][1]:g} {f["side"]}')
+                    drawn = ', '.join(f'{what} {w:g} x {h:g} mm' for what, (w, h) in f['spans'].items())
+                    print(f'  on the board: {f["lib"]} at {f["at"][0]:g},{f["at"][1]:g} {f["side"]}, turned by {f["angle"]:g}°; its outlines, unturned: {drawn}')
                 continue
-            nets = [n for n in d.nets if name in (n, design.last(n))]
+            nets = d.of_name(name)
             if not nets:
                 print(f'{name}: no such part or net (fitted parts only)')
             for n in nets:
@@ -253,7 +257,7 @@ def main(a):
                     print(f'  board: {c}')
     elif a.command == 'fetch':
         url = a.url
-        if os.path.basename(project).lower() in urllib.parse.unquote(url).lower():
+        if project and os.path.basename(project).lower() in urllib.parse.unquote(url).lower():
             sys.exit('kr: that address has the name of the project in it: nothing but part numbers goes out')
         stem = re.sub(r'\W+', '-', os.path.basename(urllib.parse.urlparse(url).path).rsplit('.', 1)[0]).strip('-') or 'sheet'
         os.makedirs(os.path.join(place, 'datasheets'), exist_ok=True)

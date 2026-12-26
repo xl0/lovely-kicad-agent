@@ -38,6 +38,9 @@ editors, and a review changes nothing. So run them on a copy of the project's di
     C=$(mktemp -d); cp -r DIR $C/p; rm -f $C/p/~*.lck       # DIR: the project's directory
     kc -p $C/p start; kc -p $C/p erc; kc -p $C/p drc --parity; kc -p $C/p stop --discard       # `--all`: each line
 
+**No board yet**, only a schematic: the same way, without `kc drc`. `kr read` says "schematic as open in KiCad" and leaves out by itself what needs a board; what you leave out stands at
+the end of way.md. "Not checked" then begins with: the board, there is none.
+
 Read `design.txt` whole: every part, each pin with its net and with what else is on that net. A design in several files: `design.txt` first
 (supplies, which sheet is where), then the others one by one. Then `numbers.txt`: dividers, crystals, what holds each enable and strap, what the tracks carry.
 
@@ -64,7 +67,7 @@ for each open point from the design and the data sheets, name it under "Assumed"
 as you go: place, what is wrong, the number that is violated, where that number stands.
 
     kr fetch URL                 # a data sheet: the PDF and its text with page numbers. TI: https://www.ti.com/lit/ds/symlink/PART.pdf; else search the part number
-    kr fetch C401039             # by LCSC order number: often works where the maker's site refuses. Both work with KiCad closed too
+    kr fetch C401039             # by LCSC order number: often works where the maker's site refuses. Both work with KiCad closed, and outside a project
     kr pins U3 FILE.pdf          # every pin against the data sheet's pin table
     kr order C907991 C1525       # what an LCSC number buys, with its volts: for capacitors without written volts on supplies above 5 V, for odd values
     kr order --every             # all resistors and capacitors against what their numbers buy. Those the parts search (skill kicad-parts, if installed) lacks go to LCSC: only when the person said yes
@@ -97,6 +100,7 @@ says at its top. Each ends as one of:
     **Worth mending**
     **Questions**
     **Small things** (one line each, at most three)
+    **For the layout** (only without a board)
     **For the order**: what must be said in words, if anything (making.md, row 11)
     **Not checked**: what and why (one line each)
 

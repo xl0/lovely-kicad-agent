@@ -149,6 +149,10 @@ class Design:
                 q['name'] = plain_name(q['name'])
                 if q['net'] and not p['dnp']:
                     self.nets.setdefault(q['net'], []).append((ref, q))
+        short = {}  # {name without its sheet: the nets of that name}
+        for net in {q['net'] for p in self.parts.values() for q in p['pins'] if q['net']}:
+            short.setdefault(last(net), []).append(net)
+        self.short = short
         self.supplies = self.notes.get('supplies', {})
         self.volts = {}
         for net in self.nets:
@@ -187,6 +191,14 @@ class Design:
             if net in pieces and (any(self.named(n) for n in pieces) or any(k == 'power_output' and any(j == 'power_input' and s != r for s, j in on) for r, k in on)):
                 rails[net] = sorted(pieces, key=lambda n: (n.startswith('Net-('), n not in self.volts, len(last(n)), n))
         return rails
+
+    def name(self, net):
+        """A net as it is told: without its sheet, unless several sheets have one of that name."""
+        return last(net) if len(self.short.get(last(net), [])) < 2 else net.replace('{slash}', '/')
+
+    def of_name(self, name):
+        """The nets that a name means, with its sheet or without."""
+        return [n for n in self.nets if name in (n, last(n), self.name(n))]
 
     def piece(self, net):
         """The first net of the supply that this one is a piece of: the one to call it by."""

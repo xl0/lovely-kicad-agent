@@ -319,6 +319,23 @@ def rails():
     check('a net between two supplies has no volts', '/x' not in d.volts and d.volts['+5V'] == 5 and d.volts['+3V3'] == 3.3, d.volts)
 
 
+def sheets():
+    """One name on several sheets."""
+    both = ['U1 A | 1:SDA=/a/SDA 2:SCL=/a/SCL', 'U2 B | 1:SDA=/a/SDA 2:SCL=/a/SCL', 'R1 4k7 | 1=/a/SDA 2=+3V3',
+            'U3 A | 1:SDA=/b/SDA 2:SCL=/b/SCL', 'U4 B | 1:SDA=/b/SDA 2:SCL=/b/SCL', 'R2 4k7 | 1=/b/SDA 2=+3V3', 'R3 10k | 1=/b/ONE 2=GND']
+    d = made(*both)
+    text = words.text(d)['design.txt']
+    check('dump: a name of two sheets is told with its sheet', 'R1 4k7 | fp | /a/SDA - +3V3' in text and 'R2 4k7 | fp | /b/SDA - +3V3' in text and '| ONE - GND' in text, text)
+    keys = [w for i in told(d, 'pullup', 'fault') for w in i[2]]
+    check('checks: a key for each of them', sorted(keys) == ['/a/SCL', '/b/SCL'], told(d, 'pullup'))
+    check('found by either name', d.of_name('SDA') == ['/a/SDA', '/b/SDA'] and d.of_name('/b/SDA') == ['/b/SDA'] and d.of_name('ONE') == ['/b/ONE'])
+    with tempfile.TemporaryDirectory() as t:
+        from kicad_review import __main__ as cli
+        notes.accept(d, f'{t}/x', 'pullup:/a/SCL', ['/a/SCL'], 'inside the chip')
+        left = cli.told(d, notes.read(f'{t}/x'))['fault']
+        check('accepted on one sheet, told on the other', len(left) == 2 and 'pullup:/b/SCL' in left[1], left)
+
+
 def shared():
     """Each pin on a net has its own distance to the capacitors, also where the rest is told at the first."""
     others = [f'U{n} X | 1:A=/v 2=GND 3=/n{n}' for n in range(2, 9)]
@@ -365,6 +382,13 @@ def outside():
             check('no headers, no origin, no cookies', not re.search(r' (-H|--header|-e|--referer|-b|--cookie|-c|-x|--proxy) ', command), command)
             got = tried(answer(403, 'https://x.example/a.pdf'), lambda: cli.get('https://x.example/a.pdf', f'{t}/b'))
             check('a refusal is told as one', 'x.example refuses (403)' in got, got)
+            here = os.getcwd()
+            os.chdir(t)
+            try:
+                got = tried(answer(200, 'https://x.example/a.pdf', 'no PDF'), lambda: cli.main(cli.p.parse_args(['fetch', 'https://x.example/a.pdf'])))
+                check('fetch outside a project: goes out, asks no KiCad', sent[-1][0] == 'curl' and os.path.basename(cli.KC) not in str(sent) and 'no-project' in got, got)
+            finally:
+                os.chdir(here)
         got = tried(answer(200, 'https://www.lcsc.com/datasheet/C1525.pdf', page), lambda: order('C1525'))
         check('order number: part and volts', 'CL05B104KO5NNNC by Samsung' in got and '16 V' in got and 'stock not told' in got, got)
         got = tried(answer(200, 'https://www.lcsc.com/', '<title>LCSC Electronics</title>'), lambda: order('C99999999'))
@@ -590,7 +614,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument('--demo', nargs='*', metavar='NAME')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), screws(), rails(), shared(), outside(), accepted(), tables()
+    reading(), cases(), on_board(), making(), screws(), rails(), sheets(), shared(), outside(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))

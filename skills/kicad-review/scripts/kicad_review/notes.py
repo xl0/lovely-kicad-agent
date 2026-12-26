@@ -7,7 +7,6 @@ import os
 import tomllib
 
 from . import checks
-from .design import last
 
 START = '''# What a review of this board has to know. Written with the person's answers; change it as you like.
 # fab = "who makes it, layers, copper thickness"
@@ -52,7 +51,7 @@ def fingerprint(d, about):
     seen = []
     for name in sorted(about):
         part = d.parts.get(name) or d.parts.get(name.partition('.')[0])
-        nets = [n for n in d.nets if n == name or last(n) == name]
+        nets = d.of_name(name)
         if part:
             seen.append([name, part['value'], part['footprint'], sorted([q['num'], q['net'] or ''] for q in part['pins'])])
         elif nets:

@@ -18,7 +18,11 @@ In this order; what the script worked out stands in `numbers.txt`. A row is done
 | 12 | **Likes against each other**: every row of parts that do the same for several lines (series resistors, pull-ups, filters, dividers, protection): one value among them that is another? A line that lacks one? | its likes: the script only sees them in fours |
 | 13 | **LEDs, drivers, loads**: current by the resistor | what the pin or the transistor may carry |
 | 14 | **Copper, every supply.** Amperes: said, or added up from the data sheets (most output of the regulator, a USB port's 0.5 A each, a radio's peak); that nobody said them is no reason to skip. Hold them against `copper:` lines; a filled area counts only if the current can use it. Where it is near or over: `kp drop NET --source J1 --load U3=2 J2=0.5 --dt 20` (kicad-physics) tells the place | 10 to 20 K of rise. Amperes that you estimated make it a question, with the number: "0.25 mm carries 1.3 A; does more than that flow to U7?" |
-| 15 | **What is ordered**: part number, value, footprint and package of the chips; variants with another pinout or other volts (last letters!) | the ordering table of the data sheet |
+| 15 | **What is ordered**: part number, value, footprint and package of the chips; variants with another pinout or other volts (last letters!) | the ordering table of the data sheet; whether its body fits too: row 5 of making.md |
+
+**A schematic without a board yet**: rows 1 to 13 and 15 in full, that is where most is found. Of row 4 leave out how far the capacitors are, not whether there are enough. Of row 14
+only the amperes of each supply. Of making.md: row 5 by the footprints' names, 7 by the pinouts, 10 for the order numbers, 11. What the layout has to keep because a data sheet asks for
+it (a capacitor at a pin, a via under a pad, an impedance) is no finding: at most five of them, under "For the layout".
 
 Large designs: rows 1 and 2 over all sheets first (the supplies in `design.txt`), then rows 3 to 13 sheet by sheet, then 14 and 15, then making.md over the whole board. With sub-agents: one for
 each few sheets, each with this file and the list of supplies with their volts; the refuting is done over all at the end.

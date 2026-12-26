@@ -3,7 +3,7 @@ what else is on that net, so that nothing needs looking up; a pin of a supply wi
 import collections
 import re
 
-from .design import eng, farads, is_ground, last, natural, ohms
+from .design import eng, farads, is_ground, natural, ohms
 
 FEW = 16          # parts told on a net; more are counted
 WHOLE = 130_000   # characters that are one file; a larger design is in several
@@ -35,7 +35,7 @@ def on_net(d, net, at=None):
         if far and p['kind'] in ('R', 'C', 'L', 'FB', 'D', 'F'):
             mark = f'({q["name"]})' if p['kind'] == 'D' and q['name'] not in ('', q['num']) else ''
             mm = d.distance(at, r, net) if at and p['kind'] == 'C' and is_ground(far) else None
-            told.append(f'{r}{mark} {value(p)}>{last(far)}' + (f' {mm:.1f}mm' if mm is not None else ''))
+            told.append(f'{r}{mark} {value(p)}>{d.name(far)}' + (f' {mm:.1f}mm' if mm is not None else ''))
         elif r in refs and not q['name']:
             told.append(f'.{q["num"]}')
         else:
@@ -100,7 +100,7 @@ def passives(d, refs):
     rows = collections.OrderedDict()
     for r in refs:
         p = d.parts[r]
-        ends = [(f'{q["num"]}({q["name"]}) ' if q['name'] not in ('', q['num'], '1', '2') else '') + (last(q['net']) if q['net'] else 'OPEN') for q in p['pins']]
+        ends = [(f'{q["num"]}({q["name"]}) ' if q['name'] not in ('', q['num'], '1', '2') else '') + (d.name(q['net']) if q['net'] else 'OPEN') for q in p['pins']]
         link = p['datasheet'].split('/')[-1] if p['datasheet'] not in ('', '~') else ''
         rows.setdefault((value(p), short_footprint(p), ' - '.join(ends) or 'no pins', notes_on(p), link), []).append(r)
     return [f'{" ".join(rs)} {v} | {f} | {ends}' + (f' | {n}' if n else '') + (f' | ds={l}' if l else '') for (v, f, ends, n, l), rs in rows.items()]
@@ -132,13 +132,13 @@ def supplies(d):
         on = d.nets[net]
         loads = by_ref({r for r, q in on if q['type'] == 'power_input' or d.parts[r]['kind'] in ('U', 'IC')})
         # what may feed it or is fed through it
-        ways = [f'{r} {value(d.parts[r])}' + (f'>{last(d.other(r, net))}' if d.other(r, net) else f' pin {q["num"]} {q["name"]}')
+        ways = [f'{r} {value(d.parts[r])}' + (f'>{d.name(d.other(r, net))}' if d.other(r, net) else f' pin {q["num"]} {q["name"]}')
                 for r, q in on if q['type'] == 'power_output' or r not in loads and d.parts[r]['kind'] not in ('U', 'IC', 'C', 'R', 'TP', 'H') or
                 d.parts[r]['kind'] == 'R' and (ohms(d.parts[r]['value']) or 0) < 1 and not is_ground(d.other(r, net))]
         caps = collections.Counter(value(d.parts[c]) for c, _, far in d.capacitors(net) if far and is_ground(far))
         v = d.volts.get(net)
         said, first = d.said(net), d.piece(net)
-        lines.append(f'{net.replace("{slash}", "/")} {f"{v:g} V" if v is not None else "(volts not known)"}' + (f', one supply with {last(first)}' if net != first else '') + (f', {said["amps"]:g} A said' if 'amps' in said else ''))
+        lines.append(f'{net.replace("{slash}", "/")} {f"{v:g} V" if v is not None else "(volts not known)"}' + (f', one supply with {d.name(first)}' if net != first else '') + (f', {said["amps"]:g} A said' if 'amps' in said else ''))
         lines += [f'  {k}: {t}' for k, t in (('comes and goes by', ', '.join(dict.fromkeys(ways[:20])) + (f' and {len(ways) - 20} more' if len(ways) > 20 else '')),
                                              ('chips', ' '.join(loads[:40])), ('capacitors to ground', ', '.join(f'{n}x {c}' for c, n in caps.items())),
                                              ('board', copper(d, net))) if t]

@@ -108,7 +108,7 @@ def ratings(d):
         if a is None or b is None or not v:
             continue
         on = abs(a - b)
-        net = last(next((q['net'] for q in p['pins'] if not is_ground(q['net'])), ''))
+        net = d.name(next((q['net'] for q in p['pins'] if not is_ground(q['net'])), ''))
         if v < on:
             yield 'fault', 'rating', p['ref'], f'{p["value"]} is rated {volts(v)} ({where}), and {net} is {volts(on)}'
         elif v < 1.25 * on:
@@ -126,9 +126,9 @@ def rating_unsaid(d):
             least = next((v for word, v in (('VBUS', 5), ('BAT', 4.2)) if word in last(net).upper()), None)  # USB; a lithium cell, the usual battery
             low = [r for v, r in found if least and v < least]
             if low:
-                yield 'odd', 'rating', low[0], f'rated {volts(found[0][0])} on {last(net)}, which by its name has {volts(least)} or more ({"USB" if least == 5 else "a full lithium cell"}); is that so here?'
+                yield 'odd', 'rating', low[0], f'rated {volts(found[0][0])} on {d.name(net)}, which by its name has {volts(least)} or more ({"USB" if least == 5 else "a full lithium cell"}); is that so here?'
             if found or silent:
-                yield 'number', 'net_volts', last(net), 'volts not known; ' + ', '.join(
+                yield 'number', 'net_volts', d.name(net), 'volts not known; ' + ', '.join(
                     ([f'capacitors rated from {volts(found[0][0])} ({found[0][1]})'] if found else []) + ([f'without a rating: {" ".join(sorted(silent, key=natural)[:8])}'] if silent else []))
 
 
@@ -177,15 +177,15 @@ def reversed_parts(d):
         if is_led(p):
             a, k = through(a, p['ref']), through(k, p['ref'])
             if a and k and is_ground(a) and d.volts.get(k, 1) > 0 or a and d.volts.get(k, 0) > 0 and d.volts.get(a, d.volts[k]) <= d.volts[k]:
-                yield 'fault', 'reversed', p['ref'], f'LED with its anode towards {last(a)} and its cathode towards {last(k)}: it never lights'
+                yield 'fault', 'reversed', p['ref'], f'LED with its anode towards {d.name(a)} and its cathode towards {d.name(k)}: it never lights'
         elif p['kind'] in ('C', 'CP'):
             low, high = 0 if is_ground(a) else d.volts.get(a), d.volts.get(k)
             if low is not None and high is not None and not is_ground(k) and low < high or is_ground(a) and not is_ground(k) and sign(d, k) > 0:
-                yield 'fault', 'reversed', p['ref'], f'{p["value"]} (polarised) has its + on {last(a)} and its - on {last(k)}' + (f' ({volts(high)})' if high else '') + ': the wrong way round'
+                yield 'fault', 'reversed', p['ref'], f'{p["value"]} (polarised) has its + on {d.name(a)} and its - on {d.name(k)}' + (f' ({volts(high)})' if high else '') + ': the wrong way round'
             elif is_ground(a) and not is_ground(k) and sign(d, k) == 0:
-                yield 'odd', 'reversed', p['ref'], f'{p["value"]} (polarised) has its + on {last(a)} and its - on {last(k)}: right only if that net is below ground'
+                yield 'odd', 'reversed', p['ref'], f'{p["value"]} (polarised) has its + on {d.name(a)} and its - on {d.name(k)}: right only if that net is below ground'
         elif p['kind'] in ('D', 'ZD', 'TVS') and is_ground(k) and d.volts.get(a, 0) > 1:
-            yield 'fault', 'reversed', p['ref'], f'{p["value"]} has its anode on {last(a)} ({volts(d.volts[a])}) and its cathode on {last(k)}: it conducts and shorts the supply'
+            yield 'fault', 'reversed', p['ref'], f'{p["value"]} has its anode on {d.name(a)} ({volts(d.volts[a])}) and its cathode on {d.name(k)}: it conducts and shorts the supply'
 
 
 def printed(footprint, one, two):
@@ -278,9 +278,9 @@ def supply_pins(d):
         for q in p['pins']:
             name, who = q['name'].upper(), f'{p["ref"]}.{q["num"]}'
             if GND_PIN.match(name) and (d.volts.get(q['net']) or 0) > 0:
-                yield 'fault', 'supply', who, f'the pin is named {q["name"]} and is on {last(q["net"])} ({volts(d.volts[q["net"]])})'
+                yield 'fault', 'supply', who, f'the pin is named {q["name"]} and is on {d.name(q["net"])} ({volts(d.volts[q["net"]])})'
             elif VCC_PIN.match(name) and is_ground(q['net']) and not negative:
-                yield 'fault' if q['type'] == 'power_input' or plug(p) else 'odd', 'supply', who, f'the pin is named {q["name"]} and is on {last(q["net"])}'
+                yield 'fault' if q['type'] == 'power_input' or plug(p) else 'odd', 'supply', who, f'the pin is named {q["name"]} and is on {d.name(q["net"])}'
 
 
 # Lines that must not meet: two functions of which one net has one
@@ -312,10 +312,10 @@ def crossed(d):
         tell = lambda f: ', '.join(t for _, t in at[f][:4])
         for one, other in APART:
             if at[one] and at[other] and {r for r, _ in at[one]} != {r for r, _ in at[other]}:
-                yield 'fault', 'crossed', last(net), f'the net joins {tell(one)} with {tell(other)}'
+                yield 'fault', 'crossed', d.name(net), f'the net joins {tell(one)} with {tell(other)}'
             for a, b in ((one, other), (other, one)):
                 if a in named and b not in named and at[b] and not at[a]:
-                    yield 'odd', 'crossed', last(net), f'the net of this name is on {tell(b)}'
+                    yield 'odd', 'crossed', d.name(net), f'the net of this name is on {tell(b)}'
 
 
 @check
@@ -329,7 +329,7 @@ def two_talkers(d):
                 if d.parts[r]['kind'] in CHIP and re.search(rf'(^|[^A-Z]|U|UART\d?){mine}D?\d*($|[^A-Z])', n) and other not in n:
                     at.setdefault(r, f'{r}.{q["num"]} {q["name"]}')
             if len(at) == 2 and len(on) < 5:
-                yield 'odd', 'uart', last(net), f'joins {" and ".join(at.values())}: two {"outputs" if mine == "TX" else "inputs"}, unless one is named from the other side'
+                yield 'odd', 'uart', d.name(net), f'joins {" and ".join(at.values())}: two {"outputs" if mine == "TX" else "inputs"}, unless one is named from the other side'
 
 
 def pulls(d, net):
@@ -358,14 +358,14 @@ def i2c(d):
             continue
         for n, m in ((a, b), (b, a)):
             if up[n] and not up[m]:
-                yield 'fault', 'pullup', last(m), f'no pull-up, while its pair {last(n)} has one ({", ".join(f"{r} {d.parts[r]["value"]} to {last(far)}" for r, _, far in up[n])}); on it: {" ".join(who(m)[:10])}'
+                yield 'fault', 'pullup', d.name(m), f'no pull-up, while its pair {d.name(n)} has one ({", ".join(f"{r} {d.parts[r]["value"]} to {d.name(far)}" for r, _, far in up[n])}); on it: {" ".join(who(m)[:10])}'
         if not up[a] and not up[b]:
-            none.append(f'{last(a)}/{last(b)} ({" ".join(who(a)[:6])})')
+            none.append(f'{d.name(a)}/{d.name(b)} ({" ".join(who(a)[:6])})')
         for n in (a, b):
             if len({far for *_, far in up[n]}) > 1:
-                yield 'odd', 'pullup', last(n), 'pulled up to two supplies: ' + ', '.join(f'{r} to {last(far)}' for r, _, far in up[n])
+                yield 'odd', 'pullup', d.name(n), 'pulled up to two supplies: ' + ', '.join(f'{r} to {d.name(far)}' for r, _, far in up[n])
             if len(up[n]) > 1 and all(v for _, v, _ in up[n]):
-                yield 'number', 'pullup', last(n), f'{len(up[n])} pull-ups {" ".join(r for r, *_ in up[n])}: {eng(1 / sum(1 / v for _, v, _ in up[n]))}Ω together'
+                yield 'number', 'pullup', d.name(n), f'{len(up[n])} pull-ups {" ".join(r for r, *_ in up[n])}: {eng(1 / sum(1 / v for _, v, _ in up[n]))}Ω together'
     if none:
         yield 'odd', 'pullup', 'I2C', f'no pull-ups on this board (fine if a module or the other board has them): {"; ".join(none)}'
 
@@ -378,7 +378,7 @@ def usb_c(d):
         if len(cc) != 2 or p['kind'] in CHIP:
             continue
         if cc['CC1'] and cc['CC1'] == cc['CC2']:
-            yield 'fault', 'cc', p['ref'], f'USB-C: CC1 and CC2 are joined ({last(cc["CC1"])}): with an e-marked cable the charger sees something else than a device and gives no power'
+            yield 'fault', 'cc', p['ref'], f'USB-C: CC1 and CC2 are joined ({d.name(cc["CC1"])}): with an e-marked cable the charger sees something else than a device and gives no power'
             continue
         for f, net in cc.items():
             others = [r for r, _ in d.nets.get(net, []) if r != p['ref'] and (d.parts[r]['kind'] in (*CHIP, 'Q') or plug(d.parts[r]) or not two(d.parts[r]))] if net else []
@@ -410,7 +410,7 @@ def crystals(d):
         elif any(caps):
             yield 'fault', 'crystal', p['ref'], f'{p["value"]}: a load capacitor at one side only: ' + ' '.join(f'{r} {eng(v)}F' for side in caps for r, v in side)
         else:
-            yield 'number', 'crystal', p['ref'], f'[{said}] no load capacitors on {last(nets[0])}, {last(nets[1])}: right only if the chip has them inside'
+            yield 'number', 'crystal', p['ref'], f'[{said}] no load capacitors on {d.name(nets[0])}, {d.name(nets[1])}: right only if the chip has them inside'
 
 
 @check
@@ -426,10 +426,10 @@ def dividers(d):
         if low and len(high) == 1 and pins:
             (r1, v1, far), g = high[0], 1 / sum(1 / v for _, v in low)
             top = d.volts.get(far)
-            yield 'number', 'divider', last(net), (f'{", ".join(pins[:4])}: {r1} {eng(v1)} from {last(far)}, {"+".join(r for r, _ in low)} {eng(g)} to ground. ' + (
-                f'The pin gets {top * g / (v1 + g):.4g} V when {last(far)} is {volts(top)}: a feedback pin must have its reference volts there, see its data sheet' if top else f'{last(far)} is {(v1 + g) / g:.4g} times the volts at the pin'))
+            yield 'number', 'divider', d.name(net), (f'{", ".join(pins[:4])}: {r1} {eng(v1)} from {d.name(far)}, {"+".join(r for r, _ in low)} {eng(g)} to ground. ' + (
+                f'The pin gets {top * g / (v1 + g):.4g} V when {d.name(far)} is {volts(top)}: a feedback pin must have its reference volts there, see its data sheet' if top else f'{d.name(far)} is {(v1 + g) / g:.4g} times the volts at the pin'))
         elif low and not high and any(re.search(r'SET|LIM|REXT|RT|ADJ|PROG|RSET|DELAY|FREQ|CONF|BIAS|REF', q['name'].upper()) for _, q in on):
-            yield 'number', 'setting', last(net), f'{", ".join(pins[:4])}: {"+".join(r for r, _ in low)} {eng(1 / sum(1 / v for _, v in low))}Ω to ground sets it'
+            yield 'number', 'setting', d.name(net), f'{", ".join(pins[:4])}: {"+".join(r for r, _ in low)} {eng(1 / sum(1 / v for _, v in low))}Ω to ground sets it'
 
 
 @check
@@ -479,7 +479,7 @@ def signature(d, ref, q):
     for r, o in on:
         p, far = d.parts[r], d.other(r, net)
         if far is not None and p['kind'] in ('R', 'C', 'L', 'FB', 'D', 'F'):
-            end = 'ground' if is_ground(far) else last(far) if d.supply(far) else 'a signal'
+            end = 'ground' if is_ground(far) else d.name(far) if d.supply(far) else 'a signal'
             v = {'R': ohms, 'C': farads}.get(p['kind'], lambda t: None)(p['value'])
             small.append(f'{p["kind"]} {eng(v) if v is not None else p["value"]} to {end}')
         elif r != ref and p['kind'] != 'TP':
@@ -559,11 +559,11 @@ def supplied(d):
         if is_ground(net) or not needs or not (d.supply(net) or any(VCC_PIN.match(n.split(' ')[1].upper()) for n in needs)):
             continue
         if not d.capacitors(net) and not any(d.parts[r]['kind'] == 'C' for r, _ in on):
-            yield 'odd', 'bare', last(net), f'feeds {", ".join(needs[:6])} and has no capacitor at all'
+            yield 'odd', 'bare', d.name(net), f'feeds {", ".join(needs[:6])} and has no capacitor at all'
         feeds = lambda r, q: not (d.parts[r]['kind'] in ('C', 'TP') or d.parts[r]['kind'] == 'R' and (ohms(d.parts[r]['value']) or 0) >= 100 or
                                   d.parts[r]['kind'] in CHIP and q['type'] in ('power_input', 'input') and not re.search(r'OUT|^VO|SW|LX|PH', q['name'].upper()))
         if d.supply(net) and 'REF' not in net.upper() and not any(feeds(r, q) for r, q in on):
-            yield 'odd', 'unfed', last(net), f'nothing seems to feed it: only capacitors, resistors and inputs ({", ".join(needs[:6])})'
+            yield 'odd', 'unfed', d.name(net), f'nothing seems to feed it: only capacitors, resistors and inputs ({", ".join(needs[:6])})'
 
 
 @check
@@ -596,7 +596,7 @@ def far(d):
         worst = {}  # of each chip its worst pin
         for mm, ref, text in sorted(found, reverse=True):
             worst.setdefault(ref, text)
-        yield 'odd', 'far', last(net), (f'supply pins without a ceramic capacitor within 5 mm; how far the nearest small one (22 nF to 2.2 uF) is, the worst pin of each chip: {", ".join(list(worst.values())[:12])}. '
+        yield 'odd', 'far', d.name(net), (f'supply pins without a ceramic capacitor within 5 mm; how far the nearest small one (22 nF to 2.2 uF) is, the worst pin of each chip: {", ".join(list(worst.values())[:12])}. '
                                         'Does the data sheet want one at each pin?')
 
 
@@ -633,10 +633,10 @@ def currents(d):
         if not said and filled < max(2, 0.5 * length) and length > 2 and sum(n for *_, n in narrow) > 0.5 * length and any(
                 plug(d.parts[r]) or d.parts[r]['kind'] in ('L', 'F', 'FB', 'JP', 'SW', 'Q') or q['type'] == 'power_output' for r, q in d.nets.get(net, [])):
             a, w, _ = min(narrow)
-            slim.append((a, f'{last(net)} {w:g} mm ({a:.1f} A)'))
+            slim.append((a, f'{d.name(net)} {w:g} mm ({a:.1f} A)'))
         thin = [w for (w, um), n in rows.items() if said and carries(w, um) < said and n > 1]
         text = f'its tracks carry at +20 K, each alone: {tell}' + (f'; it has filled areas too ({filled:.0f} mm²)' if filled > 1 else '')
-        yield ('odd' if thin else 'number'), 'copper', last(net), (f'{said:g} A are said to flow; ' if said else '') + text + ('. Where the current goes, `kp drop` tells' if thin else '')
+        yield ('odd' if thin else 'number'), 'copper', d.name(net), (f'{said:g} A are said to flow; ' if said else '') + text + ('. Where the current goes, `kp drop` tells' if thin else '')
     if slim:
         yield 'odd', 'copper', 'supplies', f'laid mostly in narrow track, with little or no filled area; the narrowest and what it carries at +20 K: {", ".join(t for _, t in sorted(slim)[:12])}. Does more flow there? Add it up'
 
@@ -663,13 +663,13 @@ def held(d):
             if not net:
                 how = 'open' + (', marked so' if q['nc'] else ', NOT marked')
             elif is_ground(net) or d.supply(net):
-                how = f'tied to {last(net)}'
+                how = f'tied to {d.name(net)}'
             else:
-                small = [f'{r} {d.parts[r]["value"]}>{last(far)}' for r, _, far in d.resistors(net) + d.capacitors(net) if far]
+                small = [f'{r} {d.parts[r]["value"]}>{d.name(far)}' for r, _, far in d.resistors(net) + d.capacitors(net) if far]
                 how = ', '.join(small + [f'{r}.{o["num"]} {o["name"]}'.strip() for r, o in others if d.parts[r]['kind'] not in ('R', 'C')][:5]) or 'NOTHING'
                 if hold and not others:
                     unfitted = [r for r, o in d.parts.items() if o['dnp'] and any(k['net'] == net for k in o['pins'])]
-                    yield 'odd', 'held', who, (f'{q["name"]} is held by nothing (net {last(net)}' + (f'; {" ".join(unfitted)} there are not fitted' if unfitted else '') +
+                    yield 'odd', 'held', who, (f'{q["name"]} is held by nothing (net {d.name(net)}' + (f'; {" ".join(unfitted)} there are not fitted' if unfitted else '') +
                                                '); some chips have a pull inside, or a meaning for open: see its data sheet')
                 elif gate and not d.resistors(net) and all(plug(d.parts[r]) or o['type'] in ('bidirectional', 'tri_state') for r, o in others):
                     yield 'odd', 'held', who, f'the gate has no resistor: it floats until {", ".join(sorted({r for r, _ in others}, key=natural))} drives it'
@@ -704,7 +704,7 @@ def classes(d):
         total = sum(n for ws in layers.values() for n in ws.values())
         less = sum(n for ws in layers.values() for w, n in ws.items() if float(w) < 0.7 * ask)
         if ask and total > 3 and less > 0.5 * total:
-            yield 'odd', 'class', last(net), f'{less:.0f} of {total:.0f} mm of its track are much narrower than the {ask:g} mm of its net class {c} (down to {min(float(w) for ws in layers.values() for w in ws):g} mm)'
+            yield 'odd', 'class', d.name(net), f'{less:.0f} of {total:.0f} mm of its track are much narrower than the {ask:g} mm of its net class {c} (down to {min(float(w) for ws in layers.values() for w in ws):g} mm)'
 
 
 @check
@@ -722,7 +722,7 @@ def levels(d):
             for a in at:
                 for b in at:
                     if runs[a] > 1.15 * runs[b]:
-                        pairs[a, b].append(f'{last(net)} ({at[a]["name"]}-{at[b]["name"]})')
+                        pairs[a, b].append(f'{d.name(net)} ({at[a]["name"]}-{at[b]["name"]})')
     for (a, b), nets in pairs.items():
         yield 'number', 'levels', f'{a}-{b}', f'{d.parts[a]["value"]} at {volts(runs[a])} and {d.parts[b]["value"]} at {volts(runs[b])} share {", ".join(nets[:8])}'
 
@@ -733,7 +733,7 @@ def behind(d):
     if not d.board or not d.parts:
         return
     bare = lambda n: '' if not n or n.startswith(('unconnected-', 'Net-(')) else n  # names KiCad makes itself change with any edit
-    differ = [f'{r}.{q["num"]} (board {last(on[0]["net"]) or "nothing"}, schematic {last(q["net"] or "nothing")})' for r, p in d.parts.items() for q in p['pins']
+    differ = [f'{r}.{q["num"]} (board {d.name(on[0]["net"]) or "nothing"}, schematic {d.name(q["net"] or "nothing")})' for r, p in d.parts.items() for q in p['pins']
               if (on := d.pads.get((r, q['num']))) and bare(on[0]['net']) != bare(q['net'])]
     if differ:
         yield 'odd', 'behind', 'board', f'has other nets than the schematic at {len(differ)} pins: {", ".join(sorted(differ, key=natural)[:16])}. Either the board is behind, or the schematic (a net, a symbol\'s pin numbers) was changed and is wrong: which one agrees with the data sheets (`kr pins`)?'
@@ -887,7 +887,7 @@ def heads(d):
             # ground around a hole that is on no net is what most people want there
             under = sorted((mm, net) for net, mm in nets.items() if net and mm < HEADS[size] / 2 and not (is_ground(net) and not h['net']))
             if under:
-                rows[size].append(f'{h["ref"]} {layer}: ' + ', '.join(f'{last(net)} {mm:.1f} mm' for mm, net in under[:4]) + (' ...' if len(under) > 4 else ''))
+                rows[size].append(f'{h["ref"]} {layer}: ' + ', '.join(f'{d.name(net)} {mm:.1f} mm' for mm, net in under[:4]) + (' ...' if len(under) > 4 else ''))
     for size, found in rows.items():
         yield 'odd', 'head', 'screws', (f'copper of other nets under the head of an M{size:g} screw ({HEADS[size]:g} mm across, a washer is larger); how far from the middle of the hole it begins: '
                                         f'{"; ".join(found)}. Only the mask is between; it wears through')
