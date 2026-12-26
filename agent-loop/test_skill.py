@@ -1282,6 +1282,56 @@ project.set_net_classes([power])
 """
 
 
+EXPOSED = """
+from kipy.board_types import BoardLayer as L, Footprint, Pad
+from kipy.geometry import Vector2
+from kipy.proto.board.board_types_pb2 import PadStackShape as Shape, PadType
+from kipy.proto.common.types.library_types_pb2 import LibraryType as T
+at = lambda x, y: Vector2.from_xy(round(x * 1e6), round(y * 1e6))
+def pad(number, x, y, size, layers):
+    p = Pad()
+    p.number, p.pad_type, p.position = number, PadType.PT_SMD, at(x, y)
+    p.padstack.layers = layers
+    for layer in p.padstack.copper_layers: layer.shape, layer.size = Shape.PSS_RECTANGLE, at(size, size)
+    return p
+for name, size, windows in (('EP', 4, []), ('EP_PASTE', 3, [-0.75, 0.75])):
+    f = Footprint()
+    f.proto.id.library_nickname, f.proto.id.entry_name = 'mine', name
+    f.add_item(pad('1', 0, 0, size, [L.BL_F_Cu, L.BL_F_Mask] + [L.BL_F_Paste] * (not windows)))
+    if not windows: f.items[0].proto.fab_property = 6  # a heat sink: its paste goes on in spots
+    for x in windows:
+        for y in windows:
+            f.add_item(pad('', x, y, 1, [L.BL_F_Paste]))
+    session.client.save_library_footprint(f)
+session.client.load_all_libraries(T.LT_FOOTPRINT)
+for ref, name, where in (('U98', 'EP', (105, 129.5)), ('U99', 'EP_PASTE', (199.5, 102.7))):
+    fi = pcb.api.place_footprint_from_library(f'mine:{name}', at(*where))
+    fi.reference_field.text.value = ref
+    for p in fi.definition.pads:
+        if p.number:
+            net = p.net
+            net.name = 'GND'
+            p.net = net
+    pcb.api.update_items([fi])
+with pcb.edit('Under one, and a piece of zone for nothing') as e:
+    e.track((103.4, 126), (103.4, 133), layer='B.Cu', net='VCC', width=0.3)
+    e.zone('VCC', 'F.Cu', [(184, 59), (186, 59), (186, 60), (184, 60)])
+    e.track((184.3, 59.5), (185.3, 59.5), net='VCC', width=0.5)
+"""
+VIAS = """
+with pcb.edit('Vias under the chips') as e:
+    e.vias_in('U98.1', pitch=1.2, diameter=0.9, drill=0.5)
+    e.vias_in('U99.1', count=4, diameter=0.9, drill=0.5)
+    for wrong in (dict(diameter=3.5), dict(pitch=1, count=4)):
+        try: e.vias_in('U99.1', **wrong)
+        except Problem as x: print('refused:', x)
+for ref in ('U98', 'U99'):
+    at = pcb.part(ref).at
+    print(ref, sorted((round(v.position.x / 1e6 - at[0], 2), round(v.position.y / 1e6 - at[1], 2))
+                      for v in pcb.api.get_vias() if abs(v.position.x / 1e6 - at[0]) < 2 and abs(v.position.y / 1e6 - at[1]) < 2))
+"""
+
+
 def headless(out):
     run, directory = scratch(PROJECT, out, True)
     files = run.files
@@ -1369,6 +1419,17 @@ def headless(out):
         seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
         run.says('own footprints: saved, changed from a stock one', run.kc('py', stdin=FOOT), 'drills [1200000, 1200000]')  # not in a bed: a footprint library added to a table there leaves the board's libraries "not enabled"
         run.says('and listed', run.kc('lib', '--footprints', 'mine:*'), 'mine:R_DRILL_1.2', 'mine:HOLE')
+        run.kc('py', stdin=EXPOSED)
+        r = run.kc('drc', code=None)
+        run.says('a pad that nothing joins is named', r, 'cut off from the rest of their net:', 'U98.1 [GND] is joined to nothing', 'U99.1 [GND] is joined to nothing')
+        run.says('and copper that no pad is on', r, '[VCC] a piece of zone without a pad, 1.98 mm2, with 1 track')
+        r = run.kc('py', stdin=VIAS)
+        run.says('vias in an exposed pad, in a grid', r, '+ 9 vias GND in U98.1\n', 'is wider than U99.1', 'say pitch= or count=, not both')
+        run.check('clear of the track on the other side', 'U98 [(-0.' in r and '(-1.2,' not in r.split('U99 [')[0].split('U98 [')[1], r)
+        run.says('off the paste windows', r, '+ 4 vias GND in U99.1', 'U99 [(-0.75, 0.0), (0.0, -0.75), (0.0, 0.75), (0.75, 0.0)]')
+        r = run.kc('drc', code=None)
+        run.check('which joins the pads', not re.search(r'U9[89]\.1 \[GND\] is joined|unconnected_items: .*U9[89]', r), r)
+        run.kc('py', stdin="with pcb.edit('Away') as e: e.remove(['U98', 'U99'], stubs=True); e.unroute('VCC'); e.remove([z for z in pcb.api.get_zones() if z.net and z.net.name == 'VCC'])")
         run.says('two layers to four, with their thicknesses', run.kc('py', stdin=LAYERS), 'layers 4 [210000, 1020000, 210000]')
         run.kc('save')
         run.check('which the saved file has', '"In1.Cu"' in text(run.files[1]) and '(thickness 1.02)' in text(run.files[1]))

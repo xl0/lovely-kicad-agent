@@ -70,6 +70,9 @@
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
+  `BoardEdit.vias_in` judges each place by `Room.objections`, not `Room.free`, which keeps out of pads.
+  `kc drc` names what is cut off from each unconnected net (`facts.cut_off`): a marker does not say which end is alone. The groups
+  are KiCad's (`GetConnectedItems`); which filled piece of a zone each is on is worked out by the skill.
   What new tracks and vias come too near to is worked out in `room.py` before the block is sent (`BoardEdit._too_near`), on the board as the block leaves it: afterwards KiCad
   may have given them another net. It goes by `boardio.Rules`, tells what KiCad's DRC would (its slack, its way with slots too) and finds places for vias by quartering squares, as
   a place that lacks x mm rules out all within x. New keep-outs and edges and moved parts are held against what was there the same way

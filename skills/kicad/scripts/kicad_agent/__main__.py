@@ -227,6 +227,8 @@ def run(a):
         document = s.sch if a.command == 'erc' else s.pcb
         markers, told = (document.erc(), []) if a.command == 'erc' else document.drc(a.parity)
         lines, errors = facts.violations(document, markers, a.all)
+        if a.command == 'drc':
+            lines = facts.cut_off(document, markers) + lines
         left = document.markers_told()
         print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] +
                         lines + [left] * bool(left)))

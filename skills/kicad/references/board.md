@@ -13,6 +13,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=
         v = e.via(near='C5.1')                      # the nearest place where one fits, and a straight track from that pad too; or near=(x, y), net=; within=5 mm
         e.track('C5.1', v)                          # a via is a point as well
+        e.vias_in('U26.6')                          # in an exposed pad: a grid pitch=1 mm apart, or at most count=; diameter=, drill=. Each wholly
+                                                    # in the pad, its hole off the paste windows, clear of what is on the other side; says what has no room
         e.return_vias('CLK*', 'USB_*')              # vias between the planes where these change layers and have none within=1 mm; '*': all but supplies
         e.unroute('SCL')                            # its tracks and vias
         e.remove('TP3', stubs=True)

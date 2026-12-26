@@ -715,6 +715,93 @@ class BoardEdit(Edit):
         v.net, v.diameter, v.drill_diameter = net, round(diameter * 1e6) if diameter else c.via_diameter, round(drill * 1e6) if drill else c.via_drill
         return v
 
+    def vias_in(self, pad, pitch=None, count=None, diameter=None, drill=None):
+        """Vias in a large pad on one side, as under a chip ('U26.6'): a grid along the pad, `pitch` mm apart (1), or at most `count`
+        spread over it. Size of the net's class, or diameter=, drill=. Each via lies wholly in the pad, its hole off the pad's paste
+        windows, and is legal by the board's rules with what is on every side of the board; a place that is not is moved, by at most
+        half the way to the next, or left out and said."""
+        from .boardio import outline_of
+        from .room import PASTE, New, apart, inside, sides
+        if pitch is not None and count is not None:
+            raise Problem('say pitch= or count=, not both')
+        target, room, api = self._pad(pad), self._room(), self.document.api
+        if not target.net:
+            raise Problem(f'{pad} has no net')
+        part = self._part(pad.partition('.')[0]).item
+        ours = {i.id.value for i in part.definition.items if isinstance(i, Pad)}
+        there = [p for p in api.get_pads() if p.id.value in ours]  # as KiCad has them: a part that this block moved, `room` moves along
+        item = next(p for p in there if p.id.value == target.id)
+        layers = on_layers(item) & set(room.copper)
+        if len(layers) != 1:
+            raise Problem(f'{pad} goes through the board already: no vias go into it')
+        layer, = layers
+        paste = {BoardLayer.BL_F_Paste, BoardLayer.BL_B_Paste}
+        outline = outline_of(item, layer)
+        windows = [outline_of(p, layer) for p in there if on_layers(p) & paste and not on_layers(p) & set(room.copper)]
+        v = self._new_via(self._net([], target.net), diameter, drill)
+        r, hole, new = v.diameter / 2e6, v.drill_diameter / 2e6, New(v, room.copper)
+        size = set(room.limits(new, None))  # a matter of its size, not of the place: told when the block ends
+        a = math.radians(item.padstack.angle.degrees)
+        x0, y0 = item.position.x / 1e6, item.position.y / 1e6
+        along = [((x - x0) * math.cos(a) - (y - y0) * math.sin(a), (x - x0) * math.sin(a) + (y - y0) * math.cos(a)) for x, y in outline]
+        low, high = [min(p[k] for p in along) for k in (0, 1)], [max(p[k] for p in along) for k in (0, 1)]
+        wide, mid = [h - l for l, h in zip(low, high)], [(h + l) / 2 for l, h in zip(low, high)]
+        reach = [w / 2 - r for w in wide]  # of a via's middle, from the pad's
+        if min(reach) < -1e-4:
+            raise Problem(f'a via of {2 * r:g} mm is wider than {pad}, {wide[0]:g} x {wide[1]:g} mm')
+        if count is None:
+            pitch = pitch or 1
+            n = [int(2 * max(0, x) / pitch + 1e-6) + 1 for x in reach]
+            grid = [[(i - (n[k] - 1) / 2) * pitch for i in range(n[k])] for k in (0, 1)]
+        else:  # the most that `count` allows, their cells as square as can be
+            n = max(((i, count // i) for i in range(1, count + 1)), key=lambda n: (n[0] * n[1], -abs(math.log(wide[0] / n[0] / (wide[1] / n[1])))))
+            grid = [[max(-reach[k], min(reach[k], (i + 0.5) * wide[k] / n[k] - wide[k] / 2)) for i in range(n[k])] for k in (0, 1)]
+            pitch = min(wide[k] / n[k] for k in (0, 1))
+        steps = range(-int(pitch / 2 / 0.05), int(pitch / 2 / 0.05) + 1)
+        offsets = sorted(((i * 0.05, j * 0.05) for i in steps for j in steps if math.hypot(i, j) * 0.05 <= pitch / 2 + 1e-9), key=lambda o: math.hypot(*o))
+
+        moved = lambda q: room._moved(part, [q])[0] if part.id.value in room.was or part.id.value in room.flipped else q
+
+        def against(q):
+            """What speaks against a via at q, a place as KiCad has the pad, in words; None if nothing does"""
+            if not inside(sides(outline), q) or apart([q], outline)[0] > -r + 1e-4:
+                return 'outside the pad'
+            if any(apart([q], w)[0] < hole for w in windows):
+                return 'on a paste window'
+            at = moved(q)
+            if any(math.dist(at, m) < 2 * r for m in made):
+                return 'on another of these'
+            if wrong := [x for x in room.objections(new.at(at)) if x not in size]:
+                return wrong[0]
+            # copper for soldering on the other side, of its own net too
+            return next((f'solder paste would run in from {t.name}' for t in room.near((at[0] - r, at[1] - r, at[0] + r, at[1] + r))
+                         if t.item.id.value != target.id and room.pasted(t) and apart([at], t.core)[0] - t.r < hole + PASTE), None)
+
+        made, missed = [], collections.Counter()
+        for gx in grid[0]:
+            for gy in grid[1]:
+                why = None
+                for dx, dy in offsets:
+                    u, w = gx + mid[0] + dx, gy + mid[1] + dy
+                    q = x0 + u * math.cos(a) + w * math.sin(a), y0 - u * math.sin(a) + w * math.cos(a)
+                    if not (found := against(q)):
+                        via = Via()
+                        via.proto.CopyFrom(v.proto)
+                        via.position = vec(moved(q))
+                        self.create(via, say=False)
+                        room.add(via)
+                        made.append(moved(q))
+                        break
+                    why = why or found  # what is wrong with the place of the grid itself
+                else:
+                    missed[why] += 1
+        refused = '; '.join(f'{k} {"places" if k > 1 else "place"}: {why}' for why, k in missed.most_common(3))
+        if not made:
+            raise Problem(f'no room for a via of {2 * r:g} mm with a {2 * hole:g} mm hole in {pad} ({wide[0]:g} x {wide[1]:g} mm' +
+                          (f', {len(windows)} paste windows' if windows else '') + f'): {refused}. A smaller diameter= and drill=, another '
+                          'pitch=, or `e.via` by hand where it may be')
+        self.changes.append(f'+ {len(made)} via{"s" if len(made) > 1 else ""} {target.net} in {pad}' + (f'; none at {refused}' if missed else ''))
+
     def return_vias(self, *nets, within=1):
         """Where a track of these nets ('CLK*'; '*': all but supplies) changes layers and its return current planes: a via between the two planes,
         if none is `within` mm. Says where there is no room, and where the planes are of two nets, which no via joins."""

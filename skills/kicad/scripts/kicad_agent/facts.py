@@ -10,9 +10,13 @@ from kipy.proto.schematic import schematic_rules_pb2
 from kipy.schematic_types import SchematicPin
 
 from .board import layer_name
+from .boardio import flat
 from .pointing import editors
+from .room import inside, sides
 from .schematic import mm, natural, sheet_key
 from .session import Problem, describe as describe_item
+
+NETS, GROUPS = 10, 6  # of the unconnected ones, so many are told, and of each so many of what is cut off
 
 
 def names(items, limit=40):
@@ -176,6 +180,78 @@ def overlaps(schematic, sheet):
     return [f'{o.box.position.x_nm / 1e6:.1f},{o.box.position.y_nm / 1e6:.1f} {" ".join(filter(None, (name[o.item.value], o.field, repr(o.text))))} ' +
             (f'is on {" ".join(filter(None, (name[o.other_item.value], o.other_field, repr(o.other_text))))}' if o.other_text else
              f'has a line of {name[o.other_item.value]} through it') for o in found]
+
+
+def cut_off(pcb, markers):
+    """For each net that the markers call unconnected: what is not joined to the rest of it, in lines. A marker names two items
+    that lack a line, not which of them is alone, and of a zone only that it is one. Nothing of a net whose pads are all
+    unrouted: there the markers say all. A piece of zone with nothing on it is none of these: KiCad warns of it as isolated copper."""
+    unconnected = [m for m in markers if not m.excluded and board_rules_pb2.DrcErrorType.Name(m.error_type).endswith('_UNCONNECTED_ITEMS')]
+    if not unconnected:
+        return []
+    api, named = pcb.api, {q.id: str(q) for p in pcb.parts() for q in p.pads}
+    pads, tracks, zones = api.get_pads(), [*api.get_tracks(), *api.get_vias()], [z for z in api.get_zones() if not z.is_rule_area()]
+    net_of = {i.id.value: i.net.name for i in (*pads, *tracks, *zones) if i.net}
+    wanted = {net_of.get(i.value) for m in unconnected for i in m.items} - {None, ''}
+    copper = set(api.get_enabled_layers())
+    found = {}
+    for net in sorted(wanted, key=natural):
+        left = {i.id.value: i for i in (*pads, *tracks) if net_of.get(i.id.value) == net}
+        groups = []  # (pads, tracks and vias, ids of the zones) of what copper joins
+        while left:
+            first = next(iter(left.values()))
+            joined = {i.id.value for i in api.get_connected_items(first)} | {first.id.value}
+            mine = [left.pop(i) for i in list(left) if i in joined]
+            groups.append(([i for i in mine if i.id.value in named], [i for i in mine if i.id.value not in named], joined))
+        # The area of the filled pieces that each group lies on: KiCad says which zone a group is joined to, not which piece of it
+        area, filled = [0] * len(groups), [(z, layer, q) for z in zones if net_of.get(z.id.value) == net
+                                            for layer, polygons in z.filled_polygons.items() for q in polygons]
+        shapes = {}  # by layer: {pad's id: its outline}
+        for layer in {layer for _, layer, _ in filled}:
+            on = [p for some, _, _ in groups for p in some if layer in p.padstack.layers]
+            shapes[layer] = {p.id.value: flat(s.proto.outline) for p, s in zip(on, api.get_pad_shapes_as_polygons(on, layer) if on else []) if s}
+        for z, layer, q in filled:
+            outline, holes = flat(q.proto.outline), [flat(h) for h in q.proto.holes]
+            edges = [s for line in (outline, *holes) for s in sides(line)]
+            size = lambda line: abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in sides(line))) / 2
+            for n, (some, lines, joined) in enumerate(groups):
+                # On it: a via or track end in the piece, a pad's middle in it, or a corner of it (a thermal spoke's) in the pad
+                if z.id.value in joined and (
+                        any(inside(edges, mm(p)) for i in lines for p in ([i.position] if isinstance(i, Via) else [i.start, i.end])
+                            if (layer in i.padstack.layers if isinstance(i, Via) else i.layer == layer)) or
+                        any(inside(edges, mm(p.position)) or any(inside(sides(shape), c) for c in outline)
+                            for p in some if (shape := shapes[layer].get(p.id.value)))):
+                    area[n] += size(outline) - sum(map(size, holes))
+        most = sorted((len(g[0]) for g in groups), reverse=True)
+        rest = next((n for n, g in enumerate(groups) if len(g[0]) == most[0] and most[0] > (most[1] if len(most) > 1 else 0)), None)
+        if all(len(some) == 1 and not lines for some, lines, _ in groups):
+            continue
+        told = []  # (order, words)
+        for n, (some, lines, _) in enumerate(groups):
+            if n == rest:
+                continue
+            vias = sum(isinstance(i, Via) for i in lines)
+            what = [f'{k} {word}{"s" if k > 1 else ""}' for k, word in ((len(lines) - vias, 'track'), (vias, 'via')) if k]
+            if some:
+                who = names(sorted((named[p.id.value] for p in some), key=natural), 8)
+                alone = ('is joined to nothing' if not what else f'is joined to no other pad, only to {" and ".join(what)}') if len(some) == 1 else \
+                        'are joined only to each other'
+                told.append(((0, len(some), natural(who)), f'{who} [{net}] {alone}'))
+                continue
+            at = mm(lines[0].position if isinstance(lines[0], Via) else lines[0].start)
+            if area[n]:
+                told.append(((1, area[n]), f'[{net}] a piece of zone without a pad, {area[n]:.3g} mm2, with {" and ".join(what)}, at {at[0]:.2f},{at[1]:.2f}'))
+            else:
+                told.append(((2, len(lines)), f'[{net}] {" and ".join(what)} joined to no pad at {at[0]:.2f},{at[1]:.2f}'))
+        if told:
+            found[net] = [words for _, words in sorted(told)]
+    lines = []
+    order = sorted(found, key=lambda net: len(found[net]))  # a net that is nearly whole is the one that something was forgotten in
+    for net, told in [(net, found[net]) for net in order[:NETS]]:
+        lines += [f'  {words}' for words in told[:GROUPS]] + [f'  [{net}] and {len(told) - GROUPS} more cut off'] * (len(told) > GROUPS)
+    if len(found) > NETS:
+        lines.append(f'  and {len(found) - NETS} more nets: {names(order[NETS:], 20)}: `kc describe NET`')
+    return ['cut off from the rest of their net:', *lines] if lines else []
 
 
 def violations(document, markers, everything=False):
