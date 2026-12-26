@@ -7,6 +7,7 @@ parked: a pad outside the outline, as of a part beside the board, is told as ope
 laid: a line that lies already stays as it is, also with a hop on an inner layer.
 paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
 swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
+bundle: lines side by side in a given order, where the shortest way of one would close in its neighbour.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
 import os
@@ -108,6 +109,34 @@ def laid_already():
     check('  one that lacks a piece is told, and as open if there is no time for it', not code and {w[1] for w in result if w[0] == 'open'} == {'1', '2'} and ['unfit', '1'] in result, result)
 
 
+def side_by_side():
+    # From two rows of balls round a corner to the far side of a row of pins, so that the outermost at one end is the innermost at the other.
+    # Ball 2 stands in the second row: its shortest way takes the gap that its neighbour needs
+    balls, pins = [(5, 10), (5.8, 10.8), (5, 11.6), (5.8, 12.4), (5.8, 13.2), (5.8, 14)], [(16 - .8 * k, 4) for k in range(6)]
+    fine = [x.replace('0.2 0.2 0.2 0.2', '0.15 0.15 0.15 0.15').replace('class 0 0.2', 'class 0 0.15') for x in head(20, 1)]
+    nets, body = [f'net {k + 1} 0 N{k + 1}' for k in range(6)], ['obs 0 1 b 0 0 4 11 4.6 17 4.6 17 9 11 9', 'obs 0 1 b 0 0 4 1 9 4.6 9 4.6 15 1 15']
+    ends = [f'term {k + 1} {end} 1 {x} {y} 0' for end, row in ((1, balls), (2, pins)) for k, (x, y) in enumerate(row)]
+    there = [f'obs {k + 1} 1 b t 0.2 1 {x} {y}' for row in (balls, pins) for k, (x, y) in enumerate(row)]
+    order = lambda gap: f'bundle {gap} ' + ' '.join(f'{k + 1} {a} {b} {c} {d}' for k, ((a, b), (c, d)) in enumerate(zip(balls, pins)))
+    options = 'seconds=5', 'tidy=0', 'polish=0', 'gentle=1'
+
+    def nearest(result):
+        """Between tracks of two nets, from edge to edge"""
+        places = [(w[1], tuple(float(a) + (float(b) - float(a)) * k / 60 for a, b in zip(w[4:6], w[6:8]))) for w in result if w[0] == 'track' for k in range(61)]
+        near = [min(math.dist(p, q) for m, q in places if m != n) - 0.15 for n, p in places]
+        return min(near), sorted(near)[len(near) // 2]
+    code, _, result, told = run([*fine, *nets, *body, *there, *ends, order(0)], *options)
+    laid = {w[1] for w in result if w[0] == 'track'}
+    check('a bundle round a corner: all of it on one layer', not code and len(laid) == 6 and not any(w[0] in ('via', 'open', 'aside') for w in result) and nearest(result)[0] > 0.149, (sorted(laid), nearest(result), told[-600:]))
+    close = nearest(result)[1]
+    code, _, result, _ = run([*fine, *nets, *body, *there, *ends, order(0.8)], *options)
+    check('  and apart where there is room', not code and len({w[1] for w in result if w[0] == 'track'}) == 6 and nearest(result)[1] > close + 0.1 and nearest(result)[0] > 0.149, (close, nearest(result)))
+    wall = ['obs 0 1 b 0 0 4 8 0 8.2 0 8.2 1.5 8 1.5', 'obs 0 1 b 0 0 4 8 2.5 8.2 2.5 8.2 20 8 20']  # room for three
+    code, _, result, _ = run([*fine, *nets, *body, *there, *ends, *wall, order(0)], *options)
+    laid, aside = {w[1] for w in result if w[0] == 'track'}, {w[1] for w in result if w[0] == 'aside'}
+    check('  if there is room for some only: as many as go, the others are told', not code and len(laid) == 3 and len(aside) == 3 and not laid & aside, (laid, aside))
+
+
 def in_time():
     size, nets = 150, range(1, 25)
     lines = [*head(size, 6), *(f'net {n} 0 N{n}' for n in nets)]
@@ -131,6 +160,7 @@ parked()
 off_the_paste()
 swapped()
 laid_already()
+side_by_side()
 in_time()
 print(f'{failed} failed')
 sys.exit(bool(failed))

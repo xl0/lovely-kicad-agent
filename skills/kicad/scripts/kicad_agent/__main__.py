@@ -87,6 +87,8 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--again', {**FLAG, 'help': 'take up what these nets have, but for what is locked or grouped, and lay them anew'}),
         ('--may-move', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets that may be laid another way if the room is needed'}),
         ('--pairs', {**FLAG, 'help': 'open differential pairs too, side by side; without this they are named and left alone'}),
+        ('--bundle', {'nargs': '+', 'default': [], 'metavar': 'NETS', 'help': "'TX*' 'RXD?,RXC': each a bus from one row of pads to another, in the same order at both: side by side on one layer, before all else"}),
+        ('--gap', {'type': float, 'metavar': 'MM', 'help': 'between the lines of a --bundle where there is room; default: twice their width'}),
         ('--single', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets named like a differential pair that are none (VIN+ VIN-)'}),
         ('--width', {'nargs': '+', 'default': [], 'metavar': 'NET=MM', 'help': "'+5V=0.8', if the rules allow it"}),
         ('--apart', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'SW_*,ADC_*=1.0': farther from each other than the rules ask, where there is room"}),

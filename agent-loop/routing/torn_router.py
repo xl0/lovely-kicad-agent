@@ -3,7 +3,9 @@
 
     torn_router.py NET -- kc's arguments      in the environment of `kc` (KICAD_AGENT_PREFIX, the skill's Python)
 
+In the end it tells how often KiCad was asked for all tracks: on a large board that is what a plan takes its time for.
 As the router itself (called with a snapshot): the real one's result, but in the first round without NET, whose room others may take."""
+import atexit
 import os
 import runpy
 import subprocess
@@ -15,6 +17,10 @@ if sys.argv[2:3] == ['--']:
     sys.path[:0] = [f'{os.path.dirname(os.path.abspath(__file__))}/../../skills/kicad/scripts', f'{prefix}/python']
     from kicad_agent import route
     route.ROUTER = os.path.abspath(__file__)
+    from kipy.board import Board
+    asked, tracks = [], Board.get_tracks
+    Board.get_tracks = lambda board: asked.append(1) or tracks(board)
+    atexit.register(lambda: print(f'asked for all tracks {len(asked)} times'))
     sys.argv = ['kc', *sys.argv[3:]]
     runpy.run_module('kicad_agent', run_name='__main__', alter_sys=True)
 else:

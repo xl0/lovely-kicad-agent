@@ -39,6 +39,7 @@ from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlign
 
 from .board import layer_name, on_layers, within as in_zone  # noqa: E402
 from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, ratsnest, refill, simple, snapshot  # noqa: E402
+from . import bundle  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, match, net_lengths  # noqa: E402
@@ -410,8 +411,8 @@ def judged(board):
 
 def plan(s, a):
     """Makes a plan for the project of Session `s`, by the arguments `a` of `kc route`. Returns the lines to tell."""
-    if not (a.nets or a.at or a.area or a.all):
-        raise Problem("say what to lay: nets ('SPI_*' CLK), --at U3, --area x1,y1,x2,y2 or --all")
+    if not (a.nets or a.at or a.area or a.all or a.bundle):
+        raise Problem("say what to lay: nets ('SPI_*' CLK), --at U3, --area x1,y1,x2,y2, --bundle or --all")
     if a.inside and not a.area:
         raise Problem('--inside goes with --area')
     matching([*a.nets, *a.may_move, *a.single], {n.name for n in s.pcb.api.get_nets() if n.name})  # before anything is copied
@@ -454,7 +455,7 @@ def lay_open(c, a, d):
     box = box_of(a.area) if a.area else None
 
     # Which nets
-    asked = matching(a.nets, every)
+    asked = matching([*a.nets, *(x for t in a.bundle for x in t.split(','))], every)
     for t in a.at:
         found = [p for p in pads if str(p) == t or p.part.ref == t]
         if not found:
@@ -518,7 +519,7 @@ def lay_open(c, a, d):
     step = next((s for s in STEPS if cells(s) <= CELLS), STEPS[-1])
     step, through, fits = fitted([p for p in parts.values() if any(q.net in names | give for q in p.pads)], rules, rules.layers, step)
     told += fits
-    job = lambda gone=(), nets=None, near=False, **more: snapshot(api, step, planes, names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, **more)
+    job = lambda gone=(), nets=None, near=False, on=None, **more: snapshot(api, step, planes if on is None else [layer_name(x)[:-3] for x in rules.layers if x != on], names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, **more)
 
     def search(k, text, share, seeds, *more, aside=()):
         """aside: nets that take part, but what is laid of them is left away again"""
@@ -531,6 +532,8 @@ def lay_open(c, a, d):
                 f.writelines(' '.join(w) + '\n' for w in result)
         return result
 
+    if a.bundle and (a.pairs or a.match or a.may_move or a.swap):
+        raise Problem('--bundle goes with none of --pairs, --match, --may-move and --swap: lay the bundle in a plan of its own first')
     exchange, moved_to = None, {}
     if a.swap:
         from .swap import Swap, asked as exchanged
@@ -653,10 +656,38 @@ def lay_open(c, a, d):
         text, numbers, _ = job(nets=room_for)
         return sum(int(w[2]) for w in search('shut', only_near(cells_round(places), text, numbers, never), 20, 1, 'tidy=0', 'polish=0') if w[0] == 'open' and w[3] != 'no-time' and numbers[int(w[1])] in room_for)
 
-    if gone and (pairs or groups):
+    if gone and (pairs or groups or a.bundle):
         api.remove_items([x for i, x in copper(api).items() if i in gone])
         refill(api)
         gone = set()
+
+    # Bundles first: they need room side by side, and nothing moves them afterwards
+    bundles = []  # (as asked, its lanes, {net: tracks}, layer, nets without a place)
+    for k, (what, group) in enumerate(bundle.groups(a.bundle, names, matching)):
+        if not (lanes := bundle.lanes(group, board.parts())):
+            raise Problem(f'--bundle {what}: no two of these nets go between the same two parts')
+        side = lambda p: rules.layers[0 if p.part.side == 'front' else -1]
+        found = []  # (lines laid, mm by what a layer costs), best first; layer, numbers
+        for on in rules.layers:
+            plain = layer_name(on)[:-3]
+            if plain in planes or any(on != side(p) and not p.item.padstack.drill.diameter.x for lane in lanes for p in (lane.a, lane.b)):
+                continue
+            text, numbers, _ = job(nets=group, on=on, window=bundle.around(lanes))
+            wide = max(s.track_width.opt or s.track_width.min for s in (rules.size(rules.group[lane.net], on) for lane in lanes)) / MM
+            text, joined = bundle.in_text(text, numbers, lanes, 2 * wide if a.gap is None else a.gap)
+            if len(lanes) - len(joined) < 2:
+                raise Problem(f'--bundle {what}: these lines are joined already; with --again they are laid anew')
+            tracks = [w for w in search(f'-bundle{k}{plain}', text, 10, 1, 'seconds=5', 'tidy=0', 'polish=0', 'gentle=1') if w[0] == 'track']
+            mm = sum(math.dist((float(w[4]), float(w[5])), (float(w[6]), float(w[7]))) for w in tracks) * costs.get(plain, (1, ''))[0]
+            found.append((-len({w[1] for w in tracks}), mm, len(found), on, numbers))
+        if not found:
+            raise Problem(f'--bundle {what}: its pads are on no one layer that takes tracks')
+        count, *_, on, numbers = min(found)
+        items = collections.defaultdict(list)
+        for x in lay(api, f'{d}/result-bundle{k}{layer_name(on)[:-3]}', numbers) if count < -1 else ():
+            items[x.net.name].append(x)
+        bundles.append((what, lanes, items, on, sorted(group - set(items))))
+    lying, bundled = copper(api), {n for _, _, items, *_ in bundles for n in items}
 
     # Those of one length first, while each can still go the short way: the longest is what all the others are drawn out to
     off, tries, label_of = {}, collections.defaultdict(list), {p.id: f'pad {p}' for p in pads}
@@ -723,9 +754,9 @@ def lay_open(c, a, d):
         result, numbers, new, opened_ = once(k)
         searched[0] += time.time() - t
         t = time.time()
-        near = cells_round(p for t in new for p in along(t)) if not k and room_for and not groups else ()
+        near = cells_round(p for t in (*new, *(x for _, _, items, *_ in bundles for ts in items.values() for x in ts)) for p in along(t)) if not k and room_for and not groups else ()
         if near and (shut := shut_in(*(doubt := in_doubt(near)))):
-            back()
+            back(to=lying)
             if shut > (already := 0 if as_it_was else shut_in(*doubt)):  # once more, with them: they may cost the others some room, if more lines than that are joined for it
                 other = once('free', room_for)
                 near |= cells_round(p for t in other[2] for p in along(t))
@@ -733,7 +764,7 @@ def lay_open(c, a, d):
                     result, numbers, new, more_open = other
                     freed, shut, paid = shut - left, left, more_open - opened_
                 else:
-                    back()
+                    back(to=lying)
                     lay(api, f'{d}/result0', numbers, 'Route', gone)
                 closed = shut - already
             else:
@@ -824,6 +855,11 @@ def lay_open(c, a, d):
         if joins:
             api.create_items([x for items in joins.values() for x in items])
             refill(api)
+    # Would what is open have a way if a bundle did not lie there?
+    barred = set()
+    if bundled and (left := {e.net.name for e in ratsnest(api)} & names - bundled):
+        text, numbers, _ = job({i for i, x in copper(api).items() if i not in before and x.net.name in bundled}, left)
+        barred = left - {numbers[int(w[1])] for w in search('-without', text, a.seconds / 4, 1) if w[0] == 'open'}
     after, errors_after = copper(api), judged(board)
     api.save()
 
@@ -837,11 +873,20 @@ def lay_open(c, a, d):
     wanted = sum(1 for e in edges if e.net.name in names)
     lines_left = sum(still[n] for n in names)
     straight = sum(e.length.value_nm for e in edges if e.net.name in names) / MM
-    dear = {n: of for n, of in cost.items() if n in names and still[n] and n not in of_pairs}
+    spared = {n: of for n, of in cost.items() if n in names and still[n] and n not in of_pairs}
     lines = [f'{len(names)} net{"s" * (len(names) > 1)}, ' + (f'{wanted} lines: {max(wanted - lines_left, 0)} laid, {lines_left} open' if wanted else f'laid again, {lines_left} open') +
              f'. {sum(t.length() for t in tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
-    if dear:
-        lines.append(f'{len(dear)} of these nets stay open, as they would have cost others a line that is joined now: {some(sorted(set(dear.values())))}')
+    lines += [bundle.told(what, lanes, items, layer_name(on), aside) for what, lanes, items, on, aside in bundles]
+    if barred:
+        lines.append(f'open, but there would be a way if the bundle did not lie there: {some(sorted(barred))}. Lay them before it, or give it another --gap')
+    for lanes in bundle.alike(names - {lane.net for _, lanes, *_ in bundles for lane in lanes}, board.parts()):
+        those = {lane.net for lane in lanes}
+        lacks, holes = sum(still[n] for n in those), sum(x.net.name in those for x in vias)
+        if lacks or holes:
+            lines.append(f'{len(lanes)} lines from {lanes[0].a.part.ref} to {lanes[0].b.part.ref} stand in the same order at both ends, ' + (f'{lacks} of them open' if lacks else f'with {holes} vias') +
+                         f': --bundle {shlex.quote(bundle.pattern(those, every, matching))} lays such a bus side by side on one layer, before the rest')
+    if spared:
+        lines.append(f'{len(spared)} of these nets stay open, as they would have cost others a line that is joined now: {some(sorted(set(spared.values())))}')
     label = {p.id: str(p) for p in pads}
     is_open = [e for e in left if e.net.name in names and e.net.name not in of_pairs]
     if within:

@@ -101,6 +101,8 @@
     (`shut_in`), now and as it was. On boards over `SMALL` it can't in time: there a pad without such a place before is left out.
     If the new lines closed some in, all is laid once more with these nets taking part, and their copper left away.
     Not from the start: that costs the others vias where nothing was wrong.
+    `bundle.py` (`--bundle`): lines in the same order at both ends of a bus, laid first and side by side; `sideBySide` in `router.cpp`: each line as close as it
+    goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
     The copy's pads get the nets, and the rest goes on as always.

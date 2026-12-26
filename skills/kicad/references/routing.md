@@ -45,6 +45,20 @@ On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole:
 Without `--planes` the inner layers that the board declares as power planes get no tracks, and those that zones mostly fill are dear.
 The answer says which, and how much went there all the same.
 
+## A bus from one row of pads to another: `--bundle`
+
+    kc route --bundle 'TX*'                         # these lines side by side on one layer, without a via; the rest of what is named after them
+    kc route 'ETH_*' --bundle 'TXD?,TXCTL,TXC' 'RX*' --gap 0.3     # two bundles, 0.3 mm between their lines where there is room
+
+For lines that stand in the same order at both ends. Laid one by one, each takes its shortest way, and that can close in the pin beside it: then
+lines stay open or get vias though all would fit. The answer names such groups when that has happened (`stand in the same order at both ends`).
+A bundle is laid before all else and stays where it is. `NOT among them`: those that found no place in it are laid with the rest, one by one;
+often they stand out of order, or a place on the way is too narrow for all. `there would be a way if the bundle did not lie there`: name that line
+in a plan before this one, or try a smaller `--gap`.
+Default gap: twice the width of the lines, less where it is narrow, as between balls: the answer says how far apart they are for half of the way.
+Lengths are told, not evened out. Not together with `--pairs`, `--match`, `--may-move` and `--swap`. With pads on the surface at both ends there
+is only the layer they are on; between pins through the board the one that takes most of the lines, then the cheapest (`--cost`).
+
 ## Pads that may be exchanged: an FPGA's balls, a connector's pins
 
 Lines to a dense part mostly fail by the order they arrive in, not for want of room. Where the nets may take other pads, say so:

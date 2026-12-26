@@ -151,6 +151,7 @@ class Fenced(Project):
                  f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
         way, corner = [(10, 6), (10, 30), (50, 30), (50, 6)], [(5, 5), (60, 5), (60, 50), (5, 50)]
         tracks = [f'(segment (start {a} {b}) (end {c} {d}) (width 0.2) (layer "F.Cu") (net 1))' for (a, b), (c, d) in zip(way, way[1:])]
+        tracks += [f'(segment (start {6 + .7 * (k % 30)} {42 + .7 * (k // 30)}) (end {6.4 + .7 * (k % 30)} {42 + .7 * (k // 30)}) (width 0.2) (layer "F.Cu") (net 0))' for k in range(300)]  # many, for how often they are read
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
         with open(f'{self.dir}/fenced.kicad_pcb', 'w') as f:
             f.write('(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
@@ -171,7 +172,27 @@ def servers():
     return subprocess.run(['pgrep', '-f', f'api-server --socket {PLANS}'], capture_output=True, text=True).stdout.split()
 
 
+def bundles():
+    """Seven lines of a bus between two chips of a demo, which are laid already"""
+    bus = Project('interf_u')
+    bus.kc('start', '--convert')
+    bus.py(UNROUTE, *(f'/D{k}' for k in range(1, 8)))
+    for what, why in ((('/D1',), 'two nets or more'), (('/D[1-4]', '/D[3-7]'), 'in two of them'), (('/D?', '--may-move', '/MA*'), 'goes with none of')):
+        code, out = bus.kc('route', '--bundle', *what)
+        check(f'--bundle {" ".join(what)}: refused', code and why in out, out)
+    code, out, plan, _ = bus.route('--bundle', '/D[1-7]')
+    m = re.search(r'bundle /D\[1-7\], U1 to U9: 7 of 7 lines side by side on F.Cu, ([\d.]+) to ([\d.]+) mm, half of the way ([\d.]+) mm apart or more, ([\d.]+) at the least', out)
+    check('--bundle: all on one layer without a via, and told how long and how far apart', not code and m and plan and not plan['open'] and ', 0 vias' in out, out)
+    code, out, plan, _ = bus.route('/D[1-7]', '--bundle', '/D[1-7]', '--gap', '0')
+    near = re.search(r'half of the way ([\d.]+) mm', out)
+    check('  --gap 0: as near as they come', not code and near and m and float(near[1]) <= float(m[3]) and not plan['open'], out)
+    code, out, plan, _ = bus.route('/D[1-7]', '--cost', 'via=0.1', '--cost', 'F.Cu=5', checked=False)
+    check('lines in the same order that come with vias or stay open: --bundle is named', not code and ('7 lines from U1 to U9 stand in the same order at both ends' in out) == (', 0 vias' not in out or '0 open' not in out), out)
+    bus.kc('stop', '--discard')
+
+
 def main():
+    bundles()
     pic = Project('pic_programmer')
     pic.kc('start')
     files = pic.files()
@@ -386,6 +407,8 @@ with pcb.edit('Begun') as e:
     out, plan = fenced.torn('--planes', 'B.Cu')
     check('if the new way tears one that was whole: it stays, and only what would have cost it goes back, told by name', plan and not plan['removed'] and plan['nets']['A'] == [1, 1] and plan['nets']['B'] == [1, 0]
           and not plan['nets'].get('OLD', [0, 0])[1] and 'it would have cost OLD a line that is joined now' in out, out)
+    times = re.search(r'asked for all tracks (\d+) times', out)
+    check('  KiCad is asked for the tracks some times, not once for each of them', times and int(times[1]) < 60, out)
     out, plan = fenced.torn()
     check('  what went back is tried once more in the room that is left', plan and not plan['open'] and not plan['removed'] and not plan['errors'], out)
     fenced.kc('stop', '--discard')

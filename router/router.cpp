@@ -32,6 +32,8 @@
 //   laid NET N X Y LAYER ...       corners, in cells, of a path of an earlier result: stays if it still fits
 //   soft NET GROUP                 what is laid of it (obs with Q t or v) may be crossed where there is no other way: then all of the GROUP
 //                                  is taken as gone, and the result says so
+//   bundle GAP NET X Y X Y ...     these from the first to the second place side by side, in this order, on the one layer that takes tracks, GAP mm apart where
+//                                  there is room; more lines are other orders or fewer nets, to choose from. Nothing else is laid then: `aside NET`: no place
 //   swap NET FIRST LAST            the net may choose: pads whose obs have a number from FIRST to LAST as their net are places for it to end, if it has terms
 //                                  there. One net each. Each such pad has a number of its own, which is no net to lay
 //   guide NET LAYER WIDTH N X Y ...         stay within WIDTH of this line, on LAYER (-1: any); more lines of a net add up
@@ -382,6 +384,7 @@ struct Queue
     Cell pop() { while( b[at].empty() ) at++; Cell c = b[at].back(); b[at].pop_back(); n--; return c; }
     void clear() { for( size_t k = at; k <= top && k < b.size(); k++ ) b[k].clear(); at = top = n = 0; }
 };
+vector<uint8_t> crowd; int crowdLayer = 0;   // by cell: how near other lines of a bundle are, 0 to 4; empty: no matter
 thread_local Queue Q; thread_local vector<Cell> guideCells;
 thread_local uint32_t searchId = 0;
 atomic<long> expanded = 0;
@@ -596,6 +599,7 @@ int route( Net& n, double pres, bool hard )
                     if( layerPref[l] == 'h' && ( d == 2 || d == 6 ) ) cost *= against;
                     if( layerPref[l] == 'v' && ( d == 0 || d == 4 ) ) cost *= against;
                     if( guided && !guideMap[t] ) cost *= guideCost;
+                    if( !crowd.empty() && l == crowdLayer ) cost *= 1 + 0.1 * crowd[t % NXY];
                     if( !hard ) cost = cost * ( 1 + history[l][w] ) + len * k * pres * 10;
                     float ng = g + cost + turn;
                     if( N[t].id != id || ng < N[t].g - 1e-6 ) { N[t].g = ng; N[t].id = id; N[t].from = d; N[t].done = 0; Q.push( ng + h( X, Y ), t ); }
@@ -667,6 +671,170 @@ int route( Net& n, double pres, bool hard )
     return n.open;
 }
 
+// Lines side by side from one row of pads to another, in this order, on layer l and without a via. The shortest way of one line can take the gap that
+// the pad beside it needs; no other line's way cures that. So the side comes first: each line goes as close along the one before it as the
+// rules allow (depth first, always the turn nearest to it), and none behind a pad that is still to come. Then each is laid as short as it goes
+// with all the others there, until that gains nothing. From either end of the row and along either side; the best has the most lines, then the least length.
+// The first line has none to go along: it keeps to a wall from its pads away from the row, or (`bare`), where that
+// would bar the way, to what lies beside its pad.
+double lengthOf( int& vias );
+struct Lane { int net; pair<double, double> a, b; };
+vector<pair<int, Path>> sideBySide( const vector<vector<Lane>>& ways, int l, double gap )
+{
+    vector<pair<int, Path>> best; double bestLength = 1e30;
+    auto cell = [&]( pair<double, double> p ) { return pair<int, int>{ (int) lround( ( p.first - X0 ) / STEP ), (int) lround( ( p.second - Y0 ) / STEP ) }; };
+    vector<uint32_t> wall( NXY, 0 ), been( NXY, 0 ); uint32_t id = 0;
+    for( double room : { 4.0, 12.0 } ) for( auto& lanes : ways )   // room: mm around both rows
+    {
+        if( best.size() == ways[0].size() ) break;
+        double x1 = 1e9, y1 = 1e9, x2 = -1e9, y2 = -1e9;
+        for( auto& k : lanes ) for( auto [x, y] : { k.a, k.b } ) { x1 = min( x1, x ); y1 = min( y1, y ); x2 = max( x2, x ); y2 = max( y2, y ); }
+        const auto [left, top] = cell( { x1 - room, y1 - room } ); const auto [right, bottom] = cell( { x2 + room, y2 + room } );
+        auto in = [&]( int x, int y ) { return x >= max( 0, left ) && y >= max( 0, top ) && x <= min( NX - 1, right ) && y <= min( NY - 1, bottom ); };
+        // f( x, y ) for the cells from one to the other; tight: without a gap at the corners
+        auto along = [&]( pair<int, int> a, pair<int, int> b, bool tight, auto f )
+        {
+            const int n = max( { abs( b.first - a.first ), abs( b.second - a.second ), 1 } ); int x = a.first, y = a.second; f( x, y );
+            for( int i = 1; i <= n; i++ )
+            {
+                const int u = a.first + lround( double( b.first - a.first ) * i / n ), v = a.second + lround( double( b.second - a.second ) * i / n );
+                if( tight && u != x && v != y ) f( u, y );
+                f( x = u, y = v );
+            }
+        };
+        for( int variant = 0; variant < 16; variant++ )
+        {
+            if( variant % 4 == 0 && best.size() == ways[0].size() ) break;   // all there: four ways of them were compared
+            vector<Lane> row = lanes; if( variant & 1 ) reverse( row.begin(), row.end() );
+            const int turn = variant & 2 ? -1 : 1; const bool bare = variant & 4, loose = variant & 8; vector<int> laid; const Lane* last = nullptr;
+            for( size_t k = 0; k < row.size(); k++ )
+            {
+                Net& n = nets[row[k].net]; const int m = trackMap( n.cls, l ); const auto a = cell( row[k].a ), b = cell( row[k].b );
+                if( !in( a.first, a.second ) || !in( b.first, b.second ) ) continue;
+                const Cell from = a.first + a.second * NX, to = b.first + b.second * NX; id++;
+                auto fence = [&]( pair<int, int> p, pair<int, int> q ) { along( p, q, true, [&]( int x, int y ) { if( in( x, y ) ) wall[x + y * NX] = id; } ); };
+                auto beyond = [&]( size_t i, size_t from, pair<double, double> Lane::*end )   // from this pad away from the other, to the edge
+                {
+                    auto p = cell( row[i].*end ); const auto q = cell( row[from].*end ); int dx = p.first - q.first, dy = p.second - q.second; if( !dx && !dy ) dy = -1;
+                    while( in( p.first, p.second ) ) { p.first += dx; p.second += dy; }
+                    return p;
+                };
+                pair<int, int> lean = a;   // where what it goes along begins, as seen from its pad
+                for( auto end : { &Lane::a, &Lane::b } )
+                {
+                    const auto here = cell( row[k].*end ); pair<int, int> there;
+                    if( last ) there = cell( last->*end );
+                    else there = beyond( k, min( k + 1, row.size() - 1 ), end );
+                    if( last || !bare ) fence( here, there );
+                    if( end == &Lane::a ) lean = there;
+                    for( size_t j = k + 1; j + 1 < row.size(); j++ ) fence( cell( row[j].*end ), cell( row[j + 1].*end ) );
+                    if( !loose && k + 1 < row.size() ) fence( cell( row.back().*end ), beyond( row.size() - 1, row.size() - 2, end ) );
+                }
+                wall[from] = wall[to] = 0;
+                auto free = [&]( Cell p, int d )   // whether it may go on from there
+                {
+                    const int x = p % NX + DX[d], y = p / NX + DY[d]; if( !in( x, y ) ) return false;
+                    const Cell q = x + y * NX; return wall[q] != id && n.may( owner[m][q] ) && !occ[m][q] && !( cut[m][p] >> d & 1 );
+                };
+                auto turnOf = [&]( int back, int i ) { return ( back + turn * i + 16 ) % 8; };   // the ways on, the nearest to the side first
+                const int first = lround( atan2( lean.second - a.second, lean.first - a.first ) / ( M_PI / 4 ) );
+                vector<pair<Cell, array<int, 2>>> way = { { from, { turnOf( first, 0 ), 0 } } };   // a cell, the turn that comes first there, how many were tried
+                been[from] = id;
+                while( !way.empty() && way.back().first != to )
+                {
+                    auto& [p, at] = way.back();
+                    if( at[1] == 8 ) { way.pop_back(); continue; }
+                    const int d = turnOf( at[0], at[1]++ ); if( !free( p, d ) ) continue;
+                    const Cell q = p + DX[d] + DY[d] * NX; if( been[q] == id ) continue;
+                    been[q] = id; way.push_back( { q, { turnOf( d + 4, 1 ), 0 } } );
+                }
+                if( way.empty() ) continue;
+                // No curls about its own pads: straight from the middle to where it leaves what is around them for good
+                vector<Cell> s; for( auto& w : way ) s.push_back( w.first );
+                for( int end = 0; end < 2; end++ )
+                {
+                    size_t out = 0; for( size_t i = 0; i < s.size() && hypot( cx( s[i] % NX ) - cx( s[0] % NX ), cy( s[i] / NX ) - cy( s[0] / NX ) ) < 1.5; i++ ) if( owner[m][s[i]] == n.id ) out = i;
+                    vector<Cell> t; bool ok = true;
+                    along( { s[0] % NX, s[0] / NX }, { s[out] % NX, s[out] / NX }, false, [&]( int x, int y ) { t.push_back( x + y * NX ); ok &= n.may( owner[m][t.back()] ) && !occ[m][t.back()]; } );
+                    if( ok ) { t.insert( t.end(), s.begin() + out + 1, s.end() ); s = move( t ); }
+                    reverse( s.begin(), s.end() );
+                }
+                // Nor into pockets and out again, if no other line has room in their mouth
+                const double mouth = classes[n.cls].wide[l] + clr[TT][n.cls][n.cls] + STEP;
+                for( size_t i = 0; i + 2 < s.size(); i++ ) for( size_t j = s.size() - 1; j > i + 2; j-- )
+                {
+                    const double far = hypot( cx( s[i] % NX ) - cx( s[j] % NX ), cy( s[i] / NX ) - cy( s[j] / NX ) );
+                    if( far > mouth ) { j -= min( j - i - 2, (size_t) max( 0.0, ( far - mouth ) / STEP / 1.5 ) ); continue; }
+                    if( ( j - i ) * STEP < 2 * far ) break;
+                    vector<Cell> t; bool ok = true;
+                    along( { s[i] % NX, s[i] / NX }, { s[j] % NX, s[j] / NX }, false, [&]( int x, int y ) { t.push_back( x + y * NX ); ok &= wall[t.back()] != id && n.may( owner[m][t.back()] ) && !occ[m][t.back()]; } );
+                    if( !ok ) continue;
+                    t.insert( t.begin(), s.begin(), s.begin() + i ); t.insert( t.end(), s.begin() + j + 1, s.end() ); s = move( t ); break;
+                }
+                Path p; for( Cell q : s ) p.states.push_back( q + l * NXY );
+                n.paths = { p }; n.open = 0; mark( n ); laid.push_back( row[k].net ); last = &row[k];
+            }
+            int vias; double length = 1e30;
+            for( int round = 0; round < 20; round++ )
+            {
+                // Drawn short, the others may leave room for who had none
+                if( round ) for( auto& k : row ) if( Net& n = nets[k.net]; n.paths.empty() )
+                {
+                    route( n, 0, true ); if( n.open || n.paths.empty() ) { n.paths.clear(); n.open = 0; continue; }
+                    mark( n ); laid.push_back( k.net ); length = 1e30;
+                }
+                for( int i : laid )
+                {
+                    Net& n = nets[i]; auto was = n.paths; unmark( n ); route( n, 0, true );
+                    if( n.open || n.paths.empty() ) { n.paths = was; n.open = 0; }
+                    mark( n );
+                }
+                const double now = lengthOf( vias ); if( now > length - 0.1 ) break;
+                length = now;
+            }
+            // Who goes far round the others is better off by itself
+            auto mm = [&]( int i ) { double sum = 0; auto& s = nets[i].paths[0].states; for( size_t k = 1; k < s.size(); k++ ) sum += hypot( (int) ( s[k] % NXY % NX ) - (int) ( s[k - 1] % NXY % NX ), (int) ( s[k] % NXY / NX ) - (int) ( s[k - 1] % NXY / NX ) ) * STEP; return sum; };
+            for( bool again = true; again; )
+            {
+                again = false; vector<int> there; for( auto& k : row ) if( !nets[k.net].paths.empty() ) there.push_back( k.net );
+                for( size_t k = 0; k < there.size() && there.size() > 2 && !again; k++ )
+                    if( const double most = max( k ? mm( there[k - 1] ) : 0, k + 1 < there.size() ? mm( there[k + 1] ) : 0 ); mm( there[k] ) > 1.35 * most )
+                        { unmark( nets[there[k]] ); nets[there[k]].paths.clear(); erase( laid, there[k] ); again = true; }
+            }
+            length = lengthOf( vias );
+            if( laid.size() > best.size() || ( laid.size() == best.size() && length < bestLength - 0.1 ) )
+            {
+                best.clear(); bestLength = length;
+                for( int i : laid ) best.push_back( { i, nets[i].paths[0] } );
+            }
+            if( P["quiet"] == 0 ) cerr << "side by side, " << ( variant & 1 ? "last" : "first" ) << " line first, " << ( turn > 0 ? "one" : "other" ) << " side, " << ( bare ? "no wall, " : "" ) << ( loose ? "round the end, " : "" ) << room << " mm: " << laid.size() << " of " << lanes.size() << ", " << length << " mm, " << now() << " s\n";
+            for( int i : laid ) { unmark( nets[i] ); nets[i].paths.clear(); }
+        }
+    }
+    // Then apart, where there is room: near to another line a step costs a little more
+    for( auto& [i, p] : best ) { nets[i].paths = { p }; nets[i].open = 0; mark( nets[i] ); }
+    crowdLayer = l;
+    for( int round = 0; round < 10 && gap > 0; round++ )
+    {
+        for( auto& [i, p] : best )
+        {
+            Net& n = nets[i]; crowd.assign( NXY, 0 );
+            for( auto& [j, other] : best ) if( j != i )
+            {
+                const double least = ( classes[n.cls].wide[l] + classes[nets[j].cls].wide[l] ) / 2, far = least + gap; const int r = ceil( far / STEP );
+                for( Cell s : nets[j].paths[0].states ) for( int dy = -r; dy <= r; dy++ ) for( int dx = -r; dx <= r; dx++ )
+                {
+                    const int x = s % NXY % NX + dx, y = s % NXY / NX + dy; const double d = hypot( dx, dy ) * STEP; if( d >= far || x < 0 || y < 0 || x >= NX || y >= NY ) continue;
+                    auto& c = crowd[x + y * NX]; c = max( (int) c, min( 4, (int) ceil( ( far - d ) / gap * 4 ) ) );
+                }
+            }
+            unmark( n ); route( n, 0, true ); if( n.open || n.paths.empty() ) { n.paths = { p }; n.open = 0; } p = n.paths[0]; mark( n );
+        }
+        reverse( best.begin(), best.end() );
+    }
+    crowd.clear(); for( auto& [i, p] : best ) { unmark( nets[i] ); nets[i].paths.clear(); }
+    return best;
+}
 double lengthOf( int& vias )
 {
     double l = 0; vias = 0;
@@ -688,6 +856,7 @@ int main( int argc, char** argv )
     P["threads"] = clamp( (int) P["threads"], 1, omp_get_num_procs() ); omp_set_num_threads( (int) P["threads"] );
     bool talk = !P["quiet"];
     vector<tuple<int, int, double>> wide; vector<array<int, 3>> places; vector<pair<int, vector<array<int, 3>>>> laid;
+    vector<vector<Lane>> bundle; double bundleGap = 0;
     enum { ONLY = -1, TRACK = -2, VIA = -3 }; struct Obs { int net; unsigned mask; char kind; int q; double r; Poly p; int place = 0; }; vector<Obs> obs;
     const double NONE = -1e9; vector<vector<pair<double, double>>> keep;
     vector<pair<double, Poly>> pasted; struct Hole { double x, y, r, k; int net = 0; }; map<int, int> soft;   // net: group
@@ -719,6 +888,7 @@ int main( int argc, char** argv )
         else if( w == "spokes" ) { int id, k; double x, y, g, a; s >> id >> x >> y >> g >> k >> a; for( auto& t : nets[netIndex.at( id )].terms ) if( t.x == x && t.y == y ) { t.gap = g; t.spokes = k; t.angle = a; } }
         else if( w == "pour" ) { int id; Pour p; s >> id >> p.layer >> p.cls >> p.priority; p.outline = poly(); nets[netIndex.at( id )].pours.push_back( p ); }
         else if( w == "soft" ) { int id, g; s >> id >> g; soft[id] = g; }
+        else if( w == "bundle" ) { s >> bundleGap; int id; Lane k; vector<Lane> all; while( s >> id >> k.a.first >> k.a.second >> k.b.first >> k.b.second ) { k.net = netIndex.at( id ); all.push_back( k ); } bundle.push_back( all ); }
         else if( w == "swap" ) { int id; s >> id; Net& n = nets[netIndex.at( id )]; s >> n.first >> n.last; }
         else if( w == "guide" ) { int id; Net::Guide g; s >> id >> g.layer >> g.w; g.line = poly(); nets[netIndex.at( id )].guides.push_back( g ); }
         else { cerr << "unknown line in the snapshot: " << line.substr( 0, 80 ) << "\n"; return 2; }
@@ -986,6 +1156,18 @@ int main( int argc, char** argv )
     stable_partition( order.begin(), order.end(), [&]( int i ) { return nets[i].pours.empty(); } );
     ostringstream clashes;   // where room was short to the end
     double pres = P["pres"]; int it = 0; double searching = 0, said = 0;
+    if( !bundle.empty() )
+    {
+        int l = 0; while( l < NL - 1 && !layerRoutable[l] ) l++;
+        set<int> there; stopAt = 1e30;
+        for( auto& [i, p] : sideBySide( bundle, l, bundleGap ) )
+        {
+            there.insert( i ); laid.push_back( { i, {} } );
+            for( Cell s : p.states ) laid.back().second.push_back( { (int) ( s % NXY % NX ), (int) ( s % NXY / NX ), l } );
+        }
+        for( auto& k : bundle[0] ) if( !there.count( k.net ) ) clashes << "aside " << nets[k.net].id << "\n";
+        erase_if( order, [&]( int i ) { return !there.count( i ); } ); poured.clear();
+    }
     // What was laid before and still leads from one end to the other past all that is fixed stays, till others need the room
     vector<int> fresh; int kept = 0; ostringstream unfit;
     for( auto& [i, corners] : laid )
