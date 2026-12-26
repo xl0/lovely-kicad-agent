@@ -533,7 +533,9 @@ def ends():
             t0 = time.time()
             if how == 'in the background':
                 time.sleep(1)
-                check(f'{program}, {how}: goes on without the shell', all(map(there, (kc, *(i for i, n in started.items() if n == program)))))
+                # its programs come one after another: the one seen may have done its work
+                check(f'{program}, {how}: goes on without the shell', there(kc) and seen(lambda: below(kc), 10), str(started))
+                started |= below(kc)
                 os.kill(kc, signal.SIGTERM)
             left = seen(lambda: not any(map(there, started)), 8)
             check(f'{program}, {how}: all gone in {time.time() - t0:.1f} s', left, str({i: n for i, n in started.items() if there(i)}))
