@@ -836,8 +836,24 @@ class BoardEdit(Edit):
                           'a smaller diameter= and drill=, another pitch=, or `e.via` by hand where it may be')
         self.changes.append(f'+ {len(made)} via{"s" if len(made) > 1 else ""} {target.net} in {pad}' + (f'; none at {refused}' if missed else '') +
                             (f': {under} has room for more' if under and missed and len(made) == 1 else '') +
-                            ('; solder runs into open holes under paste: small ones (0.2 to 0.3 mm), closed or tented on the other side, or '
-                             'filled by the fab' if in_paste else ''))
+                            (self._drained(item, outline, windows, len(made), hole) if in_paste else ''))
+
+    def _drained(self, pad, outline, windows, count, hole):
+        """What `count` open holes of radius `hole` under the pad's paste can take of its solder, in words; '' if it gets no paste"""
+        from .room import inside, pasted, sides
+        area = lambda line: abs(sum(a * d - c * b for (a, b), (c, d) in zip(line, line[1:] + line[:1]))) / 2
+        edge = sides(outline)
+        paste = sum(area(w) for w in windows if inside(edge, [sum(c) / len(w) for c in zip(*w)])) + (area(outline) if pasted(pad) else 0)
+        if not paste:
+            return ''
+        copper = [l for l in self.document.api.get_stackup().layers if l.proto.enabled]
+        first, last = [k for k, l in enumerate(copper) if l.layer in self._room().copper][::len(self._room().copper) - 1]
+        holes = count * math.pi * hole ** 2 * sum(l.thickness for l in copper[first:last + 1]) / 1e6
+        # solder is what is left of the paste: about half its volume, printed 0.1 to 0.12 mm thick
+        low, high = (100 * holes / (paste * t * 0.5) for t in (0.12, 0.1))
+        share = 'all' if low >= 100 else f'{low:.0f} to {min(high, 100):.0f} %'
+        return (f'; the {count} hole{"s" if count > 1 else ""} under paste can take {share} of the solder unless closed: small ones '
+                '(0.2 to 0.3 mm), closed or tented on the other side, or filled by the fab')
 
     def return_vias(self, *nets, within=1):
         """Where a track of these nets ('CLK*'; '*': all but supplies) changes layers and its return current planes: a via between the two planes,

@@ -1468,7 +1468,7 @@ def headless(out):
         run.says('a small QFN has no room between its paste windows, and the way out is named', r, 'refused: no room',
                  '4 places: on a paste window. in_paste=True (holes under the paste too)')
         run.says('so it is where only the centre fits', r, '+ 1 via GND in U97.21; none at 8 places: on a paste window: in_paste=True (holes under the paste too) has room for more')
-        run.says('under the paste when asked to, and what that costs', r, '+ 4 vias GND in U97.21; solder runs into open holes under paste')
+        run.says('under the paste when asked to, and what that costs', r, '+ 4 vias GND in U97.21; the 4 holes under paste can take all of the solder unless closed')
         r = run.kc('py', stdin=VIAS)
         run.says('vias in an exposed pad, in a grid', r, '+ 9 vias GND in U98.1\n', 'is wider than U99.1', 'say pitch= or count=, not both')
         run.check('clear of the track on the other side', 'U98 [(-0.' in r and '(-1.2,' not in r.split('U99 [')[0].split('U98 [')[1], r)
