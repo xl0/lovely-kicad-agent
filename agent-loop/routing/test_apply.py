@@ -28,6 +28,8 @@ from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 
 DEMO, HUB, BUS = (f'{bed.REPO}/kicad/demos/{x}.kicad_pro' for x in ('pic_programmer/pic_programmer', 'stickhub/StickHub', 'interf_u/interf_u'))
 NETS = ['/CLOCK-RB6', '/DATA-RB7']
+CASES = ('nothing_changed', 'far_away', 'takes_up', 'part_moved', 'drawn_across', 'pad_deleted', 'net_renamed', 'undoes', 'track_changed', 'track_grouped',
+         'once_while_it_runs', 'across_while_it_runs', 'any_moment', 'all_the_time', 'rules_file_changed', 'person_is_busy')  # of beside_a_person; all.sh has a part for each
 MM = 1000000
 
 
@@ -338,10 +340,10 @@ def beside_a_person(only):
                 ok('  they are done after 4 s: `kc` has waited, and the plan is on the board', not code and r.there(plan), out)
                 r.back(1)
 
-        for case in (nothing_changed, far_away, takes_up, part_moved, drawn_across, pad_deleted, net_renamed, undoes, track_changed, track_grouped,
-                     once_while_it_runs, across_while_it_runs, any_moment, all_the_time, rules_file_changed, person_is_busy):
-            if not only or case.__name__ in only:
-                part(case)
+        cases = locals()
+        for case in CASES:
+            if not only or case in only:
+                part(cases[case])
 
 
 def pairs_and_meanders():

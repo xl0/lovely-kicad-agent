@@ -9,7 +9,8 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     g++ -O2 -fopenmp -std=c++20 -o $LAB/router router/router.cpp # no libraries, 13 s; -O3 and -march=native gain nothing
 
     $P test_route.py [--source KICAD_TREE]                 # `kc route`, what it promises: two minutes
-    test_apply.py [CASE ...]                               # `kc route --apply` beside a person, in a bed of its own: 7 minutes.
+    test_apply.py [CASE ...]                               # `kc route --apply` beside a person, in a bed of its own: 7 minutes. all.sh's suite `route`
+                                                           # has both, a part for each case (`CASES`).
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
     $P test_router.py [ROUTER]                             # the router alone, no KiCad, seconds: a pad outside the outline, does it keep its time.

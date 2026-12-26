@@ -5,7 +5,7 @@
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files, physics, parts, review, place.
+# live, files, physics, parts, review, place, route.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # --here, or without build/host: here, on a copy of the build, so that the next one may replace it; three suites at a time,
@@ -112,6 +112,9 @@ parts = {
     # kicad-review: what its script decides, and what it says of the demos
     'review': [('known', '$python agent-loop/test_review.py')]
               + [(n.split('/')[0].replace(' ', '-'), f'$python agent-loop/test_review.py --demo {shlex.quote(n)}') for n in literal('agent-loop/test_review.py', 'FOUND')],
+    # kc route: what it promises, and --apply beside a person, a part for each case
+    'route': [('promises', '$python agent-loop/routing/test_route.py')]
+             + [(n, f'agent-loop/routing/test_apply.py {n}') for n in (*literal('agent-loop/routing/test_apply.py', 'CASES'), 'pairs_and_meanders')],
     'place': [(n, f'$python agent-loop/placement/test_place.py --only {n}') for n in choices('agent-loop/placement/test_place.py')],
 }
 for suite, ps in parts.items():
@@ -171,6 +174,7 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
   suite physics "$main/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4
   suite parts $python agent-loop/test_parts.py
   suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python
-  suite place $python agent-loop/placement/test_place.py; } &
+  suite place $python agent-loop/placement/test_place.py
+  suite route bash -c '"$0" agent-loop/routing/test_route.py && agent-loop/routing/test_apply.py' $python; } &
 wait
 [ ! -e "$logs/failed" ]
