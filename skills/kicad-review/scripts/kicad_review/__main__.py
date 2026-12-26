@@ -106,12 +106,12 @@ def told(d, said):
 
 def open_questions(d, said):
     """What the review needs and nobody has said."""
-    supplies = [n for n in d.nets if d.supply(n)]
+    supplies = [n for n in d.nets if d.supply(n) and d.piece(n) == n]
     lines = []
     unknown = [design.last(n) for n in supplies if n not in d.volts]
     if unknown:
         lines.append(f'  volts of: {", ".join(unknown[:20])}  (first look whether a regulator, a text on the sheet or a data sheet says it)')
-    amps = [design.last(n) for n in supplies if 'amps' not in (d.supplies.get(n) or d.supplies.get(design.last(n)) or {})]
+    amps = [design.last(n) for n in supplies if 'amps' not in d.said(n)]
     if amps:
         lines.append(f'  the most amperes of: {", ".join(amps[:20])}')
     plugs = [r for r in words.by_ref(d.parts) if checks.plug(d.parts[r]) and r not in said.get('connectors', {}) and len(d.parts[r]['pins']) > 1]

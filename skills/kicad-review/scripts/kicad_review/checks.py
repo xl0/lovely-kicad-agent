@@ -805,26 +805,33 @@ def paste(d):
 @check
 def wicks(d):
     """Vias that draw the solder off a pad. A cover of mask counts only beside the opening: in it there is none."""
-    inside, beside, close = [], [], collections.OrderedDict()
+    inside, beside, covered, close = [], [], [], collections.OrderedDict()
     for ref, f, _ in laid(d):
         special = [id(q) for q, _ in odd_paste(f)]
+        sizes = sorted(q['copper'] for q in f['pads'] if q.get('copper'))
+        heat = min(4, 5 * sizes[len(sizes) // 2]) if len(sizes) > 6 else 4  # mm² from which a pad is there for heat, and vias in it are meant
         for q in f['pads']:
             mm, x, y, cover = q.get('via') or (9, 0, 0, '')
             if cover == 'filled' or mm > 0.15:
                 continue
             place = f'{ref}.{q["num"]}'
             if mm < 0:
-                if q['copper'] < 4:  # under a large pad they are meant, for heat
+                if q['copper'] < heat:
                     inside.append((mm, place))
             elif cover == 'open':
                 beside.append((mm, place))
-            elif id(q) in special:
+            elif mm < 0.095:
+                covered.append((mm, place))
+            if mm >= 0 and cover != 'open' and id(q) in special:
                 close.setdefault((f['lib'].split(':')[-1], q['num']), []).append((mm, ref, x, y))
     say = lambda found: ', '.join(place for _, place in sorted(found)[:8]) + (' ...' if len(found) > 8 else '')
     if inside:
         yield 'odd', 'wick', 'in_pads', f'a via\'s hole in the opening of small pads ({len(inside)}: {say(inside)}), and the design doesn\'t say that it is filled and capped: the solder runs into it. Does the order ask the fab for that?'
     if beside:
         yield 'odd', 'wick', 'beside_pads', f'a via without mask over it within 0.15 mm of a pad\'s opening ({len(beside)}: {say(beside)}; nearest {min(beside)[0]:.2f} mm): the solder can run into it'
+    if covered:
+        yield 'odd', 'wick', 'thin_mask', (f'less than 0.1 mm between a pad\'s opening and the hole of a via under mask ({len(covered)}: {", ".join(f"{place} {abs(mm):.2f}" for mm, place in sorted(covered)[:8])}'
+                                           f'{" ..." if len(covered) > 8 else ""}): most fabs can\'t hold so narrow a strip of mask, and without it the solder runs into the hole')
     for (lib, num), found in close.items():
         mm, ref, x, y = min(found)
         yield 'number', 'wick', ref, (f'{lib} pad {num}, whose paste is not the usual: only {mm:.2f} mm of mask between its opening and the hole of a via, at {x:g},{y:g}'

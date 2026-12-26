@@ -156,11 +156,45 @@ class Design:
             v = said.get('volts', volts_in(net))
             if v is not None and not is_ground(net) and ('volts' in said or self.feeds(net)):
                 self.volts[net] = v
+        self.rails = self.links()
+        for net, rail in self.rails.items():  # what the name of one of them says holds for all, unless two say different things
+            found = {self.volts[n] for n in rail if n in self.volts}
+            if net not in self.volts and len(found) == 1:
+                self.volts[net] = found.pop()
         self.pads = {}
         if self.board:
             for ref, f in self.board['footprints'].items():
                 for q in f['pads']:
                     self.pads.setdefault((ref, q['num']), []).append(q)
+
+    def links(self):
+        """{net: [nets that are one supply with it, itself too]} for supplies in several pieces: joined by 0 ohm (up to 1), beads and fuses. A pin tied to
+        a supply that way is no piece of it: a piece has a supply pin or a capacitor to ground. Nor is what a regulator gives by its pin alone,
+        without a chip that takes its supply there."""
+        group = {}
+        for ref, p in self.parts.items():
+            ends = [q['net'] for q in p['pins']]
+            if p['dnp'] or len(ends) != 2 or not all(ends) or any(map(is_ground, ends)) or not (p['kind'] in ('FB', 'F') or p['kind'] == 'R' and (r := ohms(p['value'])) is not None and r <= 1):
+                continue
+            one, two = (group.get(n, {n}) for n in ends)
+            for n in (both := one | two):
+                group[n] = both
+        rails = {}
+        for net, nets in group.items():
+            pieces = [n for n in nets if any(q['type'] in ('power_input', 'power_output') for _, q in self.nets[n]) or
+                      not ABOUT.search(last(n)) and any(far and is_ground(far) for _, _, far in self.capacitors(n))]
+            on = [(r, q['type']) for n in pieces for r, q in self.nets[n]]
+            if net in pieces and (any(self.named(n) for n in pieces) or any(k == 'power_output' and any(j == 'power_input' and s != r for s, j in on) for r, k in on)):
+                rails[net] = sorted(pieces, key=lambda n: (n.startswith('Net-('), n not in self.volts, len(last(n)), n))
+        return rails
+
+    def piece(self, net):
+        """The first net of the supply that this one is a piece of: the one to call it by."""
+        return self.rails.get(net, [net])[0]
+
+    def said(self, net):
+        """What the person said of a supply, by the name of any piece of it."""
+        return next((s for n in [net, *self.rails.get(net, [])] if (s := self.supplies.get(n) or self.supplies.get(last(n)))), {})
 
     def feeds(self, net):
         """Whether a net with volts in its name is a supply, and no signal of that level (SCL_1V8): it begins with them or with a word for a supply,
@@ -169,7 +203,10 @@ class Design:
             q['type'] in ('power_input', 'power_output') or self.parts[r]['kind'] == 'C' and len(self.parts[r]['pins']) == 2 and is_ground(self.other(r, net) or '') for r, q in self.nets[net])
 
     def supply(self, net):
-        """Named like a supply, or wired to at least two supply pins."""
+        """Named like a supply, wired to at least two supply pins, or one with such a net."""
+        return net in self.rails or self.named(net)
+
+    def named(self, net):
         return bool(net) and not is_ground(net) and not ABOUT.search(last(net)) and (net in self.volts or volts_in(net) is None and not net.startswith('Net-(') and bool(SUPPLY.search(last(net))) or
                                                      sum(q['type'] == 'power_input' for _, q in self.nets.get(net, [])) > 2)
 

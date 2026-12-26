@@ -161,6 +161,29 @@ def compare_typed(part, path):
     return [f'{right} of {len(want)} pins agree with what was typed', *lines]
 
 
+PINS = re.compile(r'\b(?:pin|terminal|lead|ball)s?\s*(?:&\s*\w+\s*)?(?:config|descr|func|assign|defin|connect|out\b|name)|pinning|pin-?out', re.I)
+
+
+def unread(texts, pdf):
+    """Where to look when no page has the names as text: pages that speak of pins, best those that hold a picture of more than 15 cm²"""
+    speaks = [i for i, t in enumerate(texts, 1) if PINS.search(t) and len(re.findall(r'\.{5,}\s*\d+\s*$', t, re.M)) < 4]  # no table of contents
+    listed = subprocess.run(['pdfimages', '-list', pdf], capture_output=True, text=True).stdout if os.path.isfile(pdf) else ''
+    pictures = set()
+    for w in map(str.split, listed.split('\n')[2:]):
+        if len(w) > 13 and w[2] == 'image' and all(n.isdigit() and int(n) for n in (w[0], w[3], w[4], w[12], w[13])) and int(w[3]) / int(w[12]) * int(w[4]) / int(w[13]) > 2.3:
+            pictures.add(int(w[0]))
+    both = [i for i in speaks if i in pictures]
+    pages_of = lambda found: ', '.join(map(str, found[:6])) + (' ...' if len(found) > 6 else '')
+    if both:
+        said, first = f'the pin tables of this sheet are pictures, as it seems: look at page {pages_of(both)}', both[0]
+    elif speaks:
+        said, first = f'no table with these pin names as text; page {pages_of(speaks)} speaks of pins, perhaps by a drawing: look there', speaks[0]
+    else:
+        said, first = f'no table with these pin names in {len(texts)} pages, and none that speaks of pins: ' + (
+            f'they may be in a large picture, on page {pages_of(sorted(pictures))}' if pictures else 'a drawing without words, or not the right sheet'), min(pictures, default='PAGE')
+    return f'{said} (pdftoppm -r 110 -f {first} -l {first} -png {pdf} OUT), then type what stands there and give it with --typed'
+
+
 def compare(part, path, only=None, column=None):
     """Lines that say how the pins of `part` (as in design.py) compare with the data sheet at `path`; `only`: page numbers to look at;
     `column`: which of the table's number columns is the package, from 1."""
@@ -183,7 +206,7 @@ def compare(part, path, only=None, column=None):
         if hit or only and table:
             score[i] = (len(hit), table)
     if not score:
-        return [f'no table with these pin names in {len(texts)} pages: look at the pinout yourself, as a picture (pdftoppm -r 110 -f PAGE -l PAGE -png {pdf} OUT)']
+        return [unread(texts, pdf)]
     best = max(n for n, _ in score.values())
     use = sorted(score)
     # A table that goes on over the next page: its pages stand together. Of several, the group with most of the names
@@ -196,7 +219,7 @@ def compare(part, path, only=None, column=None):
     if not only:
         use = max(groups, key=lambda g: (sum(score[i][0] for i in g), -g[0]))
         if best < 2:
-            return [f'no table with these pin names in {len(texts)} pages: look at the pinout yourself, as a picture (pdftoppm -r 110 -f PAGE -l PAGE -png {pdf} OUT)']
+            return [unread(texts, pdf)]
     table = [(i, *row) for i in use for row in score[i][1]]
     # Columns: one for each package. The one that agrees with the symbol most is the package drawn; what agrees only elsewhere is told
     columns = collections.Counter()

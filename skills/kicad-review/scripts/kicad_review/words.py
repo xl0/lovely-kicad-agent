@@ -125,17 +125,20 @@ def copper(d, net):
 
 def supplies(d):
     lines = []
-    for net in sorted((n for n in d.nets if d.supply(n)), key=lambda n: -len(d.nets[n])):
+    size = collections.Counter()
+    for n in d.nets:
+        size[d.piece(n)] += len(d.nets[n])
+    for net in sorted((n for n in d.nets if d.supply(n)), key=lambda n: (-size[d.piece(n)], d.rails.get(n, [n]).index(n))):  # the pieces of one together
         on = d.nets[net]
         loads = by_ref({r for r, q in on if q['type'] == 'power_input' or d.parts[r]['kind'] in ('U', 'IC')})
         # what may feed it or is fed through it
         ways = [f'{r} {value(d.parts[r])}' + (f'>{last(d.other(r, net))}' if d.other(r, net) else f' pin {q["num"]} {q["name"]}')
-                for r, q in on if q['type'] == 'power_output' or d.parts[r]['kind'] not in ('U', 'IC', 'C', 'R', 'TP', 'H') or
+                for r, q in on if q['type'] == 'power_output' or r not in loads and d.parts[r]['kind'] not in ('U', 'IC', 'C', 'R', 'TP', 'H') or
                 d.parts[r]['kind'] == 'R' and (ohms(d.parts[r]['value']) or 0) < 1 and not is_ground(d.other(r, net))]
         caps = collections.Counter(value(d.parts[c]) for c, _, far in d.capacitors(net) if far and is_ground(far))
         v = d.volts.get(net)
-        said = d.supplies.get(net) or d.supplies.get(last(net)) or {}
-        lines.append(f'{net.replace("{slash}", "/")} {f"{v:g} V" if v is not None else "(volts not known)"}' + (f', {said["amps"]:g} A said' if 'amps' in said else ''))
+        said, first = d.said(net), d.piece(net)
+        lines.append(f'{net.replace("{slash}", "/")} {f"{v:g} V" if v is not None else "(volts not known)"}' + (f', one supply with {last(first)}' if net != first else '') + (f', {said["amps"]:g} A said' if 'amps' in said else ''))
         lines += [f'  {k}: {t}' for k, t in (('comes and goes by', ', '.join(dict.fromkeys(ways[:20])) + (f' and {len(ways) - 20} more' if len(ways) > 20 else '')),
                                              ('chips', ' '.join(loads[:40])), ('capacitors to ground', ', '.join(f'{n}x {c}' for c, n in caps.items())),
                                              ('board', copper(d, net))) if t]

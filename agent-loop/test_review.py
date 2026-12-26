@@ -253,9 +253,14 @@ def making():
     check('pads all alike', not all_told(design_of(foot(pads=edge)), 'paste'))
 
     row = lambda mm, cover: design_of(foot(pads=[solder('1', '/a', 0, 0, via=[mm, 0.5, 0, cover]), solder('2', 'GND', 2, 0)]))
-    for mm, cover, says in ((-0.2, 'open', 'in_pads'), (-0.2, 'tented', 'in_pads'), (-0.2, 'filled', None), (0.1, 'open', 'beside_pads'), (0.1, 'tented', None), (0.3, 'open', None)):
+    for mm, cover, says in ((-0.2, 'open', 'in_pads'), (-0.2, 'tented', 'in_pads'), (-0.2, 'filled', None), (0.1, 'open', 'beside_pads'), (0.12, 'tented', None), (0.05, 'tented', 'thin_mask'), (0.05, 'filled', None), (0.3, 'open', None)):
         got = all_told(row(mm, cover), 'wick')
         check(f'via {mm} mm from a pad\'s opening, {cover}', [i[2][0] for i in got] == ([says] if says else []), got)
+    for name, more in (('by the board', {}), ('by the schematic', None)):
+        feet = foot(middles=off, dnp=more is not None, pads=[*edge, solder('9', 'GND', 0, 0, (3, 3), 9.0, 0), solder('10', '/a', 1, 1, via=[-0.2, 0, 0, 'open'])])
+        d = design_of(feet, 'U1 X | 1=/a 2=GND' + (' | dnp=1' if more is None else ''))
+        check(f'not fitted {name}: no paste, via or origin line', not any(all_told(d, n) for n in ('paste', 'wick', 'origin')), checks.run(d))
+    check('via under the heat pad of a small chip', not all_told(design_of(foot(pads=[*edge, solder('9', 'GND', 0, 0, (1.5, 1.5), 2.2, 1.3, via=[-1, 0, 0, 'tented'])])), 'wick', 'odd'))
     check('via under a large pad', not all_told(qfn(5.4, via=[-1, 0, 0, 'tented']), 'wick'))
     got = all_told(qfn(5.4, via=[0.1, 1, 0, 'tented']), 'wick')
     check('covered via close to a pad with its own share of paste: a number', [i[0] for i in got] == ['number'], got)
@@ -293,6 +298,25 @@ def screws():
     check('ground around a hole that is on another net', told(hole({'GND': 1.5}, net='CHASSIS'), 'head'))
     check('screw by the size of the hole', told(hole({'/a': 2.7}, 'MountingHole_3.2mm', 3.2), 'head') and not told(hole({'/a': 2.8}, 'MountingHole_3.2mm', 3.2), 'head'))
     check('a hole for a pin: not told', not told(hole({'/a': 1.1}, 'MountingHole_2mm', 2.0, value='pin 2.0'), 'head'))
+
+
+def rails():
+    """A supply in pieces: joined by 0 ohm, beads, fuses."""
+    from kicad_review import __main__ as cli
+    feed = ['U1 REG | 1:IN:power_input=VIN 2:GND=GND 3:OUT:power_output=Net-(U1-OUT)', 'U2 X | 1:VDD:power_input=/rail 2:GND=GND', 'C1 1u | 1=/rail 2=GND']
+    d = made(*feed, 'R1 0 | 1=Net-(U1-OUT) 2=/rail')
+    asked = '\n'.join(cli.open_questions(d, {}))
+    check('rail behind 0 ohm is a supply', d.supply('/rail') and d.supply('Net-(U1-OUT)') and d.piece('Net-(U1-OUT)') == '/rail', d.rails)
+    check('asked for once, by its name', 'volts of: VIN, rail ' in asked and 'Net-(' not in asked, asked)
+    text = words.text(d)['design.txt']
+    check('dump: its pieces together', 'Net-(U1-OUT) (volts not known), one supply with rail' in text and 'U2 X pin' not in text, text)
+    check('through 100 ohm it is none', not made(*feed, 'R1 100 | 1=Net-(U1-OUT) 2=/rail').rails)
+    check('nor through a link that is not fitted', not made(*feed, 'R1 0 | 1=Net-(U1-OUT) 2=/rail | dnp=1').rails)
+    d = made('U2 X | 1:VDD:power_input=/chip 2:EN:input=/en', 'FB1 600R | 1=+3V3 2=/chip', 'C1 1u | 1=/chip 2=GND', 'C2 1u | 1=+3V3 2=GND', 'R2 0 | 1=+3V3 2=/en', 'C3 1n | 1=/en 2=GND')
+    check('volts go through a bead', d.volts.get('/chip') == 3.3, d.volts)
+    check('an enable tied to a supply is no piece of it', not d.supply('/en') and '/en' not in d.volts, d.rails)
+    d = made('R1 0 | 1=+5V 2=/x', 'R2 0 | 1=+3V3 2=/x', 'C1 1u | 1=/x 2=GND', 'C2 1u | 1=+5V 2=GND', 'C3 1u | 1=+3V3 2=GND')
+    check('a net between two supplies has no volts', '/x' not in d.volts and d.volts['+5V'] == 5 and d.volts['+3V3'] == 3.3, d.volts)
 
 
 def shared():
@@ -440,6 +464,17 @@ def tables():
         f.flush()
         got = of({'1': 'FOO', '2': 'BAR', '3': 'BAZ'})
         check('pins: another part\'s data sheet', 'no table' in got[0], got)
+        # a sheet whose tables are pictures: which page to look at
+        pages = ['Contents\n' + 'Pin Configuration ........ 3\n' * 5, 'Features', 'Pin Functions', 'Terminal Functions']
+        listed = 'page num type\n----\n' + ''.join(f'{p} 0 image {w} {h} rgb 3 8 jpeg no 9 0 {ppi} {ppi} 9K 9%\n' for p, w, h, ppi in ((2, 900, 900, 150), (3, 900, 600, 150), (4, 60, 60, 300)))
+        real, pins.subprocess.run = subprocess.run, lambda *a, **_: subprocess.CompletedProcess(a, 0, listed, '')
+        try:
+            got = pins.unread(pages, f.name)
+            check('pins: tables that are pictures', 'are pictures' in got and 'look at page 3 (' in got and '-f 3 -l 3' in got, got)
+            check('pins: a drawing instead of a table', 'page 4 speaks of pins' in pins.unread(['', '', '', pages[3]], f.name))
+            check('pins: nothing on pins', 'large picture, on page 2, 3 (' in pins.unread(['', 'x', 'y'], f.name), pins.unread(['', 'x', 'y'], f.name))
+        finally:
+            pins.subprocess.run = real
 
 
 # ---- KiCad's demos ----
@@ -555,7 +590,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument('--demo', nargs='*', metavar='NAME')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), screws(), shared(), outside(), accepted(), tables()
+    reading(), cases(), on_board(), making(), screws(), rails(), shared(), outside(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))
