@@ -90,6 +90,7 @@ one block; for the next one read it again or give its reference.
         e.move('R3', by=(0, -2.54))
     EOF
     kc rename SDA I2C_SDA    # a net: its labels on every sheet, and the board if nothing else waits to go there
+    kc annotate              # numbers for all that is still `R?`, as in the other uses of a sheet that is used several times
     kc sync --dry            # what "Update PCB from Schematic" would do; without --dry: does it, lists what is to be placed
     kc update                # parts that are not as in their libraries any more, and what an update would change; `kc update U1 'C*'`, `--all`: does it
     kc py <<'EOF'

@@ -1,7 +1,7 @@
 # Editing the schematic
 
 A point is `'U2.1'` or `'U2.VDD'` (a pin), a pin object, or `(x, y)` in mm. Pins sit on a 1.27 mm grid: keep to it.
-One block works on one sheet: `sheet=` (page number, name or path), else that of the first pin or part it mentions.
+One block works on one sheet: `sheet=` (page number, name or path; refused if several have it), else that of the first pin or part it mentions.
 
     with sch.edit('What it does', sheet=2) as e:
         p = e.place('Device:R', at='U2.3', by=(7.62, 0), pin=1, angle=90, value='10k', footprint='...', LCSC='C25804')
@@ -33,10 +33,9 @@ One block works on one sheet: `sheet=` (page number, name or path), else that of
 - Pins that touch are joined, and so is a pin or a wire's end on a wire. Two wires that only cross are not. Junctions come and go
   by themselves; the no-connect of a pin goes when it gets a wire, label, power symbol or a new part's pin.
 - A stub leads out of the pin, and `power` points that way: ground stands upright only at a pin that points down. Elsewhere wire
-  the pin to an (x, y) and put it there.
-- A sheet used twice is one drawing: an edit on it changes both, parts and nets. Only `variant=` and references are for the one
-  use. A part placed there is `U?` on the other: `place` names those, give each a free one in a block of its own:
-  `e.set(next(p for p in sch.parts('3') if p.ref == 'U?'), new_ref='U7')`, with the page number or name of that use.
+  the pin to an (x, y) and put it there. `power('PWR_FLAG', ...)` hides its words: they would lie on the labels beside it.
+- A sheet file used several times is one drawing: an edit on it changes all uses, parts and nets. Only `variant=` and references are for
+  the one use. A part placed there is `U?` in the others until they are numbered, below.
 - Design variants: without `variant=`, `set` changes the default one, also while the person sees another (`kc status` tells). One
   with a value of its own keeps it: `set`, `kc describe` and `kc parts` name those. If it is not clear which they mean, ask.
 - Not done here: buses, new design variants, what a variant sets on a whole sheet, new projects. Ask the person. New sheets and
@@ -65,6 +64,17 @@ Look at the neighbours first (`kc look --sch U2`) and do as they do; take the fo
 
 A library symbol that changed after it was placed (`lib_symbol_mismatch` in `kc erc`): `kc update U1`, [board.md](board.md), From the libraries.
 
+## Numbers for parts
+
+`place` numbers a part in the use of the sheet that it is placed in. What has no number (`R?`) in some use gets one, power symbols too, by
+
+    kc annotate [SHEET ...] [--dry]     # the next free numbers, page by page
+    kc annotate --by-use                # C314 in the third use of a sheet file is what C14 is in the numbered one; --by-use 1000: C3014
+    sch.annotate(3, 'mic4', by_use=100, dry=False)     # the same in a script
+
+A number that is there never changes. The units of a part stay together, in each use as in the numbered one. With `--by-use` a number that is taken
+gives way to the next free one of its hundred: for C101, C201, ... all along, run it before anything on that sheet has a number (`ref='C?'`).
+
 ## Names of nets
 
 `kc rename OLD NEW` does all of it: labels on every sheet, sheet pins, the board. In a block: `e.rename_net('SDA', 'I2C_SDA')`,
@@ -89,8 +99,10 @@ A box with pins, saved into a library of the project (made, with its row in the 
 A pin is `'NAME'`, `'NAME=NUMBER'`, `'NAME:TYPE'` or `'NAME=NUMBER:TYPE'`; the type is `input output bidirectional tristate passive free
 unspecified power_in power_out open_collector open_emitter no_connect` (`passive` if left out). Unnumbered pins are numbered 1, 2, ... in the
 order left, right, top, bottom, skipping numbers given: **it prints each pin with its number, check them against the footprint's pads.** The body
-is sized for the names, its pins 2.54 apart and 2.54 long, on the grid, with fields above and below as in KiCad's own libraries. Several units,
-other shapes, or a drawing: the raw way below, from a stock symbol or from nothing; both are saved with `session.client.save_library_symbol(s)`.
+is sized for the names, its pins 2.54 apart and 2.54 long, on the grid, with fields above and below as in KiCad's own libraries. Several units, a box
+for each: `units=[dict(name='Bank 0', left=[...], right=[...]), dict(name='Power', top=[...]), ...]` in place of the sides. Placed one by one, with one number:
+`u = e.place('mine:FPGA', at=...)`, then `e.place('mine:FPGA', at=..., unit=2, ref=u.ref)`, also on another sheet, in a block of its own. Other
+shapes, or a drawing: the raw way below, from a stock symbol or from nothing; both are saved with `session.client.save_library_symbol(s)`.
 
 A hidden power pin (`pin.visible = False`) **joins the global net of its own name**, whatever is drawn to it: a buffer's supply became `VDD`.
 Keep every pin visible; if one must be hidden, check `kc nets` after placing. From nothing, set what a stock symbol has (look at one:
@@ -116,7 +128,8 @@ A stock symbol with a pin of another type (two microphones on one data line: `EP
 
 ## New sheets
 
-A sheet is a sheet symbol; the file is made when the schematic is saved. Its page number is the next free one.
+A sheet is a sheet symbol; the file is made when the schematic is saved. Its page number is the next free one. With the file name of a sheet that is
+there it is another use of that. Sheets inside of it, and those that a person numbered twice, get a number of their own by `kc annotate --pages`.
 
     from kipy.schematic_types import SheetPin, SheetSymbol
     from kipy.proto.schematic.schematic_types_pb2 import SheetSide
@@ -125,8 +138,7 @@ A sheet is a sheet symbol; the file is made when the schematic is saved. Its pag
     sheet.position, sheet.size = vec((20.32, 20.32)), vec((25.4, 12.7))
     sheet.name_field.text.value, sheet.filename_field.text.value = 'Power', 'power.kicad_sch'
     with sch.edit('A sheet') as e: e.create(sheet)
-    page = next(n for n, name, *_ in sch.sheets() if name == 'Power')
-    with sch.edit('Its parts', sheet=int(page)) as e:               # parts, wires and labels as on any sheet
+    with sch.edit('Its parts', sheet='Power') as e:            # parts, wires and labels as on any sheet
         r = e.place('Device:R', at=(50.8, 50.8))
         e.label('IN', r.pin(1), kind='hierarchical', stub=2.54)     # the sheet's own side of a connection
 

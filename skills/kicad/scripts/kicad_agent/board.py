@@ -162,9 +162,16 @@ class Board(Document):
     name = 'board'
 
     def parts(self):
-        return sorted(map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
+        found = sorted(map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
+        self._known = {p.ref: p.item.id for p in reversed(found)}  # of two the first, as `part` takes it
+        return found
 
     def part(self, ref):
+        if ref in self._known:
+            with contextlib.suppress(ApiError):  # it is gone
+                p = Footprint(self.api.get_items_by_id([self._known[ref]])[0])
+                if p.ref == ref:
+                    return p
         for p in self.parts():
             if p.ref == ref:
                 return p

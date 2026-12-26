@@ -77,7 +77,9 @@
   `kc update` (`update.py`) asks KiCad twice: a dry run for what would change, then an edit with the parts named that do. Whose update changes nets
   the answer does not say if no pin of it moves: more dry runs, one for each library symbol, find that out (`changing_nets`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
-  (`schematic.sheet_key`): a sheet used twice has the same ids twice. A part's own values are those of the
+  (`schematic.sheet_key`): a sheet used twice has the same ids twice, and `Edit.updated` one item once for each use.
+  `part(REF)` remembers only which id a reference has (`Document._known`) and reads that item anew at each call: no counter
+  tells of changes in a schematic without a window. A part's own values are those of the
   default design variant, whichever is shown; jobs always get a variant's name, as KiCad's do not agree on what none means
   (`export.pick_variant`). `set` writes all units of a part, KiCad's API only the one.
   A KiCad without a window gets library tables of its own if the person's settings have none.

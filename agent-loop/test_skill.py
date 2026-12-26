@@ -161,6 +161,75 @@ with sch.edit('One') as e: e.set('R201', variant='Lite', dnp=True)
 print(*(f'{p.ref} {p.value} {p.variants()}' for p in sch.parts() if p.ref in ('R201', 'R301')))
 '''
 # A part placed on it shows on both uses, and is numbered in each
+# A sheet file used three times, made in one block, with two sheets in it: page numbers, numbers for the parts of each use
+USED_MORE = '''
+from kipy.schematic_types import SheetSymbol
+from kicad_agent.schematic import vec
+def sheet(name, file, at):
+    y = SheetSymbol()
+    y.position, y.size = vec(at), vec((25.4, 12.7))
+    y.name_field.text.value, y.filename_field.text.value = name, file
+    return y
+session.symbol('mine:FPGA', units=[dict(name='Bank 0', left=['A=H1:input', 'B:input'], right=['Q']), dict(left=['C:input']), dict(top=['VDD:power_in'])])
+with sch.edit('Three', sheet=1) as e:
+    for i in range(3): e.create(sheet(f'mic{i}', 'mic.kicad_sch', (20.32 + 38.1 * i, 20.32)))
+print('pages', [n for n, name, *_ in sch.sheets() if name.startswith('mic')])
+with sch.edit('In it', sheet='mic0') as e:
+    for i in range(2): e.create(sheet(f'leaf{i}', 'leaf.kicad_sch', (20.32 + 38.1 * i, 120.65)))
+print('paths', [path for *_, path, _ in sch.sheets() if 'leaf' in path])
+with sch.edit('Parts', sheet='mic0') as e:
+    u = e.place('mine:FPGA', at=(50.8, 50.8), ref='U41')
+    for i in range(2): e.place('Device:C', at=(50.8 + 12.7 * i, 101.6), ref=f'C4{i + 1}')
+    flag = e.power('PWR_FLAG', (152.4, 101.6))
+with sch.edit('Second unit, on a sheet inside', sheet='/mic0/leaf0/') as e: e.place('mine:FPGA', at=(50.8, 50.8), unit=2, ref=u.ref)
+print('flag', [(p.item.value_field.visible, p.item.reference_field.visible) for p in sch.parts('mic0', power=True) if 'PWR_FLAG' in p.lib])
+'''
+PAGE_TWICE = '''
+y, = [y for y in sch.api.get_sheet_symbols() if y.name_field.text.value == 'mic2']
+y.page_number = '2'
+with sch.edit('A person did that') as e: e.update(y)
+'''
+THEIRS_NUMBER = "with sch.edit('Theirs', sheet='mic1') as e: e.set(next(p for p in sch.parts('mic1') if p.ref == 'C?'), new_ref='C77')"
+# `part` reads one item, not all; and never shows an old state: after an edit of ours, one past the skill, a new reference, a deletion
+ONE_PART = '''
+from kicad_agent.session import Problem
+reads = []
+def counted(document, name):
+    ask = getattr(type(document.api), name)
+    def asked(self, *a, **k):
+        reads.append(name)
+        return ask(self, *a, **k)
+    setattr(type(document.api), name, asked)
+counted(sch, 'get_symbols'); counted(pcb, 'get_footprints')
+pages = len(sch.sheets())
+for p in pcb.parts()[:10]: assert pcb.part(p.ref).item.id == p.item.id and pcb.part(p.ref).at == p.at
+for p in sch.parts()[:10]: assert sch.part(p.ref).ref == p.ref and sch.pin(f'{p.ref}.1').at == p.pin('1').at
+print('reads of all', reads.count('get_footprints'), reads.count('get_symbols') / pages)
+def ref_of(document, ref):
+    try: return document.part(ref).ref
+    except Problem as e: return str(e).split(' (')[0]
+sch.part('R201').item.value = 'never sent'
+print('A', sch.part('R201').value != 'never sent', sch.part('R301').sheet.name)
+with sch.edit('Ours') as e: e.set('R201', value='11K')
+print('B', sch.part('R201').value, sch.part('R301').value)
+q = sch.part('R201'); q.item.value = '12K'; sch.api.for_sheet(q.sheet).update_items([q.item])
+print('C', sch.part('R201').value)
+with sch.edit('Other name') as e: e.set('R201', new_ref='R299')
+print('D', ref_of(sch, 'R201'), sch.part('R299').value)
+with sch.edit('Back') as e: e.set('R299', new_ref='R201')
+f = pcb.part('R201'); at = f.at
+with pcb.edit('Move') as e: e.move('R201', by=(1, 0))
+print('E', round(pcb.part('R201').at[0] - at[0], 3))
+f = pcb.part('R201'); f.item.reference_field.text.value = 'R298'; pcb.api.update_items([f.item])
+print('F', ref_of(pcb, 'R201'), ref_of(pcb, 'R298'))
+pcb.api.remove_items([pcb.part('R298').item])
+print('G', ref_of(pcb, 'R298'))
+'''
+NO_NUMBER = '''
+with sch.edit('Not numbered', sheet='mic0') as e:
+    for i in range(2): e.place('Device:L', at=(50.8 + 12.7 * i, 152.4), ref='L?')
+'''
+NUMBERS = "print(' '.join(sorted(f'{p.ref}.{p.unit}:{p.sheet.path.path_human_readable}' for p in sch.parts() if p.sheet.name[:3] in ('mic', 'lea'))))"
 NUMBERED = '''
 with sch.edit('Place', sheet='ampli_ht_vertical') as e: e.place('Device:LED', (254, 50.8), ref='D209')
 with sch.edit('Number') as e: e.set(next(p for p in sch.parts('ampli_ht_horizontal') if p.ref == 'D?'), new_ref='D309')
@@ -1156,7 +1225,7 @@ def sheet_twice(out):
         run.says('as the netlist says', run.kc('nets', '*DRIVE'), '/ampli_ht_vertical/DRIVE: P201.1 R201.2', '/ampli_ht_horizontal/DRIVE: P301.1 R301.2')
         run.says('a part of one use is edited in both', run.kc('py', stdin=USES), "R201 2K [\"'Lite': DNP\"] R301 2K []")
         run.says('a part placed in one use is numbered in both', run.kc('py', stdin=NUMBERED),
-                 "D? LED on page 3 'ampli_ht_horizontal', another use of this sheet: it still needs a reference there",
+                 "no numbers yet for 1 of these parts in 1 uses of this sheet, on page 3 'ampli_ht_horizontal': `kc annotate`",
                  'D209:ampli_ht_vertical D309:ampli_ht_horizontal')
         for ref, theirs in ('R201', '7K'), ('R301', '8K'):
             r = run.kc('py', code=1, stdin=MEANWHILE.replace('REF', ref).replace('THEIRS', theirs)) + run.kc('parts', 'R201', 'R301')
@@ -1164,6 +1233,41 @@ def sheet_twice(out):
         r = run.kc('py', stdin=NAMED)
         run.check('of two uses of a symbol the changed one is named', r.count('R301 was changed in the editor') == 2 and 'R201' not in r, r)
         run.says('a net named by a power symbol keeps its name', run.kc('rename', 'GND', 'EARTH', code=1), 'no label spells')
+        run.says('one part is read, not all, and as it is now', run.kc('py', stdin=ONE_PART), 'reads of all 1 1.0', 'A True ampli_ht_horizontal', 'B 11K 11K', 'C 12K',
+                 'D no R201 in the schematic 12K', 'E 1.0', 'F no R201 on the board R298', 'G no R298 on the board')
+        r = run.kc('py', stdin=USED_MORE)
+        run.says('sheets made in one block have page numbers of their own', r, "pages ['4', '5', '6']")
+        run.says('a new sheet goes to the sheet of its block', r, "'/mic0/leaf0/'", "'/mic2/leaf1/'")
+        run.says('the uses without a page number are told', r, '4 sheets have no page number')
+        run.says('a symbol with units', r, "unit 1 'Bank 0', body", 'H1=A (input) left', '1=B (input) left', 'unit 3, body', '4=VDD (power_input) top')
+        run.says('of which each pin is told with its unit', run.kc('describe', 'mine:FPGA'), '3 units', 'pin 3=C (input) at -5.08,0, unit 2')
+        run.says('the words of a flag are hidden', r, 'flag [(False, False)]')
+        run.kc('py', stdin=PAGE_TWICE)
+        run.says('a page number that two sheets have is refused, with their names', run.kc('py', code=1, stdin="with sch.edit('Which?', sheet=2) as e: pass"),
+                 "2 sheets have the page number '2'", "'ampli_ht_vertical'", "'mic2'", '/mic2/')
+        run.says('so is such a name', run.kc('overlaps', '--sheet', 'leaf0', code=1), "3 sheets have the name 'leaf0'", '/mic1/leaf0/')
+        run.says('they get their own', run.kc('annotate', '--pages'), '/mic2/ is page', '(was 2, as another)', '/mic1/leaf0/ is page', '(had no number)')
+        run.says('and that was all', run.kc('annotate', '--pages'), 'each sheet has a page number of its own')
+        run.kc('py', stdin=THEIRS_NUMBER)
+        before = run.kc('py', stdin=NUMBERS)
+        run.says('a dry run says what would be', run.kc('annotate', '--by-use', '--dry'), 'would be:', "'mic2' (use 3 of 3 of mic.kicad_sch): C341-C342, U341, 1 power symbols")
+        run.check('and does nothing', before == run.kc('py', stdin=NUMBERS), before)
+        run.kc('annotate', 'mic1', '--by-use')
+        after = run.kc('py', stdin=NUMBERS)
+        run.check('a use alone is numbered, but for what has a number', {'C77.1:/mic1/', 'U241.1:/mic1/', 'U?.1:/mic2/', 'U?.2:/mic1/leaf0/'} < {*after.split()}
+                  and len({'C241.1:/mic1/', 'C242.1:/mic1/'} & {*after.split()}) == 1, after)
+        run.kc('annotate')
+        after = run.kc('py', stdin=NUMBERS)
+        run.check('then the rest, the units of a part together, also on other sheets', '?' not in after and {'U41.1:/mic0/', 'U41.2:/mic0/leaf0/', 'U241.2:/mic1/leaf0/'} < {*after.split()}
+                  and re.search(r'(U\d+)\.1:/mic2/', after)[1] == re.search(r'(U\d+)\.2:/mic2/leaf0/', after)[1], after)
+        refs = re.findall(r'(\S+)\.(\d+):(\S+)', after)
+        run.check('each number once', len({(r, u) for r, u, _ in refs}) == len(refs), after)
+        run.kc('py', stdin=NO_NUMBER)
+        run.says('ERC tells what has none', run.kc('erc', code=1), 'not annotated')
+        run.kc('annotate', '--by-use')
+        after = run.kc('py', stdin=NUMBERS)
+        run.check('by hundreds from the first use, if none has a number', {'L101.1:/mic0/', 'L102.1:/mic0/', 'L201.1:/mic1/', 'L302.1:/mic2/'} < {*after.split()}, after)
+        run.check('no annotation error is left', 'not annotated' not in (r := run.kc('erc', code=None)) and 'uplicate' not in r, r)
     finally:
         run.kc('stop', '--discard', code=None)
         shutil.rmtree(directory)

@@ -7,6 +7,7 @@ from kipy.board_types import ArcTrack, FootprintInstance, Track, Via, Zone
 from kipy.proto.board import board_rules_pb2
 from kipy.proto.common.types.base_types_pb2 import ElectricalPinType, RuleSeverity
 from kipy.proto.schematic import schematic_rules_pb2
+from kipy.schematic_types import SchematicPin
 
 from .board import layer_name
 from .pointing import editors
@@ -126,8 +127,9 @@ def symbol_lines(session, name):
                                                 f'footprints like {" ".join(p.footprint_filters)}' if p.footprint_filters else '',
                                                 f'{p.unit_count} units' if p.unit_count > 1 else ''])))
     lines += [f'  pin {q.number}{"=" + q.name if q.name not in ("", "~", q.number) else ""} '
-              f'({ElectricalPinType.Name(q.electrical_type)[4:].lower()}) at {mm(q.position)[0]:g},{mm(q.position)[1]:g}'
-              for q in sorted(s.pins, key=lambda q: natural(q.number))]
+              f'({ElectricalPinType.Name(q.electrical_type)[4:].lower()}) at {mm(q.position)[0]:g},{mm(q.position)[1]:g}' +
+              (f', unit {unit or "any"}' if p.unit_count > 1 else '')
+              for unit, q in sorted(((c.unit, c.item) for c in s.items if isinstance(c.item, SchematicPin)), key=lambda i: natural(i[1].number))]
     return lines
 
 

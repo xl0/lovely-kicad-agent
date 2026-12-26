@@ -1,15 +1,17 @@
 """The open schematic: parts, pins and nets, and small edits. Millimetres on the sheet, y down, as KiCad shows them."""
 import collections
+import contextlib
 import itertools
 import math
 import re
 import uuid
 
+from kipy.errors import ApiError
 from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType, PageOrientation, PageSize
 from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
-                                  SchematicLine, SchematicPin, SchematicSymbolInstance, SheetSymbol)
+                                  SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetSymbol)
 
 from .session import Document, Edit, Problem, describe
 
@@ -128,13 +130,19 @@ class Schematic(Document):
         return [(s.page_number, s.name, s.path.path_human_readable, s) for s in self.api.get_hierarchy()]
 
     def sheet(self, key=None):
-        """A sheet by page number, name or path; the only one if there is one."""
+        """A sheet by page number, name or path; the only one if there is one. Refused if several have that number or name."""
+        if isinstance(key, SheetInstance):
+            return key
         sheets = self.sheets()
         if key is None and len(sheets) == 1:
             return sheets[0][3]
-        for s in sheets:
-            if str(key) in s[:3]:
-                return s[3]
+        for i, what in enumerate(('page number', 'name', 'path')):
+            found = [s for s in sheets if s[i] == str(key)]
+            if len(found) == 1:
+                return found[0][3]
+            if found:
+                raise Problem(f'{len(found)} sheets have the {what} {str(key)!r}: ' + '; '.join(f'{n} {name!r}' for n, name, *_ in found) +
+                              '. By its path: ' + ' '.join(path for _, _, path, _ in found) + '; `kc annotate --pages` gives each its own number' * (not i))
         raise Problem(('which sheet?' if key is None else f'no sheet {key!r}:') + ' ' +
                       '; '.join(f'{n} {name!r}' for n, name, *_ in sheets))
 
@@ -143,19 +151,31 @@ class Schematic(Document):
         found = []
         for s in [self.sheet(sheet)] if sheet is not None else [s[3] for s in self.sheets()]:
             found += [Part(self, s, i) for i in self.api.for_sheet(s).get_symbols()]
-        return sorted((p for p in found if power or not p.power), key=lambda p: natural(p.ref) + [p.unit])
+        found.sort(key=lambda p: natural(p.ref) + [p.unit])
+        if sheet is None:
+            self._known = {}
+            for p in (p for p in found if not p.ref.endswith('?')):  # of which there may be hundreds
+                self._known.setdefault(p.ref, []).append((p.sheet, p.item.id, p.unit))
+        return [p for p in found if power or not p.power]
+
+    def _units(self, ref):
+        """The Parts of that reference, one for each unit"""
+        with contextlib.suppress(ApiError):  # one is gone
+            found = [Part(self, sheet, self.api.for_sheet(sheet).get_items_by_id([i])[0]) for sheet, i, _ in self._known.get(ref, ())]
+            if found and all((p.ref, p.unit) == (ref, k[2]) for p, k in zip(found, self._known[ref])):
+                return found
+        return [p for p in self.parts(power=True) if p.ref == ref]
 
     def part(self, ref):
         """By reference; of several units, the first (`U1` is unit 1; its other units through `parts`)."""
-        for p in self.parts(power=ref.startswith('#')):
-            if p.ref == ref:
-                return p
+        for p in self._units(ref):
+            return p
         raise Problem(f'no {ref} in the schematic')
 
     def pin(self, name):
         """`U1.3` or `U1.VDD`, whichever unit it is on."""
         ref, _, key = name.partition('.')
-        units = [p for p in self.parts(power=ref.startswith('#')) if p.ref == ref]
+        units = self._units(ref)
         if not units:
             raise Problem(f'no {ref} in the schematic')
         for u in units[:-1]:
@@ -224,6 +244,106 @@ class Schematic(Document):
                 return tuple(round(v, 2) for v in p)
         raise Problem(f'no free place of {width:g} x {height:g} mm on that sheet')
 
+    def annotate(self, *sheets, by_use=0, dry=False):
+        """Numbers for all that has none (`R?`), in every use of its sheet, on all sheets or on these; what has one keeps it. The next free ones,
+        page by page; `by_use=100` on sheets whose file is used several times: C314 in the third use is what C14, or C114, is in the numbered one.
+        Units that share a number in one use of a sheet share one in the others. Returns how many symbols got one."""
+        pages = sorted(self.sheets(), key=lambda s: natural(s[0]))
+        files = collections.defaultdict(list)
+        for *_, s in pages:
+            files[s.filename].append(sheet_key(s))
+        page = {sheet_key(s): i for i, (*_, s) in enumerate(pages)}
+        use = {k: (i + 1, len(keys)) for keys in files.values() for i, k in enumerate(keys) if len(keys) > 1}
+        every, chosen = self.parts(power=True), {sheet_key(self.sheet(s)) for s in sheets} or set(page)
+        of, units, taken = collections.defaultdict(dict), collections.defaultdict(list), set()  # {id: {sheet_key: Part}}, {reference: [Part]}
+        for p in every:
+            if not p.ref.endswith('?'):
+                of[p.item.id.value][sheet_key(p.sheet)] = p
+                units[p.ref].append(p)
+                taken.add(p.ref)
+        groups = {}  # what gets one number: [Part]
+        meant = {}  # the same: (the reference of the like in another use, a number that it has to take)
+        for p in sorted((p for p in every if p.ref.endswith('?') and sheet_key(p.sheet) in chosen), key=lambda p: (page[sheet_key(p.sheet)], p.at)):
+            here, several = sheet_key(p.sheet), p.item.definition.unit_count > 1
+            alike = lambda path: next((i for i, (a, b) in enumerate(zip(here[::-1], path[::-1])) if a != b), 0)  # so many sheets at the end are the same
+            there = max(of[p.item.id.value], key=alike, default=None)
+            twin = of[p.item.id.value][there] if there else None
+            key, given = (p.item.id.value, here), None
+            if several and twin:  # units may be on other sheets, below the same one: those are of this use, too
+                n = alike(there)
+                stem, its = here[:len(here) - n], there[:len(there) - n]
+                key = twin.ref, stem
+                given = next((q.ref for u in units[twin.ref] if sheet_key(u.sheet)[:len(its)] == its
+                              if (q := of[u.item.id.value].get(stem + sheet_key(u.sheet)[len(its):]))), None)
+            elif several:  # numbered nowhere: one of each unit to a part, as they lie
+                like = p.ref, p.lib, p.value, here
+                key = next((*like, i) for i in itertools.count() if p.unit not in [q.unit for q in groups.get((*like, i), ())])
+            groups.setdefault(key, []).append(p)
+            meant[key] = twin and twin.ref, meant.get(key, (0, None))[1] or given
+        new, later = {}, []
+
+        def number(prefix, first, end=math.inf):
+            """The next free reference from there on"""
+            for n in itertools.count(first):
+                if n >= end:
+                    raise Problem(f'more than {by_use - 1} {prefix} on a sheet: by_use=1000')
+                if (ref := f'{prefix}{n:0{4 if prefix.startswith("#") else 1}d}') not in taken:
+                    return ref
+        for key, parts in sorted(groups.items(), key=lambda g: (page[sheet_key(g[1][0].sheet)], natural(meant[g[0]][0] or ''))):
+            (twin, given), prefix, (k, _) = meant[key], parts[0].ref.rstrip('?'), use.get(sheet_key(parts[0].sheet), (0, 0))
+            if not given and by_use and k and not prefix.startswith('#'):
+                given = f'{prefix}{k * by_use + int(re.search("[0-9]*$", twin)[0] or 0) % by_use}' if twin else None
+                if not given or given in taken:  # after those that can have theirs
+                    later.append((key, prefix, k * by_use + 1, (k + 1) * by_use))
+                    continue
+            new[key] = given or number(prefix, 1)
+            taken.add(new[key])
+        for key, *what in later:
+            new[key] = number(*what)
+            taken.add(new[key])
+        told, scopes = collections.defaultdict(list), {}
+        for key, parts in groups.items():
+            for p in parts:
+                told[sheet_key(p.sheet)].append(new[key])
+        lines = []
+        for n, name, _, s in pages:
+            if refs := told.get(sheet_key(s)):
+                k, all_ = use.get(sheet_key(s), (0, 0))
+                power = sum(r.startswith('#') for r in refs)
+                lines.append(f'page {n} {name!r}' + f' (use {k} of {all_} of {s.filename})' * bool(k) + ': ' + ', '.join(
+                    [*spans({r for r in refs if not r.startswith('#')}), *[f'{power} power symbols'] * bool(power)]))
+        if not dry and new:
+            with Edit(self, 'Annotate') as e:
+                for key, parts in groups.items():
+                    for p in parts:
+                        p.item.reference = new[key]
+                        e.update(p.item, scopes.setdefault(sheet_key(p.sheet), self.api.for_sheet(p.sheet)))
+                e.changes += lines
+        else:
+            print('\n'.join(['would be:', *lines] if new else ['all have a number']))
+        return sum(map(len, groups.values()))
+
+    def number_pages(self, dry=False):
+        """A page number of its own for each sheet that has that of one before it, or none"""
+        pages, symbols, lines = self.sheets(), {k: ys[-1] for k, ys in self.above().items() if ys}, []
+        free = map(str, itertools.count(1))
+        with contextlib.nullcontext() if dry else Edit(self, 'Page numbers') as e:
+            seen, all_ = set(), {n for n, *_ in pages}
+            for n, name, path, s in sorted(pages, key=lambda p: sheet_key(p[3]) in symbols):  # those without a symbol, at the top, first: they keep theirs
+                if (n in seen or not n) and sheet_key(s) not in symbols:
+                    lines.append(f'{path} {name!r}, a sheet at the top, has no page number of its own: that only the person can change')
+                elif n in seen or not n:
+                    n = next(i for i in free if i not in all_)
+                    lines.append(f'{path} is page {n} ' + (f'(was {s.page_number}, as another)' if s.page_number else '(had no number)'))
+                    if not dry:
+                        y = symbols[sheet_key(s)]
+                        y.page_number = n
+                        e.update(y, self.api.for_sheet(next(t for *_, t in pages if sheet_key(t) == sheet_key(s)[:-1])))
+                seen.add(n)
+            if not dry:
+                e.changes += lines
+        return lines
+
     def edit(self, message, sheet=None):
         """with sch.edit('Add C9', sheet=2) as e: ... One undo step; see SchematicEdit."""
         return SchematicEdit(self, message, sheet)
@@ -232,6 +352,18 @@ class Schematic(Document):
         markers = self.api.run_erc()
         self.left_markers(bool(markers))
         return markers
+
+
+def spans(refs):
+    """['C1-C12', 'C14', 'R3']"""
+    out = []
+    for ref in sorted(refs, key=natural):
+        prefix, n = re.fullmatch(r'(.*?)(\d*)', ref).groups()
+        if out and n and out[-1][0] == prefix and int(n) == out[-1][2] + 1:
+            out[-1][2] += 1
+        else:
+            out.append([prefix, int(n or 0), int(n or 0)])
+    return [f'{p}{a or ""}' + f'-{p}{b}' * (b > a) for p, a, b in out]
 
 
 def sheet_key(sheet):
@@ -291,6 +423,13 @@ class SchematicEdit(Edit):
         if not hasattr(self, '_scope'):
             self._scope = self.document.api.for_sheet(self.sheet)
         return self._scope
+
+    def create(self, item, scope=None, say=True):
+        """Adds an item to the block's sheet; without one, to that in the editor, or without a window the root."""
+        if isinstance(item, SheetSymbol) and not item.page_number:  # KiCad counts before any of the block's sheets is there: all would get one number
+            taken = {n for n, *_ in self.document.sheets()} | {i.page_number for _, i in (*self.created, *self.new.values()) if isinstance(i, SheetSymbol)}
+            item.page_number = next(n for n in map(str, itertools.count(1)) if n not in taken)
+        return super().create(item, scope or (self.scope if self.sheet is not None else None), say)
 
     def _scope_of(self, part):
         if isinstance(part, Part) and (self.sheet is None or sheet_key(part.sheet) != sheet_key(self.sheet)):
@@ -489,7 +628,7 @@ class SchematicEdit(Edit):
 
     def power(self, net, at, stub=0, lib=None):
         """A power symbol (`power:GND`, or `lib`) at a point, or at the end of a stub out of a pin. Ground stands upright
-        under its point, a supply above; at a pin that points sideways it lies that way."""
+        under its point, a supply above; at a pin that points sideways it lies that way. The words of a PWR_FLAG are hidden."""
         p, out = self._stub(at, stub)
         lib = lib or f'power:{net}'
         pins = self.document.session.library_item(lib).pins
@@ -499,7 +638,10 @@ class SchematicEdit(Edit):
             angle = {(1, True): 90, (-1, True): 270, (1, False): 270, (-1, False): 90}[out[0], ground]
         elif out and (out[1] < 0) == ground:
             angle = 180
-        return self.place(lib, p, angle=angle, value=net)
+        part = self.place(lib, p, angle=angle, value=net)
+        if lib.endswith(':PWR_FLAG'):  # its shape says it all, its words lie on the labels beside it
+            part.item.value_field.visible = False
+        return part
 
     def label(self, net, at, stub=2.54, kind='local'):
         """A label on a point, or at the end of a stub out of a pin. kind: 'local' (this sheet), 'global', 'hierarchical'."""
@@ -754,10 +896,14 @@ class SchematicEdit(Edit):
                 and not (self._before[p] or 'unconnected-').startswith('unconnected-')]
         if lost:
             self.changes.append('no longer connected: ' + ', '.join(sorted(lost, key=natural)))
-        for p in self.document.parts() if self._placed else ():
-            if p.ref.endswith('?') and p.item.id.value in self._placed:
-                self.changes.append(f'{p.ref} {p.value} on page {p.sheet.page_number} {p.sheet.name!r}, another use of this sheet: '
-                                    'it still needs a reference there')
+        bare = [p for p in self.document.parts() if p.ref.endswith('?') and p.item.id.value in self._placed] if self._placed else ()
+        if bare:
+            there = {sheet_key(p.sheet): f'{p.sheet.page_number} {p.sheet.name!r}' for p in bare}
+            self.changes.append(f'no numbers yet for {len({p.item.id.value for p in bare})} of these parts in {len(there)} uses of this sheet, on page ' +
+                                ', '.join([*there.values()][:4]) + ' ...' * (len(there) > 4) + ': `kc annotate`, or as C314 in the third use `kc annotate --by-use`')
+        made = {i.id.value for _, i in self.new.values() if isinstance(i, SheetSymbol)}
+        if made and (lines := self.document.number_pages(dry=True)):
+            self.changes.append(f'! {len(lines)} sheets have no page number, or that of another: `kc annotate --pages` gives each its own')
         if self._placed or self._drawn:
             self.changes += self._lying()
 

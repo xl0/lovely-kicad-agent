@@ -551,6 +551,7 @@ class Document:
 
     def __init__(self, session, api):
         self.session, self.api = session, api
+        self._known = {}  # reference: where `part` finds it without reading all, a hint only: what is there is read each time
 
     def modified(self):
         return self.api.is_document_modified()
@@ -700,7 +701,7 @@ class Edit:
     def __init__(self, document, message):
         document.writable()
         self.document, self.message = document, message
-        self.created, self.updated, self.removed = [], {}, {}  # [(scope, item)], id: (scope, item), id: (scope, item)
+        self.created, self.updated, self.removed = [], {}, {}  # [(scope, item)], (id, id() of the scope): (scope, item), id: (scope, item)
         self.edits = []  # [(request, what to call with its response or None)]: those before these, in order
         self.touched = {}  # id() of an item: (scope, item) that the edits change
         self.new = {}  # the same: those they make
@@ -741,7 +742,7 @@ class Edit:
         if not any(item is i for _, i in self.created):
             scope = scope or self.document.api
             self._usable(item, scope)
-            self.updated[item.id.value] = (scope, item)
+            self.updated[item.id.value, id(scope)] = scope, item  # in each use of a sheet an item has the same id
         return item
 
     def delete(self, item, scope=None):
@@ -750,7 +751,7 @@ class Edit:
             self.created = [(s, i) for s, i in self.created if i is not item]
             return
         self._usable(item)
-        self.updated.pop(item.id.value, None)
+        self.updated = {k: v for k, v in self.updated.items() if k[0] != item.id.value}
         self.removed[item.id.value] = (scope or self.document.api, item)
 
     def relies_on(self, *what):
@@ -809,6 +810,7 @@ class Edit:
             if self.changes:  # why nothing was done, such as no room
                 print(f'{self.document.name}: {self.message} (nothing changed)' + ''.join(f'\n  {c}' for c in self.changes))
             return False
+        self.document._known = {}
         answer, step = self._send()
         responses = list(answer.responses)
         if answer.status not in (editor_commands_pb2.AES_OK, editor_commands_pb2.AES_ALREADY_APPLIED):

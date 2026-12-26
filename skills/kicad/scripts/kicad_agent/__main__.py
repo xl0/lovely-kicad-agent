@@ -74,6 +74,11 @@ command('update', 'bring placed symbols and footprints up to the version in thei
         ('--overrides', {**FLAG, 'help': "footprints: clearances, mask, paste and thermal settings of the library instead of the board's own; symbols: its pin maps"}),
         ('--keep-models', {**FLAG, 'help': "leave the board's 3D models"}),
         ('--anyway', {**FLAG, 'help': 'also symbols whose pins come off their wires or onto others, and footprints whose tracks come off their pads'}))
+command('annotate', 'numbers for the parts that have none (R?), in every use of their sheet; a number that is there stays',
+        ('sheets', {'nargs': '*', 'metavar': 'SHEET', 'help': 'page number, name or path; default: all'}),
+        ('--by-use', {'nargs': '?', 'type': int, 'const': 100, 'default': 0, 'metavar': 'STEP', 'help': 'sheets used several times: C314 in the third use is what C14 is in the numbered one; 1000: C3014'}),
+        ('--pages', {**FLAG, 'help': 'instead: a page number of its own for each sheet that has that of another'}),
+        ('--dry', {**FLAG, 'help': 'only say what would be'}))
 command('rename', 'give a net another name: its labels on every sheet, and on the board', ('old', {}), ('new', {}))
 command('route', 'plan tracks for open lines, all at once: numbers, a rule check and a picture. Only --apply changes the open board',
         ('nets', {'nargs': '*', 'help': "'SPI_*' CLK"}), ('--at', {'nargs': '+', 'default': [], 'help': 'the nets of these parts or pads: U3 U4.7'}),
@@ -221,8 +226,15 @@ def run(a):
                         lines + [left] * bool(left)))
         return 1 if errors else 0
     elif a.command == 'overlaps':
-        for sheet in [a.sheet] if a.sheet else [n for n, *_ in s.sch.sheets()]:
-            print(f'sheet {sheet}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet)) or ' nothing'))
+        for sheet in [s.sch.sheet(a.sheet)] if a.sheet else [x[3] for x in s.sch.sheets()]:
+            print(f'sheet {sheet.page_number} {sheet.name!r}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet)) or ' nothing'))
+    elif a.command == 'annotate':
+        if a.pages:
+            lines = s.sch.number_pages(a.dry)
+            if a.dry or not lines:  # else the edit has told them
+                print('\n'.join(lines) or 'each sheet has a page number of its own')
+        else:
+            s.sch.annotate(*a.sheets, by_use=a.by_use, dry=a.dry)
     elif a.command == 'refill':
         print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
