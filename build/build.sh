@@ -4,22 +4,25 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(dirname "$HERE")
 
-HOST=$(cat "$HERE/host" 2>/dev/null || echo local) JOBS= TESTS= PYTHON=$ROOT/kicad-python SHELL_ONLY=0 REMOVE=0
+HOST=$(cat "$HERE/host" 2>/dev/null || echo local) JOBS= TESTS= PYTHON=$ROOT/kicad-python SHELL_ONLY=0 REMOVE=0 ASAN=
 # The one setting for the stock symbol/footprint/3D/template libraries (baked into the build).
 LIB_DATA=${KICAD_LIBRARY_DATA:-/usr/share/kicad-nightly}
-usage() { echo "usage: build.sh [--host <ssh host>|local] [--jobs N] [--test t1,t2] [--python <bindings>] <source tree> <name> | --shell <name> [command] | --remove <name>" >&2; exit 2; }
+usage() { echo "usage: build.sh [--host <ssh host>|local] [--jobs N] [--test t1,t2] [--asan] [--python <bindings>] <source tree> <name> | --shell <name> [command] | --remove <name>" >&2; exit 2; }
 while [ $# -gt 0 ]; do case $1 in
   --host) HOST=$2; shift 2;;
   --jobs) JOBS=$2; shift 2;;
   --test) TESTS=$2; shift 2;;
   --python) PYTHON=$(realpath "$2"); shift 2;;
   --shell) SHELL_ONLY=1; shift;;
+  --asan) ASAN=1; shift;;
   --remove) REMOVE=1; shift;;
   -h|--help) usage;;
   *) break;;
 esac; done
 if [ $SHELL_ONLY = 1 ]; then [ $# -ge 1 ] || usage; NAME=$1; shift; CMD=$*; SRC=
 elif [ $REMOVE = 1 ]; then [ $# -eq 1 ] || usage; NAME=$1; else [ $# -eq 2 ] || usage; SRC=$(realpath "$1"); NAME=$2; fi
+# Apart from the plain build in every place, here and on the host
+NAME=$NAME${ASAN:+-asan}
 [[ $NAME =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || { echo "bad name: $NAME" >&2; exit 2; }
 case $HOST in
   local) Z= H= SLOTS=1 JOBS=${JOBS:-8}; on() { bash -c "$*"; }; ontty() { bash -c "$*"; };;
@@ -75,7 +78,7 @@ SRCMNT=$B/src/$NAME
 TAG=lovely-kicad-build:$(sha256sum "$HERE/ctl/Dockerfile" | cut -c1-12)
 on "docker image inspect $TAG >/dev/null 2>&1 || { echo 'building image $TAG'; docker build -t $TAG $B/ctl; }"
 
-RUN="docker run --rm --init ${CPUS:+--cpuset-cpus $CPUS} --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
+RUN="docker run --rm --init ${CPUS:+--cpuset-cpus $CPUS} --user \$(id -u):\$(id -g) -e IMAGE=$TAG -e JOBS=$JOBS -e DIST_PATH=$DIST -e LIB_DATA=$LIB_DATA -e QA_TARGETS=$TESTS -e NAME=$NAME ${ASAN:+-e ASAN=1} ${CCACHE_DISABLE:+-e CCACHE_DISABLE=1} \
   -v $SRCMNT:/work/src -v $B/build/$BN:/work/build -v $B/install/$BN:/work/stage -v $B/ccache:/work/ccache -v $B/ctl:/ctl:ro -v $B/router:/router:ro ${PYMNT:-}"
 if [ $SHELL_ONLY = 1 ]; then
   if [ -n "$CMD" ]; then on "$RUN -w /work/build $TAG bash -c '$CMD'"; else ontty "$RUN -it -w /work/build $TAG bash"; fi

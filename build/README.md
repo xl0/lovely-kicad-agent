@@ -6,6 +6,8 @@ Containerised, incremental build of a KiCad source tree. The result runs on this
 ```
 build/build.sh [--host <ssh host>|local] [--jobs N] <source tree> <name>   # -> dist/<name>/
 build/build.sh [--host ...] --test qa_api,qa_common <source tree> <name>  # build + run QA tests
+build/build.sh ... --asan <source tree> <name>                       # with AddressSanitizer -> dist/<name>-asan/, see below
+build/asan-names.py <name> <report>                                  # its report with functions and lines
 build/build.sh ... --python <tree> <source tree> <name>              # with the bindings of another tree than kicad-python
 build/build.sh [--host ...] --shell <name> [command]                 # shell (gdb, ninja ...) in the build container
 build/build.sh [--host ...] --remove <name>                          # delete all of <name> on the build host, not dist/<name>
@@ -49,6 +51,24 @@ the commit, the changed files, and the checksum of `git diff HEAD`.
 - Options: `ctl/in-container.sh` (RelWithDebInfo, no QA tests, no i18n, no demos).
 - Stock libraries (symbols, footprints, 3D, templates): `KICAD_LIBRARY_DATA`, default
   `/usr/share/kicad-nightly`; set it in the environment of `build.sh`. It is baked into the build.
+
+## Who freed that? AddressSanitizer
+
+`build.sh --asan <source tree> <name>` makes a KiCad that ends at the first use of freed memory and says who used, freed and allocated
+it. All of it is apart from the plain build, as `<name>-asan`: source copy, build dir and install on the host, and
+`dist/<name>-asan`; `--shell` and `--remove` take `--asan` too. About 15 minutes the first time, 3 with a warm ccache; the install has 1.3 GB.
+
+Run a check on it with these options, else KiCad also ends at what is no use of freed memory, such as leaks:
+
+    export ASAN_OPTIONS=detect_leaks=0:detect_container_overflow=0:detect_odr_violation=0:alloc_dealloc_mismatch=0:halt_on_error=1:log_path=/some/dir/r
+    agent-loop/kicad/check.py --build dist/<name>-asan --only <one check> --jobs 1
+    build/asan-names.py <name> /some/dir/r.<pid>        # functions and lines, by the debug info on the host, 20 s
+
+- One KiCad at a time where a person works: each takes up to 4 GB and more of the processor than a plain one. `agent-loop/all.sh` does not
+  pass the options on to the build host's containers yet.
+- `window-busy-*` work with it and take about a tenth longer, as they mostly wait. Those that measure time can fail by it:
+  `-waits` did (an edit in 0.8 s instead of 0.7), and once `-quick-board`. No report in `/some/dir`: no memory error.
+- Not tried with `--test`.
 
 ## The install
 

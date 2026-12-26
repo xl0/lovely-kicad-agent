@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs inside the container as the calling user. Mounts: /work/{src,build,stage,ccache}, /ctl.
 # Env: IMAGE, JOBS, DIST_PATH (final place of the install on the machine that runs it),
-#      LIB_DATA (KICAD_LIBRARY_DATA), QA_TARGETS (comma list or empty), NAME.
+#      LIB_DATA (KICAD_LIBRARY_DATA), QA_TARGETS (comma list or empty), NAME, ASAN (1 or unset).
 set -euo pipefail
 export CCACHE_DIR=/work/ccache CCACHE_BASEDIR=/work CCACHE_COMPRESS=1 CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-80G}
 export CCACHE_SLOPPINESS=pch_defines,time_macros HOME=/tmp
@@ -24,6 +24,8 @@ ARGS=(-G Ninja -S /work/src -B /work/build
   -DKICAD_BUILD_I18N=OFF -DKICAD_INSTALL_DEMOS=OFF -DKICAD_UPDATE_CHECK=OFF
   -DKICAD_SHOW_GTK_MESSAGES=OFF
   -DKICAD_BUILD_QA_TESTS=$([ -n "${QA_TARGETS:-}" ] && echo ON || echo OFF))
+# Some programs link code that calls Kiface(), which only the kifaces have. The linker drops that code, with ASAN it doesn't
+[ -z "${ASAN:-}" ] || ARGS+=(-DKICAD_SANITIZE_ADDRESS=ON "-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=mold -Wl,--unresolved-symbols=ignore-all")
 
 T0=$SECONDS
 # The router and the placer, programs of their own. Before KiCad: an error in it ends the build within seconds, and nothing is installed
