@@ -155,6 +155,9 @@ sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for t
 
 Source lists in `qa/**/CMakeLists.txt` that a merge left with an entry twice or one for a file that is not there, only those
 BASE_TREE (the tree merged into, or `git archive` of it) does not have already.
+## freecad/
+
+The tests of `skills/freecad`, with FreeCAD in containers on the build host: `freecad/README.md`.
 
 ## routing/
 

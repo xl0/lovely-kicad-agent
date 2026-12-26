@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""fc: work in the FreeCAD a person has open, through the AgentBridge add-on. Standard library only.
+
+  fc status                        the FreeCADs that answer: documents, busy or not
+  fc read [FILE] [--limit S]       Python (stdin or FILE) in FreeCAD; put results in `out`; stopped after S s (30)
+  fc edit MESSAGE [FILE]           one undo step named MESSAGE; all or nothing; stopped and rolled back after S s (120)
+       [--relies-on A,B] [--allow-errors] [--new-doc NAME] [--limit S]
+  fc undo                          take back this client's last edit, if it is still the last step
+  fc events                        what happened since this client last asked (person, agent, disk)
+  fc selection                     what the person has selected, in words
+  fc show PATH [NOTE]              select PATH (Body.Pocket.Face7) for the person, with a marker and NOTE
+  fc look [OBJ ...] [--side S] [--section AXIS=V] [--labels all|Face1,..] [--transparent OBJ,..] [-o PNG]
+  fc check BODY ...  [--flip BODY,..] [--min-wall MM] [--verbose] [--json]   can it be printed, put together, used:
+                                   one line, the problems, the doubts by kind (exit 1: not ready); --verbose: each doubt
+                                   and what is fine; --json: the measurements
+  fc audit                         sketches and datums that hang on faces or edges of solids
+  fc board OUTDIR [-p KICAD_PROJECT]   the board's facts and 3D model from the KiCad that has it open (through kc)
+  fc install [--freecad PATH]      link the add-on into FreeCAD's Mod directory
+  fc save [PATH] [--asked]         save the document (to PATH: save as) in a FreeCAD `fc start` started; in the
+                                   person's own only when they told you to (--asked), else refused
+  fc start [--freecad PATH]        a FreeCAD on a virtual display (xvfb-run), for work nobody watches
+  fc stop [--discard]              end the FreeCAD that fc start started; unsaved documents only with --discard
+Common: -d DOC (document name), --wait S (how long to wait while FreeCAD is busy; default 60).
+"""
+import argparse, glob, json, os, shutil, socket, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ADDON = os.path.join(HERE, "..", "addon", "AgentBridge")
+RUN = os.path.join(os.environ.get("TMPDIR", "/tmp"), "freecad-agent")
+
+
+class Problem(Exception):
+    pass
+
+
+def sockets():
+    if os.environ.get("FC_AGENT_SOCK"):
+        return [os.environ["FC_AGENT_SOCK"]]
+    return sorted(glob.glob(os.path.join(RUN, "*.sock")))
+
+
+def call(sock, req, timeout=60):
+    """One request. FreeCAD sends a space every second while it works (JSON ignores them), so `timeout` only
+    catches a FreeCAD that stopped answering; the time limit of the work itself is FreeCAD's (req['limit'])."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(timeout)
+    s.connect(sock)
+    s.sendall(json.dumps(req).encode())
+    s.shutdown(socket.SHUT_WR)
+    data = b""
+    while chunk := s.recv(1 << 20):
+        data += chunk
+    s.close()
+    return json.loads(data)
+
+
+def alive():
+    """[(socket, status)] of the FreeCADs that answer."""
+    found = []
+    for s in sockets():
+        try:
+            found.append((s, call(s, {"op": "status"}, timeout=5)))
+        except (ConnectionRefusedError, FileNotFoundError, socket.timeout):
+            pass
+    return found
+
+
+def pick(doc):
+    found = alive()
+    if doc:
+        found = [f for f in found if doc in f[1]["docs"]]
+    if not found:
+        raise Problem("no FreeCAD with the agent bridge answers" + (" with document %s" % doc if doc else "") +
+                      ": is the add-on installed (fc install) and FreeCAD running? (or fc start)")
+    if len(found) > 1:
+        raise Problem("several FreeCADs answer: name the document with -d (%s)" %
+                      "; ".join("pid %s: %s" % (f[1]["pid"], ", ".join(f[1]["docs"]) or "no document") for f in found))
+    return found[0][0]
+
+
+def state_path(sock):
+    return sock[:-5] + ".state.json" if sock.endswith(".sock") else sock + ".state.json"
+
+
+def state(sock):
+    p = state_path(sock)
+    return json.load(open(p)) if os.path.exists(p) else {"seq": 0, "steps": []}
+
+
+def save_state(sock, st):
+    json.dump(st, open(state_path(sock), "w"))
+
+
+def ask(a, req):
+    """Send, waiting while FreeCAD is busy; remember the event number."""
+    sock = pick(a.doc)
+    st = state(sock)
+    if a.doc:
+        req["doc"] = a.doc
+    if req["op"] in ("edit", "events", "undo"):
+        req.setdefault("since", st["seq"])
+    t0 = time.time()
+    told = set()
+    while True:
+        r = call(sock, req)
+        if r.get("status") != "busy" or time.time() - t0 > a.wait:
+            break
+        if r["why"] not in told:          # each reason once
+            print("waiting: " + r["why"], file=sys.stderr)
+            told.add(r["why"])
+        time.sleep(0.5)
+    if "seq" in r and r.get("status") not in ("changed", "busy"):
+        st["seq"] = r["seq"]
+    if req["op"] == "edit" and r.get("status") == "ok":
+        st["steps"] = (st["steps"] + [req["message"]])[-50:]
+    save_state(sock, st)
+    return r
+
+
+def show(r, keys=None):
+    if r.get("status") not in ("ok", None):
+        r = {k: v for k, v in r.items() if k != "trace" or r.get("status") == "error"}
+    if keys:
+        r = {k: r[k] for k in keys if k in r}
+    print(json.dumps(r, indent=1, default=str))
+    return 0 if r.get("status", "ok") == "ok" else 1
+
+
+def code(a):
+    return open(a.file).read() if a.file and a.file != "-" else sys.stdin.read()
+
+
+def freecad_bin(given):
+    b = given or os.environ.get("FREECAD") or shutil.which("freecad") or shutil.which("FreeCAD")
+    if not b:
+        raise Problem("no FreeCAD found: pass --freecad PATH (the AppImage, or bin/freecad of an install), or set FREECAD")
+    return b
+
+
+def main(argv):
+    p = argparse.ArgumentParser(prog="fc", description=__doc__.split("\n")[0])
+    p.add_argument("-d", "--doc")
+    p.add_argument("--wait", type=float, default=60)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    s = sub.add_parser("read"); s.add_argument("file", nargs="?"); s.add_argument("--limit", type=float, default=30)
+    s = sub.add_parser("edit"); s.add_argument("message"); s.add_argument("file", nargs="?"); s.add_argument("--limit", type=float, default=120)
+    s.add_argument("--relies-on", default=""); s.add_argument("--allow-errors", action="store_true"); s.add_argument("--new-doc")
+    sub.add_parser("undo"); sub.add_parser("events"); sub.add_parser("selection"); sub.add_parser("audit")
+    s = sub.add_parser("show"); s.add_argument("path"); s.add_argument("note", nargs="?", default="")
+    s = sub.add_parser("look"); s.add_argument("objects", nargs="*"); s.add_argument("--side", default="iso")
+    s.add_argument("--section"); s.add_argument("--labels", default=""); s.add_argument("--transparent", default="")
+    s.add_argument("-o", "--out"); s.add_argument("--size", default="1200x900")
+    s = sub.add_parser("check"); s.add_argument("bodies", nargs="+"); s.add_argument("--flip", default="")
+    s.add_argument("--min-wall", type=float, default=0.8); s.add_argument("--json", action="store_true")
+    s.add_argument("--verbose", action="store_true")
+    s = sub.add_parser("board"); s.add_argument("outdir"); s.add_argument("-p", "--project")
+    s = sub.add_parser("install"); s.add_argument("--freecad")
+    s = sub.add_parser("start"); s.add_argument("--freecad")
+    s = sub.add_parser("stop"); s.add_argument("--discard", action="store_true")
+    s = sub.add_parser("save"); s.add_argument("path", nargs="?"); s.add_argument("--asked", action="store_true")
+    a = p.parse_args(argv)
+
+    if a.cmd == "status":
+        found = alive()
+        for s_, st in found:
+            print("FreeCAD %s, pid %s: %s" % (".".join(st["version"]), st["pid"],
+                                             "; ".join("%s%s (%s)" % (n, " [active]" if n == st.get("active") else "", f or "not saved")
+                                                       for n, f in st["docs"].items()) or "no document"))
+            print("   busy: %s" % (call(s_, {"op": "busy"}).get("busy") or "no"))
+        if not found:
+            print("no FreeCAD with the agent bridge answers")
+        return 0
+    if a.cmd == "read":
+        return show(ask(a, {"op": "read", "code": code(a), "limit": a.limit}))
+    if a.cmd == "edit":
+        req = {"op": "edit", "message": a.message, "code": code(a), "allow_errors": a.allow_errors, "limit": a.limit}
+        if a.relies_on:
+            req["relies_on"] = a.relies_on.split(",")
+        if a.new_doc:
+            req["new_doc"] = a.new_doc
+        return show(ask(a, req))
+    if a.cmd == "undo":
+        sock = pick(a.doc)
+        steps = state(sock)["steps"]
+        if not steps:
+            raise Problem("this client made no edit to take back")
+        r = ask(a, {"op": "undo", "message": steps[-1]})
+        if r.get("status") == "ok":
+            st = state(sock)
+            st["steps"] = st["steps"][:-1]
+            save_state(sock, st)
+        return show(r)
+    if a.cmd == "events":
+        r = ask(a, {"op": "events"})
+        for e in r["events"]:
+            print("%(seq)d %(who)s %(doc)s %(kind)s %(obj)s %(detail)s" % e)
+        if not r["events"]:
+            print("nothing happened since your last request")
+        return 0
+    if a.cmd == "selection":
+        r = ask(a, {"op": "read", "code": "out['selection'] = lib.selection()"})
+        print("\n".join(r.get("out", {}).get("selection") or ["nothing selected"]) if r.get("status") == "ok" else json.dumps(r))
+        return 0 if r.get("status") == "ok" else 1
+    if a.cmd == "audit":
+        r = ask(a, {"op": "read", "code": "out['a'] = lib.attachments(doc)"})
+        print("\n".join(l for _, l in r["out"]["a"]) or "every sketch and datum hangs on planes or axes")
+        return 0
+    if a.cmd == "show":
+        r = ask(a, {"op": "read", "code": "try:\n    lib.point(%r, %r)\nexcept lib.PointError as e:\n    out['error'] = str(e)" % (a.path, a.note)})
+        if r.get("out", {}).get("error"):
+            print(r["out"]["error"], file=sys.stderr)
+            return 2
+        return show(r, ["status"])
+    if a.cmd == "look":
+        os.makedirs(RUN, exist_ok=True)
+        out = os.path.abspath(a.out or tempfile.mktemp(prefix="look-", suffix=".png", dir=RUN))
+        objs = "[doc.getObject(n) for n in %r]" % a.objects if a.objects else \
+            "[o for o in doc.Objects if o.isDerivedFrom('Part::Feature') and o.ViewObject.Visibility and not o.InList]"
+        section = None
+        if a.section:
+            ax, v = a.section.split("=")
+            section = (ax, float(v))
+        labels = "all" if a.labels == "all" else tuple(x for x in a.labels.split(",") if x)
+        w, h = (int(x) for x in a.size.split("x"))
+        r = ask(a, {"op": "read", "code": "out['r'] = pic.picture(%r, %s, side=%r, labels=%r, section=%r, transparent=%r, size=(%d, %d))"
+                    % (out, objs, a.side, labels, section, tuple(x for x in a.transparent.split(",") if x), w, h)})
+        if r.get("status") == "ok":
+            print("%s  (%s mm per pixel)" % (out, r["out"]["r"]["mm_per_px"]))
+            return 0
+        return show(r)
+    if a.cmd == "check":
+        flip = tuple(x for x in a.flip.split(",") if x)
+        what = "report" if a.json else "verdict"
+        extra = ", verbose=True" if a.verbose and not a.json else ""
+        r = ask(a, {"op": "read", "code": "try:\n    out['r'] = checks.%s(doc, %r, flip=%r, min_wall=%r%s)\nexcept checks.CheckError as e:\n"
+                    "    out['error'] = str(e)" % (what, a.bodies, flip, a.min_wall, extra), "limit": 600})
+        if r.get("status") != "ok":
+            return show(r)
+        if "error" in r["out"]:
+            print(r["out"]["error"], file=sys.stderr)
+            return 2
+        if a.json:
+            print(json.dumps(r["out"]["r"], indent=1))
+            return 0
+        print(r["out"]["r"]["text"])
+        return 0 if r["out"]["r"]["ready"] else 1
+    if a.cmd == "board":
+        kc = os.environ.get("KC") or os.path.join(HERE, "..", "..", "kicad", "scripts", "kc")
+        cmd = [kc] + (["-p", a.project] if a.project else []) + ["py", os.path.join(HERE, "board_facts.py"), os.path.abspath(a.outdir)]
+        return subprocess.run(cmd).returncode
+    if a.cmd == "install":
+        fc = freecad_bin(a.freecad)
+        with tempfile.TemporaryDirectory() as t:
+            f = os.path.join(t, "dir")
+            # where this FreeCAD keeps user add-ons (26.3: ~/.local/share/FreeCAD/v26-3/Mod), asked of FreeCAD itself
+            cmd = [fc, "freecadcmd"] if fc.endswith((".AppImage", "AppRun")) else [os.path.join(os.path.dirname(fc), "freecadcmd")]
+            subprocess.run(cmd + ["-c", "import FreeCAD; open(%r, 'w').write(FreeCAD.getUserAppDataDir())" % f],
+                           check=True, capture_output=True)
+            mod = os.path.join(open(f).read(), "Mod")
+        os.makedirs(mod, exist_ok=True)
+        link = os.path.join(mod, "AgentBridge")
+        if os.path.islink(link):
+            os.unlink(link)
+        elif os.path.exists(link):
+            raise Problem("%s exists and is not a link: remove it first" % link)
+        os.symlink(os.path.realpath(ADDON), link)
+        print("linked %s -> %s; FreeCAD loads it at its next start" % (link, os.path.realpath(ADDON)))
+        return 0
+    if a.cmd == "start":
+        fc = freecad_bin(a.freecad)
+        if not shutil.which("xvfb-run"):
+            raise Problem("xvfb-run is missing (package xvfb)")
+        os.makedirs(RUN, exist_ok=True)
+        log = open(os.path.join(RUN, "freecad-start.log"), "w")
+        before = {s for s, _ in alive()}
+        pr = subprocess.Popen(["xvfb-run", "-a", "-s", "-screen 0 1600x1000x24", fc], stdout=log, stderr=log,
+                              start_new_session=True, env=dict(os.environ, FC_AGENT_STARTED="1"))   # its documents are the agent's to save
+        for _ in range(240):
+            time.sleep(0.5)
+            new = [st for s, st in alive() if s not in before]
+            if new:
+                json.dump({"pid": new[0]["pid"]}, open(os.path.join(RUN, "started.json"), "w"))
+                print("FreeCAD %s, pid %s, without a window" % (".".join(new[0]["version"]), new[0]["pid"]))
+                return 0
+            if pr.poll() is not None:
+                break
+        raise Problem("FreeCAD did not come up with the bridge; see %s (is the add-on installed?)" % log.name)
+    if a.cmd == "save":
+        req = {"op": "save", "asked": a.asked}
+        if a.path:
+            req["path"] = os.path.abspath(a.path)
+        return show(ask(a, req))
+    if a.cmd == "stop":
+        f = os.path.join(RUN, "started.json")
+        if not os.path.exists(f):
+            raise Problem("fc start started no FreeCAD here; a person's FreeCAD is theirs to close")
+        pid = json.load(open(f))["pid"]
+        sock = [s_ for s_, st in alive() if st["pid"] == pid]
+        if sock:
+            r = call(sock[0], {"op": "unsaved"})
+            if r["unsaved"] and not a.discard:
+                raise Problem("documents with unsaved changes: %s. fc save [PATH], or --discard" % ", ".join(r["unsaved"]))
+            call(sock[0], {"op": "read", "code": "[App.closeDocument(n) for n in list(App.listDocuments())]"})
+            os.kill(pid, 15)
+        os.unlink(f)
+        print("ended FreeCAD pid %d" % pid)
+        return 0
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Problem as e:
+        print(e, file=sys.stderr)
+        sys.exit(2)

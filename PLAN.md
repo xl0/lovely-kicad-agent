@@ -35,7 +35,7 @@ All other open points below: only if they turn up in use. Next rebase: newer ups
 Beyond KiCad itself, one repository with several skills (user, 25 Dec), each published after the user has seen it:
 - [x] `skills/kicad-physics`: impedance, crosstalk, voltage drop; reviewed twice with independent solvers
 - [x] `kp calc`: the few sums agents get wrong from memory, no collection of everything; on the board: `kp drop --dt`
-- [ ] A mechanical CAD skill (cases around boards)
+- [x] `skills/freecad`: a FreeCAD model together, cases around boards; reviewed three times by a newcomer. Not yet: a case printed for real
 - [ ] A design review before a board is ordered; heat later
 
 ## TODO
@@ -76,3 +76,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [x] The build puts the bindings, with the protocol of that very KiCad, into the install; the skill uses those
 - [ ] Bugs of the bindings fixed in our fork of them; the skill's workarounds go
 - [ ] Try it from a second harness (pi)
+- [ ] FreeCAD skill (`skills/freecad`, branch `freecad`): stock FreeCAD 26.3, no patch (a trial found none that earns its
+      place); an add-on with the rules (one step per edit, busy, time limits, reads wait for recomputes, files changed on
+      disk told), board facts through kc, case building blocks and checks (print, hold, plugs from standards and makers'
+      sheets; READY reachable, eight breaks caught), tests in `agent-loop/freecad`.
+      Watch upstream's V2 topological naming: when released, `naming_v2.py` says whether sketches on faces may be allowed

@@ -32,6 +32,9 @@ There are two parts:
 3. **A second skill for the physics**, in [`skills/kicad-physics`](skills/kicad-physics/SKILL.md): the impedance of tracks and pairs,
    crosstalk, and the voltage drop in supply nets, calculated from the copper that is really on the board. And a small calculator
    for the sums that agents get wrong from memory. Optional.
+4. **A third one for FreeCAD**, in [`skills/freecad`](skills/freecad/SKILL.md): the same way of working together, in the model you have
+   open, and cases that fit your board, its connectors and their plugs, and follow when the board changes. It takes the ordinary
+   FreeCAD 26.3; a small add-on comes with it. Optional.
 
 What you can count on:
 
@@ -65,6 +68,8 @@ In the project's directory, with the project open in KiCad:
 > How much voltage does the 3.3 V rail lose on the way to the processor, at 2 A? Is it too narrow anywhere? *(alike)*
 >
 > How wide must a 50 ohm track be on this stackup? *(alike)*
+>
+> Make a case for this board, with four screws, and buttons I can press. *(with the third skill)*
 >
 > Export Gerbers, drill files, positions and the BOM.
 
@@ -102,6 +107,10 @@ ln -s "$PWD/skills/kicad" ~/.claude/skills/kicad     # Claude Code; for another 
 # optional: impedance, crosstalk, voltage drop
 uv sync --locked --project skills/kicad-physics
 ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
+
+# optional: FreeCAD 26.3, the AppImage from freecad.org; then restart FreeCAD
+skills/freecad/scripts/fc install --freecad /path/to/FreeCAD.AppImage
+ln -s "$PWD/skills/freecad" ~/.claude/skills/freecad
 ```
 
 **3. Switch it on in KiCad**
@@ -148,6 +157,8 @@ This is an experiment that works, not a product. Keep your projects in git.
   tight bends, meanders and the edges of planes they are only a rough idea. They are worth no more than the layer data in your board
   file: put in your manufacturer's.
 - **Track widths for a current** follow published approximations of the standard's charts, not the standard itself. Leave a margin.
+- **Cases**: a check says in words whether a case can be printed, put together and used, plugs and buttons included. It was tried on KiCad's
+  demo boards, in the computer only: make a test print, and hold your own cables to the openings.
 - **What the agent sees goes to its model.** With a hosted model, that includes your design.
 
 None of this is part of the KiCad project, nor endorsed by it. Please report faults of this version here, not to KiCad.
@@ -158,6 +169,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 |---|---|
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
 | [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, a calculator, `kp` |
+| [`skills/freecad/`](skills/freecad) | the third: FreeCAD models and cases around boards, `fc` |
 | [`build/`](build/README.md) | builds KiCad in a container |
 | [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
 | [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |
