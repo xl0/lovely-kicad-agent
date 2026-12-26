@@ -69,12 +69,19 @@ failed, and opens no window on your display.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them; a footprint the editor
   holds unsaved changes to is not saved over; a new sheet on a new file, undone and redone by the person.
+- `memory.py` (checks `library-memory`, `window-library-memory`): what the footprint libraries cost, counted per footprint in the
+  tables: updates of the board without a window load only the libraries they name, and there is never a second copy. And a library
+  that another program changes is still read again.
 - `focus.py` (checks `window-focus-*`): each kind of request, one by one, beside a window of another program: KiCad's windows stay
   where they are, and the keyboard and the pointer the person's; what they do themselves still raises. Alone, `focus.py --desk follow`
   prints a table of what disturbs what. A new kind of request goes into `requests_of`.
 - `zone_priority.py` (check `zone-priority`, or alone: `zone_priority.py dist/NAME`): overlapping zones of one net, the lower
   one must fill what the higher leaves open. A build with the fix for 25366, which is not wanted, fails it.
 - What the tools do can be traced without a new build: `KICAD_ENABLE_WXTRACE=1 WXTRACE=KICAD_TOOL_STACK`, into the bed's `kicad.log`.
+- `busy.py` (checks `window-busy-*`): what a client can do while the person has a tool, a menu or a dialog in the editor. Every tool, by
+  mouse and keys, in two states: on, with nothing begun (edits go in, the tool stays on), and begun (edits are refused with the
+  tool's name and the way out, reads go in). `drawn`: what is drawn after an edit under the tool is what it would have been.
+  `chance`: random order under heap checks. `busy.py --check table --build dist/X` only prints what KiCad answers. A new tool: a row in `TOOLS`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
   the person moves something, the point editor's handles, tools on nested groups. `chance` makes random edits of groups and
   their members from a seed, `intact` says what is wrong with a board's groups.
@@ -153,11 +160,11 @@ that by both, and the bytes compared. Works on copies. Drawing sheets are left o
 
 Do two builds find the same nets? Compares the exported netlists of every project below the directories: for merges.
 
-    skills/kicad/.venv/bin/python agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|standalone|diagnostics|switched_off|demo]
+    skills/kicad/.venv/bin/python agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|standalone|diagnostics|switched_off|restart|demo]
         [--canvas software|opengl|vulkan] [--keep]
 
 KiCad's `/ide` server with the real `claude` client: what reaches the model. Prints the texts and times, saves the pictures;
-3 to 5 minutes, or run its parts side by side. `demo` checks awkward names, variants and
+3 to 5 minutes, or run its parts side by side. `restart` ends KiCad and starts it again: the client must come back by itself. `demo` checks awkward names, variants and
 sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for the API. Needs Xvfb, openbox, protoc, ImageMagick and `claude`.
 
     taskset -c 0-3 python3 agent-loop/ide_reconnect.py same|token|port|nolock|pid|two [--down 1,10,60] [--start flag|env|config|none] [--watch 40]

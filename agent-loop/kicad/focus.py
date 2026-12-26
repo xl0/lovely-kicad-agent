@@ -28,7 +28,7 @@ if __name__ == '__main__':
     if arguments.build:
         os.environ['KICAD_AGENT_PREFIX'] = os.path.abspath(arguments.build)
 
-from support import REPO, ApiError, bed, note, ok, part  # first: it finds kipy
+from support import REPO, ApiError, bed, ok, part  # first: it finds kipy
 
 from changes import shifted
 from windows import FOOTPRINT, MM, PCB, SCH, SYMBOL, TO_BOARD, TO_SHEET, window
@@ -224,7 +224,7 @@ class Watch:
                 if name not in new:
                     found.append(f'a new window: {name}')
                 elif now['order'].index(name) > now['order'].index(before['active']):
-                    note(f'{name} opened in front, without the keyboard: this window manager puts it there')
+                    found.append(f'{name} opened in front')
         with self.lock:
             passing = [t for t in self.seen if not any(n in t for n in new) and not any(f'a new window: {t}' == f for f in found)]
         passing = [t for t in passing if not t.startswith('Load ')]  # a document is read, which may take long
@@ -334,6 +334,9 @@ def requests_of(a):
         ('RefillZones', lambda: b.refill_zones()),
         ('ApplyEdits', lambda: b.apply_edits([b.update_command([shifted(b.get_footprints()[0])])], 'x')),
         ('ApplyEdits, zones filled', lambda: b.apply_edits([b.update_command([shifted(b.get_footprints()[0])])], 'x', refill_zones=True)),
+        ('RunAction deleteTool', lambda: k.run_action('common.Interactive.deleteTool')),
+        ('ApplyEdits, a tool on', lambda: b.apply_edits([b.update_command([shifted(b.get_footprints()[0])])], 'x')),  # put down and taken up
+        ('RunAction cancel', lambda: k.run_action('common.Interactive.cancel')),
         ('CaptureView, both', lambda: (b.capture_view(), s.capture_view())),
         ('UpdateBoardFromSchematic', lambda: k.update_board_from_schematic()),
         ('SaveDocument, both', lambda: (b.save(), s.save())),

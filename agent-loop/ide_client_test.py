@@ -1,6 +1,6 @@
 """KiCad's /ide server against the real Claude Code client: what reaches the model?
 
-    ide_client_test.py dist/ide path/to/some.kicad_pro [--only manager|standalone|diagnostics|switched_off|demo]
+    ide_client_test.py dist/ide path/to/some.kicad_pro [--only manager|standalone|diagnostics|switched_off|restart|demo]
 
 Starts KiCad under Xvfb with private settings, drives it by its API, mouse and keyboard, and looks at
 what the client sends to the model. Never touches ~/.claude or the user's display.
@@ -1516,6 +1516,61 @@ class Test:
         self.check('switched off: no lockfile', not self.locks())
         self.quit(self.display.window('PCB Editor'), 'switched off')
 
+    def restart(self):
+        """KiCad ends and starts again while the client runs: that comes back by itself, as the port is the same, and hears of the user"""
+        def connections(port):
+            """Of the client, which is no child of KiCad"""
+            told = subprocess.run(['ss', '-tnpH', 'state', 'established', f'dport = :{port}'], capture_output=True, text=True).stdout
+            return [line for line in told.splitlines() if 'pid=' in line]
+
+        def works(what):
+            self.kicad.call('OpenEditor', frame=self.protocol.FT_PCB_EDITOR)
+            board = self.kicad.wait_document(self.protocol.DOCTYPE_PCB)
+            part = self.items(board, 'KOT_PCB_FOOTPRINT', 'FootprintInstance')[0]
+            self.select(board, part.id)
+            time.sleep(1)
+            self.asked(what, part.reference_field.text.text.text)
+
+        self.start('kicad', self.pro)
+        port, first = self.lock()
+        self.connect(self.repo)
+        wait_for('the client to connect', lambda: connections(port), 20)
+        works('restart: before')
+        for how in 'killed', 'closed':
+            if how == 'killed':
+                self.kicad.terminate()
+            else:
+                self.kicad.call('CloseEditor', frame=self.protocol.FT_PCB_EDITOR, force=True)
+                time.sleep(1)
+                self.quit(self.display.window(self.name), 'restart')
+            wait_for('the connection to end', lambda: not connections(port), 10)
+            lost = time.time()
+            self.start('kicad', self.pro)
+            again, lock = self.lock()
+            self.times.append(f'KiCad {how}, started again at once: its lockfile is there after {time.time() - lost:.1f} s')
+            self.check(f'{how} and started again: the same port, another token', again == port and lock['authToken'] != first['authToken'], (port, again))
+            first = lock
+            back = None
+            with contextlib.suppress(Exception):
+                back = wait_for('the client to come back', lambda: connections(port), 25)
+            self.check(f'{how} and started again: the client is back without /ide', back)
+            self.times.append(f'KiCad {how}: the client is back after {time.time() - lost:.1f} s')
+            if back:
+                works(f'restart: after it was {how}')
+        self.kicad.terminate()
+        self.claude.process.kill()
+        for lock in glob.glob(f'{self.config}/ide/*.lock'):
+            os.remove(lock)
+        with socket.socket() as other:
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(('127.0.0.1', port))
+            other.listen()
+            self.start('kicad', self.pro)
+            another = self.lock()[0]
+            self.check('the port is taken: another one', another != port, another)
+            self.raw().socket.close()
+            self.kicad.terminate()
+
     def run(self, only):
         together = [self.lockfile, self.open_editors, self.board_selection, self.schematic_selection,
                     self.drag_select, self.send_to_agent, self.snapshots, self.edit, self.timing, self.closing]
@@ -1526,7 +1581,7 @@ class Test:
                     scenario()
                     if scenario == self.open_editors:
                         self.connect(self.repo)
-            for scenario in (self.standalone, self.diagnostics, self.switched_off, self.demo):
+            for scenario in (self.standalone, self.diagnostics, self.switched_off, self.restart, self.demo):
                 if not only or scenario.__name__ in only:
                     print(f'-- {scenario.__name__}', flush=True)
                     scenario()
@@ -1557,7 +1612,7 @@ if __name__ == '__main__':
     a.add_argument('prefix', help='where KiCad is installed, e.g. dist/ide')
     a.add_argument('project', help='.kicad_pro with a routed board; worked on in a copy')
     a.add_argument('--source', default=f'{here}/kicad-ide', help='source tree of that KiCad, for its .proto files')
-    a.add_argument('--only', action='append', choices=['manager', 'standalone', 'diagnostics', 'switched_off', 'demo'])
+    a.add_argument('--only', action='append', choices=['manager', 'standalone', 'diagnostics', 'switched_off', 'restart', 'demo'])
     a.add_argument('--canvas', choices=['software', 'opengl', 'vulkan'], default='software',
                    help='a canvas that does not work here makes KiCad open a dialog, which stops the test')
     a.add_argument('--keep', action='store_true', help='keep the temporary directory of a run that passed')

@@ -14,17 +14,20 @@ from .export import KINDS, export
 from .look import look, view
 from .pointing import editors, highlight, show
 from .schematic import natural, sheet_key
-from .session import Problem
+from .session import Busy, Problem
 
 p = argparse.ArgumentParser(prog='kc', description=__doc__)
 p.add_argument('-p', '--project', help='any file of the project or its directory; default: the one in or above the working '
                                       'directory, else the only one open')
+p.add_argument('--wait', type=int, metavar='SECONDS', default=sessions.PATIENCE,
+               help='how long to wait for the person when an edit would disturb what they have begun; default: %(default)s. KiCad tells them meanwhile')
 commands = p.add_subparsers(dest='command', required=True, metavar='COMMAND')
 
 
 def command(name, help, *arguments):
     c = commands.add_parser(name, help=help, description=help)
     c.add_argument('-p', '--project', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    c.add_argument('--wait', type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     for names, options in arguments:
         if names.startswith('--') and options.get('nargs') == '+':
             options = {'action': 'extend', **options}  # given twice: both, not the last
@@ -104,6 +107,7 @@ def bindings_for(sockets):
 
 
 def run(a):
+    sessions.PATIENCE = a.wait
     if a.command == 'status':
         bindings_for([path for path, *_ in sessions.running(0)])
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
@@ -242,7 +246,7 @@ def run(a):
         if a.file != '-' and not os.path.exists(a.file):
             raise Problem(f'no file {a.file}')
         source = sys.stdin.read() if a.file == '-' else open(a.file).read()
-        names = {'session': s, 'Problem': Problem, '__name__': '__main__',
+        names = {'session': s, 'Problem': Problem, 'Busy': Busy, '__name__': '__main__',
                  'show': lambda *t, **o: show(s, t, **o), 'look': look,
                  'describe': lambda t: print('\n'.join(facts.describe(s, t))), **{('sch' if d.name == 'schematic' else 'pcb'): d for d in s.documents()}}
         sys.argv = [a.file, *a.arguments]
@@ -254,7 +258,7 @@ def run(a):
         except Exception as error:
             frames = traceback.extract_tb(error.__traceback__)
             lines = [f.lineno for f in frames if f.filename == script]
-            if isinstance(error, (Problem, ApiError, ConnectionError)):
+            if isinstance(error, (Problem, Busy, ApiError, ConnectionError)):
                 raise Problem(f'{script}, line {lines[-1]}: {error}') from None
             # Of a mistake in the script its own lines; all of it if it went wrong further in
             inner = frames[-1].filename != script and not isinstance(error, TypeError)
@@ -267,7 +271,5 @@ def run(a):
 
 try:
     sys.exit(run(p.parse_args()))
-except Problem as problem:
-    sys.exit(f'kc: {problem}')
-except (ApiError, ConnectionError) as error:
+except (Problem, Busy, ApiError, ConnectionError) as error:
     sys.exit(f'kc: {error}')

@@ -16,7 +16,7 @@ import time
 
 LOOP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, f'{LOOP}/kicad')
-from support import ApiError, Headless, bed, failed, note, ok, part, same  # noqa: E402  first: it finds kipy
+from support import Headless, bed, failed, note, ok, part, same  # noqa: E402  first: it finds kipy
 
 from changes import contents  # noqa: E402
 from race import TITLE, Race  # noqa: E402
@@ -25,7 +25,6 @@ from kipy.board_types import Group, Track, unwrap  # noqa: E402
 from kipy.geometry import Vector2  # noqa: E402
 from kipy.proto.board import board_routing_rules_pb2 as rr  # noqa: E402
 from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
-from kipy.proto.common import ApiStatusCode  # noqa: E402
 
 DEMO, HUB, BUS = (f'{bed.REPO}/kicad/demos/{x}.kicad_pro' for x in ('pic_programmer/pic_programmer', 'stickhub/StickHub', 'interf_u/interf_u'))
 NETS = ['/CLOCK-RB6', '/DATA-RB7']
@@ -311,7 +310,7 @@ def beside_a_person(only):
                 w.click(960, 600, TITLE)
                 w.key('x', TITLE)
 
-            for what, begins in ('holds a part', holds), ('draws a track', draws):
+            for what, begins, begun in ('holds a part', holds, 'a move begun'), ('draws a track', draws, 'a track begun'):
                 def ends():
                     for _ in range(3):  # the track, the tool, the selection
                         w.key('Escape', TITLE)
@@ -319,14 +318,11 @@ def beside_a_person(only):
                     r.eyes.clear_selection()
                 begins()
                 time.sleep(0.7)
-                try:
-                    r.eyes.client.send(rr.GetRoutingRules(board=r.eyes.document), rr.RoutingRules)
-                    ok(f'the person {what}: no table', False)
-                except ApiError as e:
-                    ok(f'the person {what}: no table, as KiCad is busy', e.code == ApiStatusCode.AS_BUSY, e)
+                r.eyes.client.send(rr.GetRoutingRules(board=r.eyes.document), rr.RoutingRules)
+                ok(f'the person {what}: reading goes on, and KiCad says what they have begun', begun in r.eyes.get_view().busy_with, r.eyes.get_view().busy_with)
                 t = time.time()
                 code, out = kc(w, 'route', '--apply', plan)
-                ok('  --apply: refused, in plain words', code and 'KiCad is busy' in out and 'Nothing was changed' in out and 'Traceback' not in out, out)
+                ok('  --apply: refused, in plain words', code and f'KiCad is busy: the PCB editor has {begun}' in out and 'nothing was changed' in out and 'Traceback' not in out, out)
                 note(f'after {time.time() - t:.0f} s: {out.strip()}')
                 ends()
                 same('  nothing changed', base, r.now())

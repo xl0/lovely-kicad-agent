@@ -15,6 +15,7 @@ from changes import BoardChanges, GeneratorChanges, SheetChanges, contents, crea
 from everything import KINDS, SUBSHEET, items, make, name_of
 from kipy import KiCad, kicad
 from kipy.board import BoardStackup
+from kipy.common_types import LibraryTableEntry
 from kipy.board_types import BoardText, Footprint, Group, Pad, Track, Via
 from kipy.geometry import Angle, Vector2
 from google.protobuf.any_pb2 import Any
@@ -23,7 +24,7 @@ from kipy.proto.board import board_pb2, board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as commands, project_commands_pb2 as project_commands
 from kipy.proto.common.types import KIID, DocumentType, FrameType, library_types_pb2 as library_types
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType
-from kipy.schematic_types import Group as SheetGroup, SchematicText
+from kipy.schematic_types import Group as SheetGroup, SchematicPin, SchematicText
 
 MM = 1000000
 
@@ -830,6 +831,51 @@ def symbols(project):
 
         for p in (as_read, another_definition, guarded, de_morgan):
             part(p)
+
+
+def library_warnings(project):
+    """The rule checks say nothing of libraries that are as they should be: a symbol like its library after an update, footprints of the
+    project's libraries after its table got another row. A row that is turned off, and one whose files are missing, they do tell"""
+    with Headless(project, 'schematic') as h:
+        k = h.kicad
+        s = k.get_schematic()
+        found = own_library(h.dir)
+        if found:
+            symbol = k.get_library_symbol(str(k.get_library_symbols([found[0]])[0]))
+            symbol.proto.id.entry_name = 'NEW'
+            children = list(symbol.items)
+            for child in children:  # what a client that draws a symbol of its own leaves out
+                if isinstance(child.item, SchematicPin):
+                    pin = child.item
+                    pin.proto.ClearField('number_display')
+                    child.item = pin
+            symbol.items = children
+            k.save_library_symbol(symbol)
+            root = s.for_sheet(next(iter(s.iter_sheets())))
+            told = lambda: [line.strip() for v in s.run_erc() for line in str(v).splitlines() if 'match copy' in line and 'NEW' in line]
+            placed = root.place_symbol_from_library(f'{found[0]}:NEW', Vector2.from_xy(254000000, 254000000), reference='U900')
+            ok('a new symbol, saved to a library and placed: like the library', not told(), told())
+            root.update_items(root.get_items_by_id(placed.id)[0])
+            ok('  updated unchanged', not told(), told())
+    with Headless(project, 'board') as h:
+        k = h.kicad
+        b = k.get_board()
+
+        def told(word):
+            return Counter(m[1] for v in b.run_drc() for m in re.finditer(r"footprint library \\*'([^'\\\\]+)\\*' " + word, str(v)))
+
+        rows = {r.nickname for r in k.get_library_table(library_types.LT_FOOTPRINT, library_types.LTS_PROJECT).rows}
+        used = {str(f.definition.id).split(':')[0] for f in b.get_footprints()} & rows
+        ok('the first DRC: every library in the tables is taken for enabled', not told('is not enabled'), told('is not enabled'))
+        row = LibraryTableEntry()
+        row.nickname, row.uri, row.type = 'another', '${KIPRJMOD}/another.pretty', library_types.LT_FOOTPRINT
+        k.add_library_table_entry(row, library_types.LTS_PROJECT)
+        ok('  also after the table got another row', not told('is not enabled'), told('is not enabled'))
+        for name in sorted(used)[:1]:
+            off = next(r for r in k.get_library_table(library_types.LT_FOOTPRINT, library_types.LTS_PROJECT).rows if r.nickname == name)
+            off.disabled = True
+            k.update_library_table_entry(off, library_types.LTS_PROJECT)
+            ok(f'  {name} turned off: that is told, of it alone', set(told('is not enabled')) == {name}, told('is not enabled'))
 
 
 def cut(h):

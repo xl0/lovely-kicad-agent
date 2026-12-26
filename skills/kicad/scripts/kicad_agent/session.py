@@ -8,6 +8,7 @@ Every connection to KiCad is made here. The rules this file enforces:
 - every change of ours is an undo step that `undo` takes back, unless something else changed since (`Steps`).
 """
 import contextlib
+import fcntl
 import functools
 import getpass
 import glob
@@ -51,12 +52,17 @@ class Problem(Exception):
     """Something to tell the caller, not a bug: printed without a traceback."""
 
 
-class Busy(Problem):
-    """KiCad refuses requests while the person is in a dialog or in the middle of a move, and while a check runs."""
+class Busy(Exception):
+    """KiCad doesn't take a request now: an edit while the person has something begun or a dialog open, anything while it loads,
+    fills zones or runs a check. Not a Problem: who asks for a part or net and is told of a Problem takes it for not there."""
 
 
-def client_at(path, patience=10):
+PATIENCE = 10  # seconds; `kc --wait`
+
+
+def client_at(path, patience=None):
     """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy."""
+    patience = PATIENCE if patience is None else patience
     client = KiCad(socket_path=f'ipc://{path}', client_name=CLIENT, timeout_ms=120000)  # DRC, a netlist import, opening an
     send = client._client.send                                                          # editor hold up the answer
     wait = [patience]
@@ -73,20 +79,22 @@ def client_at(path, patience=10):
                 if e.code != ApiStatusCode.AS_BUSY:
                     raise
                 if time.time() >= end:
-                    wait[0] = 0
+                    wait[0], doing = 0, ''
                     try:
-                        doing = in_the_middle_of(client)
+                        if 'cannot respond' in str(e):  # it knows no more itself
+                            doing = in_the_middle_of(client)
                     finally:
                         wait[0] = patience
-                    raise Busy('KiCad is busy: a check is running, a dialog is open, or the person or another agent is in the middle of '
-                               f'something{doing}. Nothing was changed; try later. `kc status` and `kc selection` answer meanwhile') from None
+                    why = str(e).removeprefix('KiCad returned error: ')
+                    raise Busy(f'{"" if why.startswith("KiCad is busy") else "KiCad is busy: "}{why}{doing}. ' + (f'Waited {patience} s, nothing was changed: ask the person, try later, or '
+                               'wait longer with `kc --wait SECONDS ...`' if patience else 'Nothing was changed')) from None
             time.sleep(0.2)
     client._client.send = patient
     return client
 
 
 def in_the_middle_of(client):
-    """', "Route Single Track" is the tool in the board editor' and the like, as far as KiCad says it; else ''."""
+    """', "Route Single Track" is the tool in the board editor' and the like, if KiCad doesn't say itself what it waits for; else ''."""
     told = []
     for name, get in (('board', client.get_board), ('schematic', client.get_schematic)):
         try:
@@ -126,7 +134,7 @@ def listens(path):
         return not s.connect_ex(path)
 
 
-def running(patience=10):
+def running(patience=None):
     """[(socket, client, {project: {SCH and PCB, if open}})] of every KiCad that answers."""
     found = []
     paths = glob.glob(f'{SOCKETS}/*.sock')
@@ -255,25 +263,44 @@ def hidden():
         return f'this seems to run in a container or sandbox (process 1 is {init!r}), where not all processes are visible'
 
 
+def system_lock_held(file):
+    """Whether another process has the system lock on a file that KiCad takes (LOCKFILE); asked as KiCad does it."""
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    fcntl.flock(file, fcntl.LOCK_UN)
+    return False
+
+
 def unclear(project, files):
     """Why it is not certain that no KiCad owns the lock files of `project`, or None if it is. Certain is: the lock is of this user on this host,
-    on a local disk; all processes can be seen; and none of this user's KiCads can be the owner: each either started after the lock was
-    written, or answers on a socket here and has not this project open."""
+    on a local disk, and its KiCad holds no system lock on it any more. Those that write a token hold one as long as they live. Of an older
+    one: all processes can be seen, and none of this user's KiCads can be the owner: each either started after the lock was written, or
+    answers on a socket here and has not this project open."""
     me = f'{getpass.getuser()}@{socket_module.gethostname()}'
+    older = []
     for f in files:
         try:
             with open(f) as lock:
                 owner = json.load(lock)
+                held = system_lock_held(lock)
             who = f'{owner["username"]}@{owner["hostname"]}'
         except (OSError, ValueError, KeyError):
             return f'{os.path.basename(f)} cannot be read as a lock'
         if who != me:
             return f'{os.path.basename(f)} is of {who}, this is {me}'
+        if held:
+            return f'a running KiCad holds {os.path.basename(f)}'
+        if 'token' not in owner:
+            older.append(f)
     if (kind := filesystem(os.path.realpath(os.path.dirname(project)))) not in LOCAL_FILESYSTEMS:
         return f'the project is on a {kind} file system, perhaps a network drive: another computer may have it'
+    if not older:
+        return None
     if why := hidden():
         return why
-    written = max(os.stat(f).st_mtime for f in files)
+    written = max(os.stat(f).st_mtime for f in older)
     ticks, boot = os.sysconf('SC_CLK_TCK'), next(float(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime'))
     owners = {}  # process: where it answers
     for path in glob.glob(f'{SOCKETS}/*.sock'):
@@ -306,7 +333,7 @@ def clear_locks(project):
         raise Problem(f'{refusal(project)} Not cleared by itself: {why}.')
     for f in files:
         os.remove(f)
-    return f'removed {", ".join(map(os.path.basename, files))}: left by a KiCad that is gone (this user and host, no KiCad process of this user could own them)'
+    return f'removed {", ".join(map(os.path.basename, files))}: left by a KiCad that is gone'
 
 
 def version():
@@ -343,8 +370,6 @@ def start(project=None, window=False):
         return connect().open()
     try:
         return connect(project).open()
-    except Busy:
-        raise
     except Problem:
         pass
     if told := clear_locks(project):
@@ -477,6 +502,9 @@ class Session:
             self._documents[kind] = (Schematic(self, self.client.get_schematic()) if kind == SCH else
                                      Board(self, self.client.get_board()))
             if self.tells:
+                begun = '' if self.headless else getattr(self._documents[kind].api.get_view(), 'busy_with', '')
+                if begun:
+                    print(f'({begun}. Reading goes on: what they are moving is told as it is at this moment. Edits wait)', file=sys.stderr)
                 meanwhile(self._documents[kind])
                 if not self._rules_told:  # the project's, not a document's: once
                     self._rules_told = True

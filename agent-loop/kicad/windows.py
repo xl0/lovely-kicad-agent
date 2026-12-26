@@ -66,8 +66,8 @@ class Window(bed.Bed):
         self.wait(lambda: not any(title in t for t in self.titles()), f'{title} to close', 15)
 
 
-def window(project, *open_first, pcbnew=None):
-    """`pcbnew`: settings of the board editor, as in its pcbnew.json"""
+def window(project, *open_first, pcbnew=None, keys=''):
+    """`pcbnew`: settings of the board editor, as in its pcbnew.json. `keys`: more lines of user.hotkeys"""
     plain = bed.settings
 
     def with_keys(directory, version, *more):
@@ -75,7 +75,7 @@ def window(project, *open_first, pcbnew=None):
         with open(f'{directory}/{version}/user.hotkeys', 'w') as f:
             f.write('common.Control.pageSettings\tCtrl+Alt+P\npcbnew.EditorControl.boardSetup\tCtrl+Alt+B\n'
                     'common.Control.revert\tCtrl+Alt+R\ncommon.Control.zoomFitSelection\tCtrl+Alt+Z\n'
-                    'pcbnew.EditorControl.showEeschema\tCtrl+Alt+S\neeschema.EditorControl.showPcbNew\tCtrl+Alt+B\n')
+                    'pcbnew.EditorControl.showEeschema\tCtrl+Alt+S\neeschema.EditorControl.showPcbNew\tCtrl+Alt+B\n' + keys)
         if pcbnew:
             with open(f'{directory}/{version}/pcbnew.json', 'w') as f:
                 json.dump(pcbnew, f)

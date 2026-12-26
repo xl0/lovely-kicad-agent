@@ -1047,7 +1047,7 @@ def w_drags():
             before = now(item).proto
             b.key('g', 'Schematic Editor')
             b.bed('click', 1100, 200, '--window', 'Schematic Editor')
-            wait(lambda: not_busy(lambda: now(item).proto != before), 'the drag to end', 10)   # busy while it goes on
+            wait(lambda: not sch.get_view().busy_with and now(item).proto != before, 'the drag to end', 10)
 
         now = lambda item: sch.get_items_by_id(item.id)[0]
         ends = lambda item: (now(item).start, now(item).end)

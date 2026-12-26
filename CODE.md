@@ -9,6 +9,11 @@
   (`common/api/ide_server.cpp`) belongs to `KICAD_API_SERVER`; each editor has an `IDE_TOOL` with its own text. Setting
   `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
   empty range: the client ignores `selection: null` and later sends the old one to the model.
+  A project has a port of its own, worked out from its path (23000-31999; any free one if that is taken), as a client that lost its
+  connection tries only that port again. The server keeps it when another project is opened in the same KiCad: after a restart with that
+  one the port is another, and `/ide` is needed once.
+- `API_CHANGE_SCOPE::KeepsWindows()`: a client's work doesn't raise, focus or move the pointer. On GTK every wx `SetFocus()` raises the
+  window if it isn't the active one: new code that a request reaches must ask it, unless it goes by a frame or a canvas, which do.
 - Branch `files`: reload on outside changes, autosave.
   - `TRACKED_FILES`: what KiCad last read or wrote of each file, its bytes. Everything that writes a document asks it whether the
     file on disk is still that one. A load uses exactly the bytes that were checked, never the file a second time.
@@ -31,6 +36,14 @@
 - Branches `route`, `schedit`, `live`, on top of `agent`, for the gaps in
   `docs/api-wishlist.md`: KiCad's own router and dragging; schematic edits that end as the
   editor's do; jobs, checks, showing and undo in an open KiCad.
+- Branch `busy`: who has to wait for whom (`common/api/person_at_work.*`, tests `agent-loop/kicad/busy.py`).
+  - Only what the person has begun keeps an edit out (`EDA_DRAW_FRAME::BegunWork`): not a tool that is merely on. What is begun is
+    known from what tools set anyway: the view pans by itself, or the pointer is kept in the canvas, from the first click to the
+    end. The few that don't are listed there, by name. A new tool needs nothing if it does as the others.
+  - For an edit a tool that is on is put down and taken up again (`TOOL_PUT_DOWN`, within the request): between two events it may
+    point to the item under the pointer, which the edit may free. Lost with it: the net that a zone tool took from the selection.
+  - Reads always go in but while the document is loaded, or an operation yields from inside its work (fill, check).
+  - The 3D plugins link `eda_draw_frame.cpp` and are unloaded again: what it calls must not pull in wxAny types (properties panel).
 - `kicad-lovely/`: branch `lovely-kicad`: all of our work, commit by commit on top of `fixes` of the bug-fix project (on our
   fork). What is built from it is the KiCad to use. Later fixes: merge `fork/fixes`. Issue 25366 stays out (check `zone-priority`).
   The branches named below went into it; `next` is the same as it was before, with an older form of the fixes.
@@ -48,8 +61,8 @@
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.
   What others did since the last `kc` is told by `session.meanwhile` (KiCad's `GetChangesSince`), its mark in `seen-*.json` there.
   The project's `.kicad_dru` and the rules in its `.kicad_pro` (net classes, board and ERC settings, not what KiCad writes there on
-  every save) are noted there by hash too (`rules_meanwhile`): a change is told once. `kc status` waits for nothing (`running(0)`) and
-  says what a busy KiCad keeps it from knowing; other commands wait 10 s, then raise `Busy` with the person's tool if KiCad tells it.
+  every save) are noted there by hash too (`rules_meanwhile`): a change is told once. `kc status` waits for nothing (`running(0)`);
+  other commands wait 10 s (`--wait`), then raise `Busy` with KiCad's words. `Busy` is no `Problem`: that means "not there" to lookups.
   The API can neither read nor delete the markers that `kc erc`/`kc drc` leave in an open editor: that they are there is noted per
   KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
@@ -190,5 +203,7 @@ them goes into it.
   `FootprintInstance` (fields, attributes, overrides...); its items keep the file's identifiers. Saved again it is the file
   KiCad writes, but for rectangle corners and net tie spaces. `kicad-cli api-server` loads both kifaces at the start, so
   every library request has a handler; it refuses documents of another project while anything is open (CloseAllDocuments).
+- All stock footprint libraries take 1.4 GB in memory, the symbols 1.1. A KiCad without a window loads all of a kind only for
+  `kc lib` without a library name. The library adapter is shared, but statics are one per kiface: what uses them must be virtual.
 - A symbol has one instance per sheet path: what adds one to a sheet in our code must give it one on every path of that sheet
   (`AddOtherPlacements`, `MoveInstancesIntoSheet`), or the other uses of the sheet don't list it.

@@ -257,6 +257,14 @@ with pcb.edit('A track from a pad on one layer') as e: e.track('C8.1', (pcb.pad(
 assert any(t.layer == pcb.layer('B.Cu') and math.dist(mm(t.start), pcb.pad('C8.1').at) < 1e-3 for t in pcb.api.get_tracks()), 'not on B.Cu'
 assert math.dist(pcb.part('C8').text_at, (172, 114)) < 1e-3, pcb.part('C8').text_at
 '''
+UNREADABLE = '''
+def busy(*_, **__): raise Busy('KiCad is busy loading the document')
+pcb.parts = sch.parts = sch.nets = pcb.net = sch.net = busy
+for ask in lambda: describe('C6'), lambda: describe('GND'), lambda: show('C6'):  # not "no part C6"
+    try: ask()
+    except Busy: continue
+    raise AssertionError('told of something else than that it is busy')
+'''
 SELECT = '''
 n = pcb.routing(pcb.net('CLOCK-RB6'))
 pcb.api.clear_selection()
@@ -514,7 +522,7 @@ class Run:
         self.files = [project.replace('.kicad_pro', '.kicad_' + kind) for kind in ('sch', 'pcb')]
 
     def kc(self, *arguments, code=0, stdin=None):
-        r = subprocess.run([beds.SKILL, *arguments, '-p', self.project] if arguments[0] != 'py' else
+        r = subprocess.run([beds.SKILL, *arguments, '-p', self.project] if 'py' not in arguments else
                            [beds.SKILL, '-p', self.project, *arguments], env=self.env, input=stdin, capture_output=True, text=True)
         text = (r.stdout + r.stderr).strip()
         if code is not None and r.returncode != code:
@@ -837,6 +845,7 @@ def gui(out, film):
         run.kc('py', stdin='pcb.api.revert()')
         run.says('read from its file anew: all is to be read again', run.kc('status'), 'meanwhile the board was opened again', 'READ AGAIN')
         run.check('which is told once', 'meanwhile' not in (r := run.kc('status')), r)
+        run.kc('py', stdin=UNREADABLE)
         # the person is in the middle of a track
         run.kc('show', 'C6')
         bed.key('Escape', 'PCB')
@@ -846,12 +855,18 @@ def gui(out, film):
         began_at = time.time()
         r = run.kc('status')
         run.check('status answers at once while they draw a track', time.time() - began_at < 5, f'{time.time() - began_at:.1f} s')
-        run.says('and says what it cannot tell, and what they are doing', r, 'KiCad is busy there', "'Route Single Track' is the tool in the board editor", 'the person sees: Active layer')
+        begun = "the PCB editor has a track begun ('Route Single Track'): finish it or press Esc there"
+        run.says('and says what they have begun', r, 'board: ', begun)
         run.check('the schematic of it is told as usual', 'schematic: saved' in r, r)
         run.says('selection answers too', run.kc('selection'), 'Active tool: Route Single Track')
-        r = run.kc('parts', 'C6', code=1)
-        run.says('the others wait, then say what answers and what the person is at', r, 'KiCad is busy', "'Route Single Track' is the tool in the board editor",
-                 '`kc status` and `kc selection` answer meanwhile')
+        run.says('reading goes on, and it is said that edits wait', run.kc('parts', 'C6'), 'C6', begun, 'Edits wait')
+        r = run.kc('py', stdin="with pcb.edit('x') as e: e.move('C6', by=(1, 0))", code=1)
+        run.says('an edit waits, then says what the person is at and how they end it', r, 'KiCad is busy: ' + begun, 'nothing was changed', 'kc --wait')
+        threading.Timer(4, lambda: bed.key('Escape', 'PCB')).start()
+        began_at = time.time()
+        r = run.kc('--wait', '60', 'py', stdin="with pcb.edit('x') as e: e.move('C6', by=(1, 0))")
+        run.check('one that may wait longer goes in when they are done, the tool still on', time.time() - began_at < 20 and 'Active tool: Route Single Track' in run.kc('selection'), r)
+        run.kc('undo')
         bed.key('Escape', 'PCB')
         bed.key('Escape', 'PCB')
         time.sleep(0.5)
@@ -975,15 +990,19 @@ def lock_rules(out):
         pid = next(int(d) for d in os.listdir('/proc') if d.isdigit() and with_text(f'/proc/{d}/cmdline', f'api-server --socket {directory}/tmp'))
         lock = f'{os.path.dirname(run.project)}/' + next(f for f in os.listdir(os.path.dirname(run.project)) if f.endswith('.lck'))
         r = package(clear, patch=f'[{pid}]')
-        run.says('a running KiCad that has the project is not its lock to take', r, 'REFUSED', f'process {pid}', 'has the project open', 'locks 1')
+        run.says('a running KiCad that has the project is not its lock to take', r, 'REFUSED', 'a running KiCad holds ~', 'locks 1')
         os.kill(pid, 9)
         end = time.time() + 10
         while os.path.exists(f'/proc/{pid}') and time.time() < end:
             time.sleep(0.1)
         run.check('a killed KiCad leaves its lock', os.path.exists(lock))
+        owner = json.load(open(lock))
+        written = dict(owner)
+        del owner['token']  # as KiCad 10 writes them, which holds no system lock
+        with open(lock, 'w') as f:
+            json.dump(owner, f)
         r = package(clear, patch=f'[{sleeper.pid}]')
         run.says('one that may be running and cannot be asked: refused, with its number', r, 'REFUSED', f'process {sleeper.pid} (sleep)', 'does not answer', 'locks 1')
-        owner = json.load(open(lock))
         with open(lock, 'w') as f:
             json.dump(dict(owner, hostname='elsewhere'), f)
         run.says('another host: refused', package(clear), 'REFUSED', f"is of {owner['username']}@elsewhere", 'locks 1')
@@ -995,6 +1014,10 @@ def lock_rules(out):
         else:
             run.check('a PID namespace of its own: refused (no unshare here: not tried)', True)
         run.says('all certain: removed, and said so', package(clear), 'removed ~', 'left by a KiCad that is gone', 'locks 0')
+        with open(lock, 'w') as f:
+            json.dump(written, f)
+        run.says("one of a KiCad that holds a system lock while it lives: free, so removed, whatever runs", package(clear, patch=f'[{sleeper.pid}]'),
+                 'removed ~', 'locks 0')
         run.says('and `start` goes on', run.kc('start'), 'without a window')
     finally:
         sleeper.kill()
