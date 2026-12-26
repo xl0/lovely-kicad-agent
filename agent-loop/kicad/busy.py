@@ -574,12 +574,14 @@ def stands(w):
 LATE = {
     BOARD: {
         'a via': (DRAW + 'via', ('click', 0), ('go', 4)),
+        'two vias': (DRAW + 'via', ('click', 0), ('click', 4), ('go', 5)),
         'a line, ended with Escape': (DRAW + 'line', ('click', 0), ('click', 4), ('key', 'Escape'), ('go', 5)),
         'a straight track': (ROUTE + 'SingleTrack', ('click', 0), ('double', 1), ('go', 4)),
         'a track with a corner': (ROUTE + 'SingleTrack', ('click', 0), ('go', 1), ('double', 5), ('go', 6)),
     },
     SHEET: {
         'a cross': (SDRAW + 'placeNoConnect', ('click', 0), ('go', 4)),
+        'two crosses': (SDRAW + 'placeNoConnect', ('click', 0), ('click', 4), ('go', 5)),
         'a wire': (WIRE + 'drawWires', ('click', 0), ('double', 1), ('go', 4)),
         'a wire, then Escape': (WIRE + 'drawWires', ('click', 0), ('double', 1), ('key', 'Escape'), ('go', 4)),
     }}
@@ -587,7 +589,8 @@ LATE = {
 
 def late(project, title, only=(), **inputs):
     """Clicks count where they were made, whether KiCad follows the person, or does not answer for a moment and they go on, with an agent's
-    edit in that moment or without, or with one between the button's down and up. Not so what is dragged or moved, or begun by a key"""
+    edit in that moment or without, or goes on while the button is down again, or with an edit between its down and up.
+    Not so what is dragged or moved, or begun by a key"""
     with editor(project, title, **inputs) as w:
         p = person(w, title)
         hand = Hand(p)
@@ -606,6 +609,18 @@ def late(project, title, only=(), **inputs):
             with stands(w):
                 does(0.03)
 
+        def until_the_last_press():
+            presses = [1 for what, _ in steps for _ in range({'click': 1, 'double': 2}.get(what, 0))]
+
+            def held():
+                presses.pop()
+                if not presses:
+                    os.kill(w.pid, signal.SIGCONT)
+                    time.sleep(0.3)
+
+            with stands(w):
+                does(0.03, held)
+
         def with_an_edit():
             answer = []
             agent = threading.Thread(target=lambda: (time.sleep(0.1), answer.append(said(p.edit))))
@@ -614,7 +629,8 @@ def late(project, title, only=(), **inputs):
             agent.join()
             ok('  the edit goes in, or is told what is begun', answer[0] == 'yes' or 'begun' in answer[0], answer)
 
-        ways = {'': lambda: does(0.35), ', KiCad stands': while_it_stands, ', KiCad stands and an edit comes': with_an_edit,
+        ways = {'': lambda: does(0.35), ', KiCad stands': while_it_stands, ', KiCad stands until the last press': until_the_last_press,
+                ', KiCad stands and an edit comes': with_an_edit,
                 ', an edit comes while the button is down': lambda: does(0.35, lambda: said(p.edit))}
         for name, (action, *steps) in LATE[title].items():
             if only and not any(o in name for o in only):
@@ -800,7 +816,8 @@ def quick(project, title, only=(), **inputs):
 
 
 def waits(project, title, only=()):
-    """An edit lets the person's hand go first, a second at most, so that a click does not meet a KiCad that is at work. Reads don't wait"""
+    """An edit lets the person's hand go first, a second at most, so that a click does not meet a KiCad that is at work. Reads
+    don't wait, unless they come behind such an edit"""
     with editor(project, title) as w:
         p = person(w, title)
         hand = Hand(p, 0)

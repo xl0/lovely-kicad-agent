@@ -84,7 +84,8 @@ failed, and opens no window on your display.
 - `busy.py` (checks `window-busy-*`): what a client can do while the person has a tool, a menu or a dialog in the editor. Every tool, by
   mouse and keys, in two states: on, with nothing begun (edits go in, the tool stays on), and begun (edits are refused with the
   tool's name and the way out, reads go in). `drawn`: what is drawn after an edit under the tool is what it would have been.
-  `late`: KiCad's process is stopped while the person clicks and goes on, with and without an edit: clicks must land where they were made.
+  `late`: KiCad's process is stopped while the person clicks and goes on, with and without an edit, or goes on while the
+  button is down again: clicks must land where they were made.
   `quick`: quick hands on a KiCad that is at work, such as a click just after `m`, or Escape in a drag: as at leisure. `waits`: an edit
   lets the person's hand go first. `chance`: random order under heap checks. `busy.py --check table --build dist/X` only prints what KiCad answers. A new tool: a row in `TOOLS`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
