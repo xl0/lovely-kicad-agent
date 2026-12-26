@@ -1053,6 +1053,27 @@ with pcb.edit('C503 away, and a track where it was') as e:
 VIA_NO_ROOM = '''
 with pcb.edit('No room') as e: e.via(near=(20, 20), net='GND', within=1)
 '''
+VIA_PASTE = '''
+with pcb.edit('Beside the pad') as e: e.via(near='C101.2', diameter=0.4, drill=0.3)
+with pcb.edit('Too near') as e: e.via((83.06, 54.35), net='GND', diameter=0.5, drill=0.3)
+with pcb.edit('In the pad') as e: e.via('C101.2', diameter=0.5, drill=0.3)
+'''
+VIA_ON_OWN = '''
+with pcb.edit('On its own track') as e: e.via(near=(112.75, 67.55), net='/CC2')
+'''
+VIA_KEPT_OUT = '''
+with pcb.edit('Under the antenna') as e: e.zone(None, ['F.Cu', 'B.Cu'], [(83, 70), (92, 70), (92, 78), (83, 78)], keepout='tracks vias', name='antenna')
+'''
+VIA_PARTS_OUT = '''
+with pcb.edit('No parts here') as e: e.zone(None, 'B.Cu', [(83, 74), (86, 74), (86, 77), (83, 77)], keepout='pads footprints')
+'''
+VIA_PUSHED = '''
+with pcb.edit('C503 onto tracks') as e: e.move('C503', by=(0, 1.2))
+'''
+VIA_NARROWER = '''
+x1, y1, x2, y2 = pcb.outline()
+with pcb.edit('A narrower board') as e: e.outline((x1, y1), (x2 - 1.5, y2), replace=True)
+'''
 VIA_RETURNS = '''
 with pcb.edit('Return vias') as e: e.return_vias('HDMI_PI.D?_?', 'PCIE_PI.CLK_?', 'PCIE_PI.?X_?', 'USB_C.D_?')
 '''
@@ -1065,7 +1086,7 @@ def six_layers(out):
         run.kc('start')
         errors = run.kc('py', stdin=VIA_ERRORS)
         r = run.kc('py', stdin=VIA_GROUND)
-        run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.15,73.98, 0.54 mm from C503.2, a straight track fits; on the zone of', '+ track GND B.Cu')
+        run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.23,73.93, 0.62 mm from C503.2, a straight track fits; on the zone of', '+ track GND B.Cu')
         run.check('and nothing to warn of', '!' not in r, r)
         r = run.kc('py', stdin=VIA_RETURNS)
         run.says('return vias where there is room', r, ' 4 had a via within 1 mm, + ', 'no room at ', '/CM5/HDMI_PI.D0_N at 94.15,62.85 (GND: the nearest place is ')
@@ -1080,8 +1101,19 @@ def six_layers(out):
         run.says('which KiCad says of', run.kc('drc', code=None), 'edge_clearance')
         run.says('a track over a part', run.kc('py', stdin=VIA_ONTO), 'touches pad C503.2 (GND)')
         r = run.kc('py', stdin=VIA_AWAY)
-        run.check('a part that goes in the same block is in no one\'s way', 'pad C503' not in r and '+ track /CC1' in r, r)
+        run.check('a part that goes in the same block is in no one\'s way', 'touches pad' not in r and '+ track /CC1' in r, r)
         run.says('no room: nothing is done', run.kc('py', code=1, stdin=VIA_NO_ROOM), 'no room for a via GND of ')
+        run.kc('stop', '--discard')
+        run.kc('start')
+        r = run.kc('py', stdin=VIA_PASTE)
+        run.says('the hole of a via keeps from the paste of its own pad too', r, '+ via GND at 82.96,54.35, 0.59 mm from C101.2')
+        run.says('and one told by hand is warned of', r, "! via GND at 83.06,54.35: ", 'its hole 0.055 mm from pad C101.2 (GND): solder paste runs into it (0.1 at least)')
+        run.check('but not one in the pad', r.count('solder paste') == 1, r)
+        run.says('its own track is no obstacle', run.kc('py', stdin=VIA_ON_OWN), '+ via /CC2 at 112.75,67.55, 0.00 mm')
+        run.says('a new keep-out names what lies in it', run.kc('py', stdin=VIA_KEPT_OUT), "! in a keep-out 'antenna': ", 'track /IO/SCL F.Cu at ', 'track /IO/SCL B.Cu at ', 'via GND at ')
+        run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
+        run.says('a part moved onto copper of others', run.kc('py', stdin=VIA_PUSHED), '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ', 'via GND at ')
+        run.says('a new outline names what is beyond it', run.kc('py', stdin=VIA_NARROWER), "! beyond the board's edge or too near to it: ", 'pad H103.1 (GND) at ')
     finally:
         run.kc('stop', '--discard', code=None)
         shutil.rmtree(directory)

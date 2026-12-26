@@ -2,7 +2,7 @@
 """What `e.track`, `e.via` and `e.via(near=)` say (kicad_agent/room.py) against KiCad's rule check: tracks and vias at random places of a
 board, most of them beside something, with any net and at any angle, half of them at the very limit; then vias where it says there is room. Counts what only one of the two finds.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_room.py [--source KICAD_SOURCE_TREE] [--seed N] [--tracks 400] [--free 100] [--rules FILE.kicad_dru ...] [--show] [--boards BOARD ...]
+    KICAD_AGENT_PREFIX=dist/NAME test_room.py [--source KICAD_SOURCE_TREE] [--seed N] [--tracks 400] [--free 100] [--upset 0] [--rules FILE.kicad_dru ...] [--show] [--boards BOARD ...]
 
 BOARD: a project below the demos. Ends with 1 if the two differ in more than one of a hundred places or a place called free is none."""
 import argparse
@@ -17,11 +17,11 @@ import tempfile
 import time
 
 import lab
-from kicad_agent.board import within
+from kicad_agent.board import Footprint, within
 from kicad_agent.boardio import MM
-from kicad_agent.room import New, Room, xy
-from kipy.board_types import Track, Via
-from kipy.geometry import Vector2
+from kicad_agent.room import New, Room, called, reference, xy
+from kipy.board_types import BoardRectangle, Pad, Track, Via, Zone
+from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board import board_rules_pb2, board_types_pb2 as bt
 
 BOARDS = ['stickhub/StickHub', 'interf_u/interf_u', 'pic_programmer/pic_programmer', 'cm5_minima/CM5_MINIMA_3', 'royalblue54L_feather/RoyalBlue54L-Feather',
@@ -32,6 +32,7 @@ KINDS = 'CLEARANCE SHORTING_ITEMS TRACKS_CROSSING HOLE_CLEARANCE DRILLED_HOLES_T
     'ANNULAR_WIDTH DRILL_OUT_OF_RANGE COPPER_OUTSIDE_BOARD'.split()
 KINDS = {getattr(board_rules_pb2, f'DRCET_{x}') for x in KINDS}
 SIZES = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('VIA_DIAMETER', 'ANNULAR_WIDTH', 'DRILL_OUT_OF_RANGE')}  # no matter of the place
+AREAS = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('EDGE_CLEARANCE', 'ALLOWED_ITEMS', 'COPPER_OUTSIDE_BOARD')}
 LIMIT = 199  # errors of a kind that KiCad's check tells (ERROR_LIMIT, drc_engine.cpp)
 JOINING = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('DANGLING_TRACK', 'DANGLING_VIA', 'UNCONNECTED_ITEMS')}  # new items lead nowhere: of course
 
@@ -132,6 +133,75 @@ def describe(new):
         '' if len(new.line) == 1 else f' {bt.BoardLayer.Name(new.item.layer)}')
 
 
+def upsets(board, bed, a):
+    """What `Room.upset` says of new keep-outs, new outlines and moved parts, against what the check finds more than before. By the names of what
+    was there: a name that both have counts as one"""
+    r, lines, count = bed.random, [], collections.Counter()
+    parts, pads = board.get_footprints(), board.get_pads()
+    of = {i.id.value: reference(f) for f in parts for i in f.definition.items if isinstance(i, Pad)}
+    names = {p.id.value: f'a hole of {of.get(p.id.value)}' if p.proto.type == bt.PT_NPTH else f'pad {of.get(p.id.value)}.{p.number}' + f' ({p.net.name})' * bool(p.net.name) for p in pads} | {f.id.value: reference(f) for f in parts}
+    names |= {x.id.value: called(x) for x in (*board.get_tracks(), *board.get_vias())}
+    seen = lambda: [(m.error_type, *sorted(i.value for i in m.items)) for m in board.run_drc(report_all_track_errors=True) if m.error_type in KINDS]
+    before = seen()
+    for k in range(a.upset):
+        what, made, gone, moved, was = ('keep-out', 'edge', 'part')[k % 3], [], [], [], None
+        (x, y), w, h = r.choice(bed.spots), r.uniform(1, 12), r.uniform(1, 12)
+        if what == 'keep-out':
+            z, line, kinds = Zone(), PolyLine(), r.sample(['tracks', 'vias', 'pads', 'footprints'], r.randrange(1, 5))
+            for c in ((x, y), (x + w, y + h / 3), (x + w, y + h), (x, y + h)):
+                line.append(PolyLineNode.from_point(vector(c)))
+            z.outline = PolygonWithHoles()
+            z.outline.outline = line
+            z.layers = r.sample(bed.layers, r.randrange(1, len(bed.layers) + 1))
+            z.proto.type = bt.ZT_RULE_AREA
+            z.proto.ClearField('copper_settings')
+            for kind in kinds:
+                setattr(z.proto.rule_area_settings, f'keepout_{kind}', True)
+            made, told = [z], f'keep-out {" ".join(kinds)} at {x:.2f},{y:.2f}'
+        elif what == 'edge':
+            gone = [s for s in board.get_shapes() if s.layer == bt.BL_Edge_Cuts]
+            box = [b for s in gone for b in [s.bounding_box()]]
+            x1, y1 = (min(getattr(b.pos, c) for b in box) / MM for c in 'xy')
+            x2, y2 = (max(getattr(b.pos, c) + getattr(b.size, c) for b in box) / MM for c in 'xy')
+            rectangle, cut = BoardRectangle(), [r.uniform(0, 0.08) * (x2 - x1) for _ in range(4)]
+            rectangle.layer, rectangle.attributes.stroke.width = bt.BL_Edge_Cuts, 100000
+            rectangle.top_left, rectangle.bottom_right = vector((x1 + cut[0], y1 + cut[1])), vector((x2 - cut[2], y2 - cut[3]))
+            made, told = [rectangle], f'edge in by {[round(c, 2) for c in cut]}'
+        else:
+            f = r.choice([f for f in parts if any(isinstance(i, Pad) for i in f.definition.items)])
+            was, told = (Vector2.from_xy(f.position.x, f.position.y), Angle.from_degrees(f.orientation.degrees)), f'{reference(f)} to {x:.2f},{y:.2f}'
+            f.position, f.orientation, moved = vector((x, y)), Angle.from_degrees(r.choice((0, 90, r.uniform(0, 360)))), [f]
+        t = time.time()
+        room = Room(board, parts, {f.id.value for f in moved}, (), {g.id.value for g in gone}, made)
+        ours = {n: cause for cause, found in room.upset([(f, f.layer, Footprint(f).hull) for f in parts]).items() for n in found}
+        count['ms'] += round(1000 * (time.time() - t))
+        if gone:
+            board.remove_items(gone)
+        new = board.create_items(made) if made else []
+        if moved:
+            board.update_items(moved)
+        board.refill_zones(poll_interval_seconds=0.05)
+        mine = {i.id.value for f in moved for i in f.definition.items if isinstance(i, (Pad, Zone))} | {f.id.value for f in moved}
+        theirs = {}
+        after = seen()
+        for m in set(after) - (set(before) if what != 'edge' else {m for m in before if m[0] not in AREAS}):  # what was beyond the old edge may be beyond the new one
+            on_area = m[0] in AREAS
+            theirs |= {names[i]: kind_name(m[0]) for i in m[1:] if i in names and (on_area or names[i][:4] in ('trac', 'via ') and mine & set(m[1:]))}
+        if new:
+            board.remove_items(new)
+        if gone:
+            board.create_items(gone)
+        if moved:
+            f.position, f.orientation = was
+            board.update_items(moved)
+        full = max(collections.Counter(m[0] for m in after).values(), default=0) >= LIMIT  # KiCad has not told all then
+        missed, false = set(theirs) - set(ours), set() if full else set(ours) - set(theirs)
+        count.update({f'{what}s': 1, f'{what}: both': len(set(ours) & set(theirs)), f'{what}: missed': len(missed), f'{what}: false': len(false)})
+        if a.show and (missed or false):
+            lines.append(f'    {told}: MISSED {[(n, theirs[n]) for n in sorted(missed)][:4]} FALSE {[(n, ours[n]) for n in sorted(false)][:4]}')
+    return [f'    what upsets: {dict(sorted(count.items()))}'] + lines, sum(v for k, v in count.items() if 'missed' in k or 'false' in k) > sum(v for k, v in count.items() if 'both' in k) / 50
+
+
 def tried(name, rules, a):
     demo = f'{a.source}/demos/{name}.kicad_pro'
     out = tempfile.mkdtemp(prefix='b', dir=lab.LAB)
@@ -204,6 +274,10 @@ def tried(name, rules, a):
         lines.insert(1, f'    {len(vias)} of {a.free} vias put where there is room within 3 mm, {sum(far) / max(1, len(far)):.2f} mm away on average: {sum(map(bool, found))} with errors, {len(taken)} took another net; '
                      f'searched {t:.2f} s; but for these: {dict(others)}')
         bad += any(found)
+        if a.upset:
+            more, wrong_ = upsets(board, bed, a)
+            lines += more
+            bad += wrong_
         for v, theirs in zip(vias, found):
             for m in list(theirs.values())[:1]:
                 len(lines) < 60 and lines.append(f'    NOT FREE {v.net.name} {xy(v.position)}: {kind_name(m.error_type)} {m.description}: ' + ' '.join(map(str, theirs)))
@@ -217,6 +291,7 @@ def main():
     p.add_argument('--seed', type=int, default=1)
     p.add_argument('--tracks', type=int, default=400)
     p.add_argument('--free', type=int, default=100)
+    p.add_argument('--upset', type=int, default=0, help='so many new keep-outs, outlines and moved parts, against what was there')
     p.add_argument('--rules', nargs='+', default=[None], help='custom rules instead of those of the board')
     p.add_argument('--show', action='store_true', help='each place where the two differ')
     p.add_argument('--jobs', type=int, default=2)

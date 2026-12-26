@@ -40,11 +40,15 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
   rules, holes, edge, keep-outs), and for a via the nearest place with room:
   `! via /CC2 at 110,50: touches via GND; 0.05 mm from via /D3_N (0.2 asked); room at 109.78,49.49`. No `!` means that `kc drc` finds nothing too
   near either. Zones of other nets are no hit: they are filled anew round it. `kc drc` keeps the last word, on what is not looked at: what a custom
-  `physical_clearance` asks to silkscreen, creepage, solder mask that is open over two nets, lengths, pairs, and the parts you move onto tracks.
+  `physical_clearance` asks to silkscreen, creepage, solder mask that is open over two nets, lengths, pairs, and pads of one part near those of another.
   Rules that KiCad can't tell the place of are taken to hold everywhere, and named.
+- The other way round too: a new or changed keep-out or outline, and a part that you moved, name what was there and does not go with them:
+  `! in a keep-out 'antenna': track /SCL F.Cu at 89.55,76.5 and 11 more; via GND at 85.02,78.16; 7 pads of U1`, `! too near to C503 where it is now: ...`,
+  `! beyond the board's edge or too near to it: ...`. Zones are not named: they are filled anew round a keep-out.
 - `! via /CC1 at 85.45,73.98 is of GND now`: KiCad gives a track or via that joins no pad of its net the net of the copper it lies on (a zone will do), and
   no rule check says so. Draw a via and the track that joins it in one block.
-- `e.via(near=)` keeps out of pads that are soldered and bare copper, and says which zones of its net it lands on. No room: nothing is done, the block ends.
+- `e.via(near=)` keeps out of pads that are soldered and bare copper, and says which zones of its net it lands on. Its hole stays 0.1 mm from any
+  pad with solder paste, 0.15 where there is room (heat pads aside); a via told by hand that comes nearer is warned of. No room: nothing is done, the block ends.
 - `e.return_vias`: a signal's return current runs in the nearest plane; where the signal goes to a layer with another plane of the same net, a via beside it
   joins the two. It names places without room (and how far the nearest is: `within=2`), and those between planes of two nets, where a capacitor
   belongs. `kp impedance` (kicad-physics) names the same places and prints the call. For fast nets: a slow one needs none.

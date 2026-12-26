@@ -16,8 +16,11 @@ GRID, ROUND = 0.01, 0.005  # places for vias are on it; KiCad takes round edges 
 BESIDE, STEP = 2, 0.25  # so far along a track from its via the plane is looked for that carries its return current, at places so far apart
 ANTIPAD = 0.6  # round a via: no plane is looked for there
 STRIP = 0.25
+PASTE, BETTER, DETOUR = 0.1, 0.15, 0.5  # from a via's hole to a pad with solder paste, which runs into it: at least, and where that is no more than so much farther off
 AHEAD = 5  # pads so far around are read along with those that are asked for
 OTHERWISE = 'length)', 'skew)', 'uncoupled)', 'count)', 'path)', 'ratio)', 'depth)'  # kinds of rules that no place for a track or via breaks
+BEYOND = "beyond the board's edge or too near to it"
+PART = 'part'  # beside TRACK, VIA and PAD what a keep-out can forbid
 THE_HOLE, HOLES, ITS_HOLE = 'the hole of ', 'hole to hole of ', 'its hole to '
 Hit = collections.namedtuple('Hit', 'short thing gap asked at how')  # short: how much is missing; how: what was measured, if not copper to copper
 Change = collections.namedtuple('Change', 'net at planes')  # a via where a track changes layers; planes: [(layer, net)] that carry its return current
@@ -72,6 +75,13 @@ class Area:
 
 def xy(v):
     return v.x / MM, v.y / MM
+
+
+def solid(kind, net, layers, core, r=0):
+    """A New of what is no track or via: a pad, or the area of a part. A little wider, for two that overlap to be too near by something"""
+    new = object.__new__(New)
+    new.item, new.net, new.kind, new.line, new.drill, new.r, new.layers = None, net, kind, [*core, core[0]] if len(core) > 2 else list(core), None, r + 2 * EPSILON, frozenset(layers)
+    return new
 
 
 def spanned(via, copper):
@@ -133,6 +143,8 @@ def apart(line, core):
         return (-d if inside(sides(core), line[0]) else d), line[0]
     if len(core) > 2 and inside(sides(core), line[0]):
         return 0, line[0]
+    if len(line) > 3 and line[0] == line[-1] and inside(list(zip(line, line[1:])), core[0]):
+        return 0, core[0]
     best = math.inf, None
     for a, b in zip(line, line[1:]):
         for c, d in sides(core):
@@ -153,6 +165,7 @@ class Room:
         settings = board.get_design_rules().rules.proto
         self.ignored, self.opening = {x.rule_type for x in settings.severities if x.severity == RuleSeverity.RS_IGNORE}, max(0, settings.solder_mask_paste.mask_expansion.value_nm)
         self.reach = self.rules.farthest() + 0.01
+        self.made = {id(x) for x in made}
         self.footprints, self.flipped, self.other_side = footprints, set(flipped), dict(zip(self.copper, self.copper[::-1]))
         self.entries, self.edges, self.known, self.filled = [], [], {}, {}  # an entry: [box, its things or None as long as nobody has asked, item]
         tracks = [x for x in (*board.get_tracks(), *board.get_vias()) if x.id.value not in gone]
@@ -243,7 +256,7 @@ class Room:
 
     def _keep_out(self, z, f):
         s, layers = z.proto.rule_area_settings, [x for x in z.layers if x in self.copper]
-        kinds = {kind for kind, no in ((TRACK, s.keepout_tracks), (VIA, s.keepout_vias)) if no}
+        kinds = {kind for kind, no in ((TRACK, s.keepout_tracks), (VIA, s.keepout_vias), (PAD, s.keepout_pads), (PART, s.keepout_footprints)) if no}
         for q in z.proto.outline.polygons if kinds and layers else ():
             name = 'a keep-out' + (f' {z.name!r}' if z.name else '') + (f' of {reference(f)}' if f else '')
             self._put(z, name, kinds, None, self._on(f, layers), self._placed(f, flat(q.outline)), 0)
@@ -358,10 +371,10 @@ class Room:
         # What asks for nothing is still not to be in a hole or over the edge
         return [(r + x, x, how) for r, x, how in asked if None not in (r, x) and (x or how in (THE_HOLE, ITS_HOLE) or thing.rule[0] == EDGE) and (how in thing.hole or not thing.hole)]
 
-    def hits(self, new):
-        """[Hit]: what it is too near to by the rules that hold where it is, one for each item, the worst first"""
+    def hits(self, new, among=None):
+        """[Hit]: what it is too near to by the rules that hold where it is, one for each item, the worst first. among: of these Things only"""
         out, places = {}, self.places(new.line, new.r)
-        for t in self.near(self.reaches(new)):
+        for t in self.near(self.reaches(new)) if among is None else among:
             if t.item is not new.item and (needs := self.needs(new, t, places)):
                 d, at = apart(new.line, t.core)
                 for need, asked, how in needs:
@@ -369,6 +382,64 @@ class Room:
                     if short > EPSILON and self.asked_of(t, how) not in self.ignored and (id(t.item) not in out or short > out[id(t.item)].short):
                         out[id(t.item)] = Hit(short, t, asked - short, asked, at, how)
         return sorted(out.values(), key=lambda h: -h.short)
+
+    def upset(self, parts):
+        """{what is new: {what does not go with it: [where]}}, in words. New are keep-outs and edges that were made or changed, and all of a part
+        that was moved. Against these: the tracks, vias, pads and parts that were there; and a moved part against all keep-outs and edges.
+        A part beyond the edge is told only if it was not there before.
+        parts: [(footprint, its layer, what gives the corners round it)]. Not looked at: pad to pad, and zones, which are filled anew round all of it."""
+        turned = {i for f in self.footprints if (was := self.was.get(i := f.id.value)) and (f.position != was.position or f.orientation != was.orientation)} | self.flipped
+        own = {id(i): f for f in self.footprints for i in f.definition.items}
+        owner = lambda item: self.part.get(item.id.value) if isinstance(item, Pad) else own.get(id(item))
+        moved = lambda item: bool(f := owner(item)) and f.id.value in turned
+        edge, area = lambda t: isinstance(t.rule, tuple) and t.rule[0] == EDGE, lambda t: isinstance(t.rule, set) or edge(t)
+        self.read([box for box, _, item in self.entries if isinstance(item, Pad) and moved(item)])
+        there = [(box, t) for box, things, _ in self.entries for t in things or ()]
+        fresh = [(box, t) for box, t in there if moved(t.item) or area(t) and id(t.item) in self.made]
+        if not fresh:
+            return {}
+        new_edge = any(edge(t) for _, t in fresh)
+        off = lambda at, item: bool(self.outline) and (new_edge or moved(item) and self.outline.has(xy(self.was.get(owner(item).id.value, owner(item)).position))) and not self.outline.has(at)
+        cells = lambda box: [(i, j) for i in range(math.floor(box[0] / AHEAD), math.floor(box[2] / AHEAD) + 1) for j in range(math.floor(box[1] / AHEAD), math.floor(box[3] / AHEAD) + 1)]
+
+        def grid(things):
+            out = collections.defaultdict(list)
+            for box, t in things:
+                for c in cells(box):
+                    out[c].append((box, t))
+            return out
+        new, all_areas, new_areas = grid(fresh), grid(x for x in there if area(x[1])), grid(x for x in fresh if area(x[1]))
+        by = lambda where, box: list({id(t): t for c in cells(box) for b, t in where.get(c, ()) if meet(b, box)}.values())
+        wide = lambda box: (box[0] - self.reach, box[1] - self.reach, box[2] + self.reach, box[3] + self.reach)
+        out = collections.defaultdict(lambda: collections.defaultdict(list))
+
+        def judge(what, thing, among, beyond=False):
+            """Tells what one of those that were there comes too near to"""
+            hits = self.hits(thing, among)
+            for h in hits:
+                out[f'in {h.thing.name}' if isinstance(h.thing.rule, set) else BEYOND if edge(h.thing) else f'too near to {reference(owner(h.thing.item))} where it is now'][what].append(h.at)
+            if beyond and not hits:
+                out[BEYOND][what].append(thing.line[0])
+        for box, _, item in self.entries:
+            if isinstance(item, (Track, ArcTrack, Via)) and id(item) not in self.made:
+                among, beyond = by(new, wide(box)), off(line_of(item)[0], item)
+                if among or beyond:
+                    judge(called(item), New(item, self.copper), among, beyond)
+        pads = [(e, among, beyond) for e in self.entries if isinstance(e[2], Pad) for among in [[t for t in by(all_areas if moved(e[2]) else new_areas, wide(e[0])) if owner(t.item) is not owner(e[2])]]
+                for beyond in [off(((e[0][0] + e[0][2]) / 2, (e[0][1] + e[0][3]) / 2), e[2])] if among or beyond]
+        self.read([e[0] for e, *_ in pads])
+        for (_, things, item), among, beyond in pads:
+            for t in [t for t in things if not t.hole] or things[:1]:
+                judge(t.name, solid(PAD, t.net, t.layers, t.core, t.r), [x for x in among if not edge(x)])
+                if item.proto.fab_property != bt.PFP_CASTELLATED and item.proto.type not in (bt.PT_EDGE_CONNECTOR, bt.PT_NPTH):  # how near a pad may come to the edge the table does not say: as a track
+                    judge(t.name, solid(TRACK, t.net, t.layers, t.core, t.r), [x for x in among if edge(x)], beyond)
+        for f, layer, corners in parts if any(isinstance(t.rule, set) and PART in t.rule for _, t in there) else ():
+            if not any(getattr(i, 'layer', None) in (bt.BL_F_CrtYd, bt.BL_B_CrtYd) for i in f.definition.items):  # KiCad goes by that alone
+                continue
+            line = corners()
+            among = [t for t in by(all_areas if f.id.value in turned else new_areas, around(line)) if not edge(t) and owner(t.item) is not f]
+            judge(reference(f), solid(PART, '', [layer], line), among)
+        return out
 
     def asked_of(self, thing, how):
         """KiCad's kind of error for it"""
@@ -421,9 +492,25 @@ class Room:
                         f'touches {h.how}{h.thing.name}{layers}' if h.gap <= 0 else f'{number(h.gap)} mm from {h.how}{h.thing.name}{layers} ({number(h.asked)} asked)') + where)
         return list(dict.fromkeys(out))
 
+    def beside_paste(self, new):
+        """[(how far its hole is from the pad, the pad's name)] of a via beside pads with solder paste, nearer than PASTE. Not of one in a pad: that is meant"""
+        box = around(new.line, new.drill + PASTE)
+        found = [(apart(new.line, t.core)[0] - t.r, t) for t in self.near(box) if self.pasted(t)]
+        return [] if any(d < 0 for d, _ in found) else sorted((max(0, d - new.drill), t.name) for d, t in found if d - new.drill < PASTE - EPSILON)
+
+    def pasted(self, thing):
+        """Whether it is the copper of a pad that gets solder paste. A heat pad's goes on in spots, and vias belong there"""
+        return isinstance(thing.item, Pad) and not thing.hole and thing.item.proto.fab_property != bt.PFP_HEATSINK and not {bt.BL_F_Paste, bt.BL_B_Paste}.isdisjoint(thing.item.padstack.layers)
+
     def free(self, new, point, within, lead=None, areas=()):
-        """The place nearest `point` for a via, or None if there is none so near: legal, on the board and not in a pad for soldering.
-        lead: a track (New) that starts at its line's first point and has to fit as well, straight to the via. areas: each an Area it has to be in."""
+        """The place nearest `point` for a via, or None if there is none so near: legal, on the board, not in a pad for soldering and its hole PASTE
+        from those with paste, or BETTER if that is not much farther off. lead, areas: as in `_free`"""
+        better = self._free(new, point, within, lead, areas, BETTER)
+        nearer = math.dist(better, point) - DETOUR if better else within
+        return nearer > 0 and self._free(new, point, nearer, lead, areas, PASTE) or better
+
+    def _free(self, new, point, within, lead, areas, paste):
+        """lead: a track (New) that starts at its line's first point and has to fit as well, straight to the via. areas: each an Area it has to be in."""
         areas = [(a, a.sides(around([point], within + 1))) for a in (*areas, *[self.outline] * bool(self.outline))]
         things = [(new, None, t) for t in self.near(around([point], within + new.r + self.reach))]
         if lead:
@@ -436,7 +523,7 @@ class Room:
         def needs(places):
             """How far the middle has to be from each thing, at least"""
             if places not in needed:
-                needed[places] = [max([-math.inf] + [x + t.r + ROUND for x in [*(x for x, *_ in self.needs(what, t, places, any_of=True)), *[new.r + self.bare(t)] * (what is new)]])
+                needed[places] = [max([-math.inf] + [x + t.r + ROUND for x in [*(x for x, *_ in self.needs(what, t, places, any_of=True)), *[new.r + self.bare(t), new.drill + paste if self.pasted(t) else -math.inf] * (what is new)]])
                                   for what, _, t in things]
             return needed[places]
 
@@ -547,6 +634,10 @@ class Room:
         """Whether a via or plated hole of the net is so near that goes through all these layers"""
         return any(math.dist(at, xy(x.position)) <= within + 1e-6 for *_, x in self.entries if isinstance(x, (Via, Pad)) and x.net and x.net.name == net and (
             set(layers) <= spanned(x, self.copper) if isinstance(x, Via) else x.proto.type == bt.PT_PTH))
+
+
+def called(item):
+    return f'via {item.net.name}' if isinstance(item, Via) else f'track {item.net.name} {bt.BoardLayer.Name(item.layer)[3:].replace("_", ".")}'
 
 
 def reference(footprint):

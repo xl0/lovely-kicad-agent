@@ -967,16 +967,26 @@ class BoardEdit(Edit):
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
 
     def _too_near(self):
-        """Tells what the new tracks and vias come too near to"""
-        from .room import New
+        """Tells what the new tracks and vias come too near to, and what new keep-outs, edges and places of parts do"""
+        from .room import PASTE, New
         self._drawn = [i for _, i in (*self.new.values(), *self.created) if isinstance(i, (Track, ArcTrack, Via))]
-        if not self._drawn:
+        areas = [i for _, i in (*self.new.values(), *self.created, *self.touched.values(), *self.updated.values()) if isinstance(i, Zone) and i.is_rule_area() or getattr(i, 'layer', None) == BoardLayer.BL_Edge_Cuts]
+        if not self._drawn and not areas and not self._left and not self._flips:
             return
         try:
             room = self._room()
+            upset = room.upset([(p.item, F_CU if p.side == 'front' else B_CU, p.hull) for p in self._every if p.item.id.value not in self._gone])
         except ApiError as e:
-            self.changes.append(f'! what the new tracks and vias come near to was not looked at: {e}')
+            self.changes.append(f'! what the new comes near to was not looked at: {e}')
             return
+        for cause, found in upset.items():
+            of = collections.Counter(m[1] for what in found if (m := re.match(r'pad (.*)\.', what)))
+            words = {}
+            for what, at in found.items():
+                many = (m := re.match(r'pad (.*)\.', what)) and of[m[1]] > 3
+                words.setdefault(f'{of[m[1]]} pads of {m[1]}' if many else what, f' at {at[0][0]:.6g},{at[0][1]:.6g}' + f' and {len(at) - 1} more' * (len(at) > 1 and not many))
+            words = [what + where for what, where in words.items()]
+            self.changes.append(f'! {cause}: ' + '; '.join(words[:FEW]) + f'; and {len(words) - FEW} more' * (len(words) > FEW))
         told, judged, sizes, news = [], set(), collections.defaultdict(list), [New(i, room.copper) for i in self._drawn]
         room.read([room.reaches(new) for new in news])
         for i, new in zip(self._drawn, news):
@@ -985,7 +995,8 @@ class BoardEdit(Edit):
             size = set(room.limits(new, None))  # that of its class, most often: told once for all
             for x in size:
                 sizes[x].append(i)
-            if wrong := [x for x in wrong if x not in size]:
+            wrong = [x for x in wrong if x not in size] + [f'its hole {d:.2g} mm from {pad}: solder paste runs into it ({PASTE} at least)' for d, pad in (room.beside_paste(new) if new.drill else ())]
+            if wrong:
                 words = wrong[:3] + [f'and {len(wrong) - 3} more'] * (len(wrong) > 3)
                 if new.drill and len(told) < FEW:
                     at = room.free(new, new.line[0], 2)
