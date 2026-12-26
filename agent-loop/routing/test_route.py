@@ -109,6 +109,15 @@ class Walled(Project):
         self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
 
 
+class Dense(Project):
+    """Of synth.py: lines into a BGA"""
+    def __init__(self):
+        self.dir = f'{TMP}/synth'
+        subprocess.run([sys.executable, f'{ROOT}/agent-loop/routing/synth.py', self.dir, '--parts', '60', '--disc', '38'], check=True, capture_output=True)
+        self.pro = f'{self.dir}/synth.kicad_pro'
+        self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
+
+
 def servers():
     return subprocess.run(['pgrep', '-f', f'api-server --socket {PLANS}'], capture_output=True, text=True).stdout.split()
 
@@ -256,6 +265,18 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
     check('--width: says where it is narrower, near a pad', not code and plan and (told := re.search(r'NARROWER.* 0\.262 mm for ([\d.]+) of ([\d.]+) mm', out)) and
           float(told[1]) < 5 < float(told[2]), out)
     fire.kc('stop', '--discard')
+
+    dense = Dense()
+    dense.kc('start', '--convert')
+    code, out, plan, _ = dense.route('D1', 'D2', checked=False)
+    check('a BGA that the usual grid fits: nothing is said of it', not code and plan and 'the grid is' not in out and 'places for a via' not in out, out)
+    for angle, told in (45, 'laid through U1: it has 225 of the 225 places for a via'), (30, 'on the grid, as it is turned by 30 degrees'):
+        dense.py(f"\nwith pcb.edit('Turn it') as e: e.move('U1', angle={angle})")
+        dense.errors = errors(dense.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
+        code, out, plan, _ = dense.route('D?', 'D1?', checked=angle == 45)
+        check(f'turned by {angle} degrees: a grid that goes between its pads, or that there is none', not code and plan and told in out, out)
+        check('  and what is laid on it breaks no rule', plan and not plan['errors'], out)
+    dense.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')

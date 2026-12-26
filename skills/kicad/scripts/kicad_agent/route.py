@@ -36,7 +36,7 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
 from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlignment  # noqa: E402
 
 from .board import layer_name, on_layers, within as in_zone  # noqa: E402
-from .boardio import FILLED, MM, Rules, as_laid, bare_places, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
+from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, ratsnest, refill, simple, snapshot  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, match, net_lengths  # noqa: E402
@@ -271,6 +271,61 @@ def area(p):
     return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:] + p[:1]))) / 2
 
 
+def via_places(part, rules, layers):
+    """(pitch, places) between four pads each of a part with a grid of pads (a BGA), where a via has little play: [(x, y, how far off its middle may
+    be, mm)]. None if it is no such part"""
+    a, pads = math.radians(part.angle), [p for p in part.pads if p.at]
+    turned = {(round((x * math.cos(a) - y * math.sin(a)), 3), round((x * math.sin(a) + y * math.cos(a)), 3)): p for p in pads for x, y in (p.at,)}
+    us, vs = (sorted({q[k] for q in turned}) for k in (0, 1))
+    if len(us) < 4 or len(vs) < 4:
+        return None
+    pitch, across = (min((b - a for a, b in zip(s, s[1:]) if b - a > 0.05), default=0) for s in (us, vs))
+    if not pitch or abs(pitch - across) > 0.005:
+        return None
+    index = {(round((u - us[0]) / pitch), round((v - vs[0]) / pitch)): p for (u, v), p in turned.items()}
+    groups = {rules.group[p.net] for p in pads if p.net}
+    layer = layers[0 if part.side == 'front' else -1]
+    region = next((k for k, (on, lines, _) in enumerate(rules.regions) if layer in on and inside(lines[0], pads[0].at)), None)
+    size = [rules.size(g, layer, region).via_diameter for g in groups]
+    via = min(((x.min if region is not None else 0) or x.opt or x.min for x in size), default=0) / MM  # a region's least one is there to be used
+    out = []
+    for i, j in index:
+        four = [index.get((i + di, j + dj)) for di in (0, 1) for dj in (0, 1)]
+        if all(four):
+            gap = min(rules.row(NEW_VIA, g, (PAD, rules.group.get(p.net, 0), None), layer, region)[0] or 0 for g in groups for p in four)
+            half = max(shape[1] if (shape := simple(p.item, layer)) else 0 for p in four)  # a round pad's radius
+            play = pitch / math.sqrt(2) - half - via / 2 - gap
+            out.append((sum(p.at[0] for p in four) / 4, sum(p.at[1] for p in four) / 4, play))
+    return (pitch, out) if len(out) >= 9 and max(o[2] for o in out) >= 0 else None
+
+
+def fitted(parts, rules, layers, step):
+    """(step, a place on the grid, lines to tell): the grid of `step` through 0, 0, or if vias don't fit on it between the pads of a BGA, as one is
+    turned by 45 degrees or has an odd pitch, a finer one laid through these places"""
+    dense = {p.ref: (p, *found) for p in parts if len(p.pads) >= 16 and (found := via_places(p, rules, layers))}
+
+    def hits(step, through, places):
+        off = lambda v, t: abs((v - t) / step - round((v - t) / step)) * step
+        return sum(math.hypot(off(x, through[0]), off(y, through[1])) <= play for x, y, play in places)
+    grids = [(step, (0, 0), None)]
+    for ref, (part, pitch, places) in dense.items():
+        if part.angle % 45 == 0:  # else no upright grid goes through all
+            way = pitch / 2 / (math.sqrt(2) if part.angle % 90 else 1)
+            n = math.ceil(way / step - 1e-9)
+            grids.append((way / n, places[0][:2], ref))
+    count = lambda g: sum(hits(*g[:2], places) for _, _, places in dense.values())
+    best = max(grids, key=lambda g: (count(g), g[2] is None))
+    if count(best) < 1.1 * count(grids[0]):
+        best = grids[0]
+    told = []
+    if best[2]:
+        places = dense[best[2]][2]
+        told.append(f'the grid is {best[0]:.4f} mm, laid through {best[2]}: it has {hits(*best[:2], places)} of the {len(places)} places for a via between the pads there, that of {step} mm has {hits(step, (0, 0), places)}')
+    told += [f'{ref}: only {k} of {len(places)} places for a via between its pads are on the grid' + (f', which follows {best[2]}' if best[2] else '') + ('' if part.angle % 45 == 0 else f', as it is turned by {part.angle:g} degrees')
+             for ref, (part, _, places) in dense.items() if ref != best[2] and (k := hits(*best[:2], places)) < 0.8 * sum(o[2] >= 0 for o in places)]
+    return *best[:2], told
+
+
 # ---- the work
 
 def copper(board):
@@ -454,7 +509,9 @@ def lay_open(c, a, d):
     x1, y1, x2, y2 = board.outline() or (0, 0, 1e3, 1e3)
     cells = lambda s: (x2 - x1) * (y2 - y1) / s ** 2 * len(layers)
     step = next((s for s in STEPS if cells(s) <= CELLS), STEPS[-1])
-    job = lambda gone=(), nets=None, near=False, **more: snapshot(api, step, planes, names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, **more)
+    step, through, fits = fitted([p for p in parts.values() if any(q.net in names | give for q in p.pads)], rules, rules.layers, step)
+    told += fits
+    job = lambda gone=(), nets=None, near=False, **more: snapshot(api, step, planes, names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, **more)
 
     errors_before, before = judged(board), copper(api)
     if bad := [m for ms in errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
@@ -740,7 +797,7 @@ def lay_open(c, a, d):
     if moved := sorted({x.net.name for x in removed} & give):
         lines.append(f'moved to make room: {some(moved)}')
     if a.may_move and (fixed := sorted(matching(a.may_move, every) - names - give - {n for n in every if n not in {x.net.name for x in before.values()}})):
-        lines.append(f'could not be moved (locked, grouped, or not on the router\'s grid of {step} mm): {some(fixed, 8)}')
+        lines.append(f'could not be moved (locked, grouped, or not on the router\'s grid of {step:.4g} mm): {some(fixed, 8)}')
     zones = [z for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name]
     for n in sorted(names & poured):
         own = [x for x in new if x.net.name == n]

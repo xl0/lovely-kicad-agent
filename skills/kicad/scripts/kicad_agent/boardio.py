@@ -193,12 +193,12 @@ def shape_lines(shape):
     raise ValueError(f'shape {kind}')
 
 
-def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None):
+def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None, through=(0, 0)):
     """The text the router reads, the nets by number, and how many connections are open.
 
     planes: copper layers that take no tracks. only: names of nets to lay; a net with a zone that is whole now is joined again
     if the new tracks cut it, whether named or not. pairs: (one, other, mm), net classes or nets (with *) to keep apart where they can be. gone: ids of tracks and vias taken as not there. within: x0, y0, x1, y1 in mm,
-    no new copper outside. laid: (name, corners) of an earlier result. widths: (net with *, mm), the last that fits holds. rules: Rules, if
+    no new copper outside. through: a place on the grid. laid: (name, corners) of an earlier result. widths: (net with *, mm), the last that fits holds. rules: Rules, if
     they were read before. soft: groups of nets, pairs mostly, whose tracks may be crossed where there is no other way: the result then has
     `crossed`, the number of the group, a place, and for which nets; it has to be taken up. window: x0, y0, x1, y1 in mm, the router sees no more of the board,
     and of a net only the pieces that reach in there."""
@@ -577,7 +577,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     if window:
         xs, ys = ([min(max(v, window[k]), window[k + 2]) for v in vs] for k, vs in enumerate((xs, ys)))
         out = in_window(out, window)
-    head = [f'snapshot {VERSION}', f'grid {step} {math.floor(min(xs) / step) * step:.5f} {math.floor(min(ys) / step) * step:.5f} {max(xs)} {max(ys)}']
+    head = [f'snapshot {VERSION}', ' '.join(['grid', str(step), *(f'{t + math.floor((min(v) - t) / step) * step:.9f}' for t, v in zip(through, (xs, ys))), f'{max(xs)} {max(ys)}'])]
     for x in names:
         cost, prefer = costs.get(x, (1, '-'))
         head.append(f'layer {x} {int(x not in planes)} {cost} {prefer}')

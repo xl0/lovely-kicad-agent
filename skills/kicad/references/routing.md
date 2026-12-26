@@ -63,6 +63,9 @@ The answer says which, and how much went there all the same.
   stays open. Those that are nearer are counted and the first ones named.
 - Vias: how many of them the nets could do without as the other lines lie, and for how much more track.
 - `takes up`: tracks and vias on the board that the plan replaces. `MORE THAN WAS THERE`: the old way was shorter or had fewer vias.
+- `the grid is ...`: tracks and vias lie on a grid of 0.1 mm, 0.05 on small boards. Between the pads of a BGA a via has some 0.03 mm of play: if the part
+  is turned by 45 degrees, or has an odd pitch, the grid is made to fit it. Parts that it does not fit are named: with `only 69 of 225 places`
+  most of their inner pads can't be reached. Turn or move that part (square on, its pads at multiples of 0.05 mm), or lay its lines in a plan of their own (`--at`).
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.
 - "rules that ... were kept to everywhere": KiCad can't tell where they hold, so nothing was laid nearer anywhere.
 - "rules that the router does not go by": errors by these are to be expected. Look at each: move a part, or lay that line by hand.
