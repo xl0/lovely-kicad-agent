@@ -31,7 +31,7 @@ c = commands.add_parser('check', help="a design's whole parts list, faults first
 c.add_argument('project', nargs='?', help="as kc's -p: any file of the project or its directory")
 c.add_argument('-p', dest='p', help=argparse.SUPPRESS)
 c.add_argument('--boards', type=int, default=1)
-c.add_argument('--volts', action='append', default=[], metavar='NET=V', help="a net's volts where its name does not say them; repeat")
+c.add_argument('--volts', action='extend', nargs='+', default=[], metavar='NET=V', help="nets' volts where their names don't say them: several, or repeated")
 c.add_argument('--live', action='store_true', help=f"ask jlcpcb.com about the numbers that are short or not in the snapshot, {live.MOST} at most")
 c.add_argument('--design', help=argparse.SUPPRESS)    # a JSON as read.py writes it, instead of KiCad
 commands.add_parser('fetch', help=f"download the parts database ({data.SIZE}), or a newer one: ask the person first")
@@ -122,7 +122,7 @@ def told(said):
         net, _, value = text.rpartition('=')
         got = data.re.fullmatch(r'([+-]?\d+)(?:\.(\d+))?[Vv]?|([+-]?\d+)[Vv](\d+)', value)
         if not net or not got:
-            sys.exit(f'kb: --volts takes NET=V (VMIC=3.3), not {text}')
+            sys.exit(f'kb: --volts takes NET=V (VMIC=3.3), not {text} (a project goes before it, or with -p)')
         out[net] = float(f'{got[1] or got[3]}.{got[2] or got[4] or 0}')
     return out
 

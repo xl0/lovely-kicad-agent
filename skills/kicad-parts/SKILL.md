@@ -18,11 +18,11 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
 (`KICAD_PARTS_CACHE`: where the index goes). Its first use builds the index: a minute or two.
 
     kb find "10uF 25V X5R 0805"          # value, ratings, package; --basic, --n 10, --qty 200 (price and stock for so many)
-    kb find "10k 1% 0402"                # also "600R@100MHz bead 0603", "2.2uH 2A inductor", "32.768kHz 3215"
+    kb find "10k 1% 0402"                # also "600R@100MHz bead 0603", "2.2uH 2A inductor", "32.768kHz 3215", "24MHz oscillator"
     kb find "LDO 3.3V SOT-23-5"          # other parts by words and package; a part number: kb find TPS62902
     kb show C15849 --footprint C_0603_1608Metric     # all the data have, price steps, data sheet link
     kb check --boards 5                  # the whole design as open in KiCad (`kc start` first; in the project, or -p; `KICAD_KC`: another kc)
-    kb check --boards 5 --live --volts VMIC=3.3 --volts SYS=4.5    # today's stock where it is in doubt; volts you know
+    kb check --boards 5 --live --volts VMIC=3.3 SYS=4.5       # today's stock where it is in doubt; volts you know
 
 ## Reading the answers
 
@@ -38,7 +38,7 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
 - "As good by the data" (BASIC OR CHEAPER): same value and chip size; volts, tolerance, dielectric and power no worse; enough
   stock; basic or preferred, or at least 20 % and $1 cheaper.
 - `?` and "probable" mean just that: an SOIC's width, a QFN's exposed pad, a connector the footprint is only named after.
-  Say so; also "by the pads" (pin count and size, of pads or Fab outline). Compare pads with the data sheet before the order where it matters.
+  Say so (also "by the pads", headers, BGAs: counts and pitch). Compare pads with the data sheet where it matters.
 - **Stock is old**, often two to three months, and may be far off either way: say each figure's age. `--live` asks jlcpcb.com,
   one part every 3 s, 10 at most: those `find` and `show` list; in `check` the numbers short or not in the snapshot.
 - "Not in the snapshot" is no verdict. `--live` says stock and what it is: read that text, it is not compared with the design.

@@ -236,12 +236,14 @@ def looks_like_a_number(value):
             and not re.fullmatch(r'\d+(\.\d+)?([pnumkMG]?[AVWFHR]?|%)([-/]\d+(\.\d+)?[AVW])?', t)]
 
 
-def on_footprint(pkg, mfr, part):
+def on_footprint(pkg, mfr, part, about=''):
     """(verdict, why) of a package on a part's footprint: by the two names; where they don't say, by the pads, or by the
-    footprint being named for this very part."""
+    footprint being named for this very part. `about`: the data's words on the part, for a header."""
     verdict, reason = package.fits(pkg, part['footprint'])
     if verdict != 'unsure':
         return verdict, reason
+    if header := package.header(f'{about} {pkg}', part['footprint'], part.get('land')):
+        return header
     pads = package.by_pads(pkg, part.get('land'), part.get('fab'))
     if pads and pads[0] == 'probable':
         return pads
@@ -287,7 +289,7 @@ def compare(line, q):
         mine = alnum(p['mfr'])
         if tokens and not any((a := alnum(t)) in mine or mine in a or len(prefix(a, mine)) >= max(5, len(a) * 7 // 10) for t in tokens):
             why['look'].append(f'value says {part["value"]}, {name} is {p["mfr"]}: the same part?')
-        if p['cls'] == 'xtal' and p['value'] and (hz := spec.hertz(part['value'])) and not spec.same(hz, p['value']):
+        if p['cls'] in ('xtal', 'osc') and p['value'] and (hz := spec.hertz(part['value'])) and not spec.same(hz, p['value']):
             why['wrong'].append(f'{name} is {spec.eng(p["value"], "Hz")}, the value says {spec.eng(hz, "Hz")}')
         colours = [c for c in ('red', 'green', 'blue', 'yellow', 'white', 'orange') if part['value'].lower() == c]
         if p['cls'] == 'led' and colours and p['colour'] and colours[0] not in p['colour'].lower():
@@ -297,7 +299,7 @@ def compare(line, q):
     if not footprint:
         why['look'].append('no footprint')
         return
-    verdict, reason = on_footprint(p['pkg'], p['mfr'], part)
+    verdict, reason = on_footprint(p['pkg'], p['mfr'], part, f'{p["sub"]} {p["attrs"]} {p["descr"]}')
     short = footprint.split(':')[-1]
     if verdict == 'no':
         why['wrong'].append(f'{name} does not go on this footprint: {reason}')
@@ -423,7 +425,7 @@ def today(line, got, need, said):
     first = said.setdefault(lcsc, line)
     footprint = ''
     if got['package'] and line.part['footprint'] and (first is line or first.part['footprint'] != line.part['footprint']):
-        verdict, why = on_footprint(got['package'], got['mfr'] or '', line.part)
+        verdict, why = on_footprint(got['package'], got['mfr'] or '', line.part, got['described'] or '')
         footprint = f'; on this footprint: {verdict}' + (f' ({why})' if why else '')
     text = f'C{lcsc}{line.where} is not in the snapshot; its page today: {"short, " if short else ""}{has}'
     if first is not line:

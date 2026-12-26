@@ -9,7 +9,8 @@ from .data import KIND, age, count, key, price
 CERAMIC = 'Multilayer Ceramic Capacitors MLCC - SMD/SMT'
 # words that say which parts are meant
 CLASSES = {'resistor': 'R', 'res': 'R', 'capacitor': 'C', 'cap': 'C', 'mlcc': 'C', 'ceramic': 'C', 'inductor': 'L', 'bead': 'bead', 'ferrite': 'bead',
-           'led': 'led', 'crystal': 'xtal', 'xtal': 'xtal', 'oscillator': 'xtal', 'diode': 'diode'}
+           'led': 'led', 'crystal': 'xtal', 'xtal': 'xtal', 'oscillator': 'osc', 'osc': 'osc', 'tcxo': 'osc',
+           'diode': 'diode'}
 FORMS = {'tantalum': 'Tantalum', 'electrolytic': 'Electrolytic', 'polymer': 'Polymer', 'film': 'Film', 'tht': 'Through Hole', 'shunt': 'Shunt'}
 # as people say it: as the data have it
 ALIASES = {'usb-c': 'type-c', 'usbc': 'type-c'}
@@ -32,13 +33,15 @@ class Query:
     words: list = field(default_factory=list)
 
     def said(self):
-        unit = {'R': 'Ω', 'C': 'F', 'L': 'H', 'bead': 'Ω at 100 MHz', 'xtal': 'Hz'}
+        unit = {'R': 'Ω', 'C': 'F', 'L': 'H', 'bead': 'Ω at 100 MHz', 'xtal': 'Hz', 'osc': 'Hz'}
         out = []
         if self.value is not None:
             out.append(spec.eng(self.value, unit.get(self.cls, '')))
+            if self.cls in ('xtal', 'osc'):
+                out.append('oscillators (with a supply)' if self.cls == 'osc' else 'crystals ("oscillator" for those with a supply)')
         elif self.cls:
-            out.append({'R': 'resistors', 'C': 'capacitors', 'L': 'inductors', 'bead': 'ferrite beads', 'led': 'LEDs', 'xtal': 'crystals', 'diode': 'diodes'}[self.cls])
-        for value, text in ((self.volts, '≥{:g} V' if self.cls in RATED else '"{:g}V" in the description'), (self.tol, '±{:g} % or closer'), (self.diel, '{} or better'), (self.amps, '≥{:g} A'),
+            out.append({'R': 'resistors', 'C': 'capacitors', 'L': 'inductors', 'bead': 'ferrite beads', 'led': 'LEDs', 'xtal': 'crystals', 'osc': 'oscillators', 'diode': 'diodes'}[self.cls])
+        for value, text in ((self.volts, '≥{:g} V' if self.cls in RATED else 'supply {:g} V' if self.cls == 'osc' else '"{:g}V" in the description'), (self.tol, '±{:g} % or closer'), (self.diel, '{} or better'), (self.amps, '≥{:g} A'),
                             (self.package, '{}'), (self.form, '{}'), (self.colour, '{}')):
             if value:
                 out.append(text.format(value))
@@ -60,7 +63,7 @@ def parse(text):
             q.form = FORMS[low]
             q.cls = q.cls or ('R' if low in ('shunt',) else 'C' if low in ('tantalum', 'electrolytic', 'polymer', 'film') else q.cls)
         elif low in CLASSES:
-            q.cls = CLASSES[low]
+            q.cls = q.cls if q.cls == 'osc' and CLASSES[low] == 'xtal' else CLASSES[low]    # a "crystal oscillator" is one
         elif low in COLOURS:
             q.colour = low
         elif '@' in w and spec.ohms(w.split('@')[0]) is not None:
@@ -80,7 +83,7 @@ def parse(text):
         elif re.fullmatch(r'\d+(\.\d+)?[mu]?A', w):
             q.amps = spec.amperes(w)
         elif spec.hertz(w) is not None and re.fullmatch(r'[\d.]+\s?[kMG]Hz', w, re.I):
-            q.cls, q.value = 'xtal', spec.hertz(w)
+            q.cls, q.value = 'osc' if q.cls == 'osc' else 'xtal', spec.hertz(w)
         else:
             rest.append(w)
     # a value: with its unit, or bare where the kind is said
@@ -98,13 +101,19 @@ def parse(text):
             q.cls, q.value = cls, v
             rest.remove(w)
     q.words = [ALIASES.get(w.lower(), w) for w in rest]
-    if q.cls == 'xtal' and not q.package:    # '3215', '5032': sizes of crystals in mm (a coil's '4020' is 4x4x2)
+    if q.cls in ('xtal', 'osc') and not q.package:    # '3215', '5032': sizes of crystals in mm (a coil's '4020' is 4x4x2)
         for w in q.words:
             if re.fullmatch(r'(1610|2012|2016|2520|3215|3225|4025|5032|6035|7050)', w):
                 q.package = f'SMD{w}'
                 q.words.remove(w)
                 break
     return q
+
+
+def supply(p):
+    """(lowest, highest) supply volts of an oscillator, from its description ('1.8V~3.3V', '3.3V'); None if it says none."""
+    m = re.search(r'(?<![\d.])(\d+(?:\.\d+)?)V(?:~(\d+(?:\.\d+)?)V)?(?![\w.])', p['descr'] or '')
+    return m and (float(m[1]), float(m[2] or m[1]))
 
 
 def conditions(q):
@@ -120,6 +129,8 @@ def conditions(q):
         out.append(('package', fit))
     if q.volts and q.cls in RATED:
         out.append(('volts', lambda p: p['volts'] is not None and p['volts'] >= q.volts))
+    if q.volts and q.cls == 'osc':
+        out.append(('supply', lambda p: (r := supply(p)) is not None and r[0] <= q.volts <= r[1]))
     if q.tol is not None:
         out.append(('tolerance', lambda p: p['tol'] is not None and p['tol'] <= q.tol))
     if q.diel:
@@ -156,7 +167,7 @@ def pool(parts, q):
     if named:
         return named
     found = parts.with_words(words)
-    if q.volts and q.cls not in RATED:    # "LDO 3.3V": the volts of a part that is no R, C or L are one of its words
+    if q.volts and q.cls not in RATED + ('osc',):    # "LDO 3.3V": the volts of a part that is no R, C or L are one of its words
         found = [p for p in found if re.search(rf'(?<![\d.]){q.volts:g}V(?![\d])', p['descr'])]
     return [p for p in found if not q.cls or p['cls'] == q.cls]
 
@@ -199,7 +210,7 @@ PASSED_OVER = re.compile(r'Features|Temperature|^Number|Configuration|PSRR|Power
 
 def specs(p, named=None):
     """What the data say of a part, in a few words; `named`: its properties, for a part that is no R, C, L and the like."""
-    unit = {'R': 'Ω', 'C': 'F', 'L': 'H', 'bead': 'Ω@100MHz', 'xtal': 'Hz'}
+    unit = {'R': 'Ω', 'C': 'F', 'L': 'H', 'bead': 'Ω@100MHz', 'xtal': 'Hz', 'osc': 'Hz'}
     if p['cls'] not in unit or p['value'] is None:
         short = re.search(r'\(([A-Z]{2,})\)', p['sub'])
         said = []
@@ -214,6 +225,9 @@ def specs(p, named=None):
             spec.eng(p['watts'], 'W') if p['watts'] else '', spec.eng(p['amps'], 'A') if p['amps'] else '', p['pkg']]
     if p['cls'] == 'C' and p['sub'] != CERAMIC:
         out.append(p['sub'])
+    if p['cls'] == 'osc':
+        volts = supply(p)
+        out.append(f'oscillator, supply {"~".join(f"{v:g}" for v in dict.fromkeys(volts))} V' if volts else 'oscillator, supply not said')
     return ' '.join(x for x in out if x)
 
 

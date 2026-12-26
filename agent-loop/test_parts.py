@@ -44,6 +44,8 @@ PARTS = [
     part(202, '', 'INV-100K', '0402', res('100kΩ'), 'base', descr=f'100kΩ 0402 {RES} ROHS'),    # no subcategory, as a quarter of the real ones
     part(302, 'Logic Gates', 'INVGATE1DBVR', 'SOT-23-5', {}, price=0.01, maker=''),
     part(301, 'Logic Gates', 'INVGATE1DBVR', 'SOT-23-5', {}, price=0.05),
+    part(501, 'Crystals', 'INV-XTAL', 'SMD3225-4P', {'Frequency': '24MHz', 'Type': 'SMD crystal oscillator'}, price=0.01),
+    part(502, 'Crystal Oscillators', 'INV-OSC', 'SMD3225-4P', {'Frequency': '24MHz', 'Voltage - Supply': '1.8V~3.3V'}, price=0.2),
     part(401, 'MEMS Microphones', 'INVMIC9', 'SMD-5P,4x3mm', {'Voltage - Supply': '1.8V'}, stock=3, price=1.5),
 ]
 
@@ -83,6 +85,7 @@ class Numbers(unittest.TestCase):
         self.assertAlmostEqual(q.value, 1e-5)
         self.assertEqual(search.parse('600R@100MHz bead 0603').cls, 'bead')
         self.assertEqual(search.parse('LDO 3.3V SOT-23-5').words, ['LDO'])
+        self.assertEqual((search.parse('crystal oscillator 24MHz').cls, search.parse('24MHz oscillator').cls), ('osc', 'osc'))
 
     def test_pads(self):
         def row(x, ys, w=0.8, h=0.25, start=1):
@@ -104,6 +107,25 @@ class Numbers(unittest.TestCase):
         self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga, [2.65, 3.5])[0], 'probable')
         self.assertEqual(package.by_pads('LGA-5(3.5x2.7)', lga)[0], 'unsure')
         self.assertEqual(package.by_pads('LGA-6(3.5x2.7)', lga, [3.5, 2.65])[0], 'unsure')
+
+    def test_balls_and_headers(self):
+        for footprint in ('Package_BGA:Lattice_caBGA-256_14x14mm_Layout16x16_P0.8mm', 'x:CABGA-256_14x14mm_P0.8mm'):
+            for pkg in ('CABGA-256', 'LFBGA-256(14x14)'):
+                self.assertEqual(package.fits(pkg, footprint)[0], 'probable', f'{pkg} on {footprint}')
+            self.assertEqual(package.fits('LFBGA-256(17x17)', footprint)[0], 'no')
+            self.assertEqual(package.fits('CABGA-381', footprint)[0], 'no')
+        grid = [[f'{r}{c}', c * 0.8, i * 0.8, 0.4, 0.4] for i, r in enumerate('ABCDEFGHJKLMNPRT') for c in range(16)]
+        self.assertEqual(package.by_pads('CABGA-256', grid)[0], 'probable')
+        self.assertEqual(package.by_pads('FBGA-256(14x14)', grid)[0], 'probable')
+        self.assertEqual(package.by_pads('FBGA-256(23x23)', grid)[0], 'unsure')
+        self.assertEqual(package.by_pads('CABGA-324', grid)[0], 'unsure')
+        about = 'IDC Connectors Black IDC Header 2x5P 2.54mm 插件,P=2.54mm'
+        self.assertEqual(package.header(about, 'Connector_IDC:IDC-Header_2x05_P2.54mm_Vertical')[0], 'probable')
+        self.assertEqual(package.header(about, 'Connector_IDC:IDC-Header_2x08_P2.54mm_Vertical')[0], 'no')
+        self.assertEqual(package.header(about, 'Connector_IDC:IDC-Header_2x05_P2.54mm_Horizontal')[0], 'unsure')
+        pads = [[str(2 * i + j + 1), j * 2.54, i * 2.54, 1.7, 1.7] for i in range(5) for j in range(2)]
+        self.assertEqual(package.header(about, 'my:IDC-Header 2.54', pads)[0], 'probable')
+        self.assertIsNone(package.header(about, 'Connector_PinSocket_2.54mm:PinSocket_2x05_P2.54mm_Vertical'))
 
     def test_live_page(self):
         body = json.dumps('{"componentModelEn":"INV9","componentCode":"C9","componentName":"x","describe":"a \\"b\\" ROHS",'
@@ -153,6 +175,10 @@ class Commands(unittest.TestCase):
         self.assertIn('without volts: 1 part', self.kb('find', '10uF 50V 0805'))
         self.assertIn('does not mean it is not sold', self.kb('find', 'XYZ123'))
         self.assertEqual(self.numbers(self.kb('find', 'microphone')), ['C401'])
+        self.assertEqual(self.numbers(self.kb('find', '24MHz oscillator')), ['C502'])
+        self.assertEqual(self.numbers(self.kb('find', '24MHz oscillator 3.3V 3225')), ['C502'])
+        self.assertIn('without supply: 1', self.kb('find', '24MHz oscillator 5V'))
+        self.assertEqual(self.numbers(self.kb('find', '24MHz crystal')), ['C501'])
         out = self.kb('find', 'INVGATE1DBVR')    # that number: the first listed before the cheaper one of no maker
         self.assertEqual([x.split()[0] for x in out.splitlines() if x.startswith(('C', 'other'))], ['C301', 'other'])
         self.assertIn('other maker: C302  INVGATE1DBVR (maker not named)', out)
@@ -233,6 +259,8 @@ class Commands(unittest.TestCase):
         self.assertIn('rated 16 V, and VMIC is 24 V', self.kb('check', '--design', path, '--volts', 'VMIC=24'))
         self.assertNotIn('VOLTS NOT KNOWN', self.kb('check', '--design', path, '--volts', '/a/VMIC=3V3'))
         self.assertIn('no net VMIX', self.kb('check', '--design', path, '--volts', 'VMIX=3'))
+        self.assertIn('no net B', self.kb('check', '--design', path, '--volts', 'VMIC=3.3', 'B=1.8'))
+        self.assertIn('rated 16 V, and VMIC is 24 V', self.kb('check', '--design', path, '--volts', 'GND=0', '--volts', 'VMIC=24'))
 
     def test_asked_live_and_money(self):
         """`check` with a part page of our own making: the real one is never asked here."""

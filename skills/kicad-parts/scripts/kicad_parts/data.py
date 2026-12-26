@@ -14,7 +14,7 @@ from . import spec
 URL = 'https://cdfer.github.io/jlcpcb-parts-database/jlcpcb-components.sqlite3'
 SIZE = '516 MB'
 AGENT = 'kicad-parts/0'
-VERSION = '5'
+VERSION = '6'
 
 CACHE = os.environ.get('KICAD_PARTS_CACHE') or os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'kicad-parts')
 SOURCE = os.environ.get('KICAD_PARTS_DB') or os.path.join(CACHE, 'jlcpcb-components.sqlite3')
@@ -58,7 +58,7 @@ def classify(cat, sub):
     text = sub or cat
     for cls, pattern in (('bead', r'Ferrite Bead'), ('R', r'^(?!Photo).*Resistor(?!.*(Network|Array))'), ('C', r'Capacitor(?!.*(Network|Array|Filter))(?<!Diodes - Variable Capacitance)'),
                          ('L', r'Inductor(?!.*Accessor)'), ('led', r'\bLEDs?\b(?!.*(Driver|Segment))|Light Emitting|LED Indication'), ('diode', r'Diode|TVS|Rectifier'),
-                         ('xtal', r'Crystal|Oscillator(?!s?\)).*')):
+                         ('osc', r'Oscillator(?!s?[\),])|TCXO|VCXO'), ('xtal', r'Crystals?\b(?! Filter)')):
         if re.search(pattern, text):
             return cls
     return ''
@@ -97,7 +97,7 @@ def row(r, known):
     elif cls == 'bead':
         value = spec.ohms((a.get('Impedance @ Frequency') or '').split('@')[0]) if (a.get('Impedance @ Frequency') or '').endswith('@100MHz') else None
         amps = spec.amperes(a.get('Current Rating'))
-    elif cls == 'xtal':
+    elif cls in ('xtal', 'osc'):
         value = spec.hertz(a.get('Frequency'))
     if cls in ('R', 'C', 'L', 'bead'):
         volts = spec.rating(a.get('Voltage Rating') or a.get('Voltage-Supply(Max)'))
