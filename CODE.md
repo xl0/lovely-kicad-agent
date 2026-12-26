@@ -127,6 +127,8 @@
     (`taken_up`). Nets that parts beside the board join are one line for the placer (`seen_through`).
     If the parts and their lines need less than half of the board (`needed`), the rest is taken off the copy first (`cut_out`): fills, rule checks and the
     router's raster (`boardio.snapshot`, `window`) are then small. What each part is for is worked out before, with all parts there (`roles_on`, `elsewhere`).
+    How far a part is from its pin along the copper: `placeio.copper_of` and `place.reached` (over `along.py`), for the board as it lies and for each routed try; what is too
+    far that way costs a try too.
     Ground that tracks to come need (before edges of dense chips, on the way of pairs) costs parts: `placeio.dear_ground`, worked out with all of the board there.
   - `children.py`: programs that `kc` starts for itself (placer, router, a copy's KiCad) are started by `start`, and run inside `end_with_us`: they end with it,
     however it ends.

@@ -41,8 +41,8 @@ Parts that you name are the only ones that move. `--at U3` finds out itself what
 
 ## Read the roles
 
-Under the numbers stands a line for each part that moves, `C106: load of Y101.2: 13.3 -> 2.1 mm`: what it was taken for, and how far its pad was and will be from
-that pin; without a pin of its own, how its nets change. That is what one decides by. Then what the parts that stay were taken for. Go through it: the netlist doesn't know that C40 is meant for
+Under the numbers stands a line for each part that moves, `C106: load of Y101.2: 13.3 [15.4] -> 2.1 [2.4] mm`: what it was taken for, and how far its pad was and will be from
+that pin, straight and in brackets along the copper (tracks by their length, vias by their depth, filled areas nothing; `-`: no copper joins them; after: as the proof lays it); without a pin of its own, how its nets change. That is what one decides by. Then what the parts that stay were taken for. Go through it: the netlist doesn't know that C40 is meant for
 the sensor at the far end. Where it is wrong, say so and plan again: `--near C12=U7.4 C40=MK3` (a part alone will do). "no role found" is not an
 error: such a part goes where its lines are short. `C213: lies 28 mm from VR201.5 ..., is it meant for that?` is a question: on a board that somebody placed, a part so far
 from its pin stays, until you or the person say `--near C213=VR201.5`.
@@ -79,11 +79,14 @@ track, and steps of 45 routed worse than fixed ones, as the search has more to t
 - `takes up ...`: how many tracks and vias of which nets go, and where. Those that others use too stay.
 - `FAR FROM ITS PIN`: of parts placed from nothing the first capacitor of a chip's supply should be within 3 mm of its pin, a crystal, a resistor in series and what
   hangs on one pin alone within 5, a crystal's capacitors within 3 of it, or as near as the bodies let it; others are pushed aside for it. So this is rare, and mostly a thing for the person: a part that covers
-  the pin on that side of the board. It says what lies there.
+  the pin on that side of the board. It says what lies there. Straight, but what the copper of the proof joins within twice that length is near enough, also by a plane if it
+  is no farther than 20 mm.
+- `FAR ALONG THE COPPER`: more than twice as far that way as is allowed straight, though it may stand beside its pin. `of the proof`: the router joined it to another end of the net;
+  `kc route` may do so too, so lay that line first. `and they stay where they are`: parts that you or the plan leave, `--fix` too: move them, or lay a short way.
 - `IN THE WAY OF A PAIR`: a part lies on the straight way of a differential pair that is not laid yet, between two parts that stay: no other place was found. The pair can go
   round it, or the part elsewhere (`--keep-free`).
 - `the ground was left to lines`: before an edge of a dense chip that many lines leave by, parts cost by lines per mm, so they go to its other edges or further off.
-- `loops`: from the nearest supply pin over the capacitor and back to that chip's ground, on average and the longest, of all small capacitors named, whatever
+- `loops`: straight, from the nearest supply pin over the capacitor and back to that chip's ground, on average and the longest, of all small capacitors named, whatever
   they were taken for.
 - `SOLDER WOULD RUN INTO VIAS`: a pad with paste would lie on or beside the hole of a via that stays. KiCad's check is silent if both are of one net.
 - `DRC: no new error`: courtyards, distances to pads, holes, edges and keep-outs hold. The silkscreen is told apart: references move to free places beside their parts, not all find one.

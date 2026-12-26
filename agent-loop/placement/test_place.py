@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|straps|sensors|plans|person|boards|window|hold|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|straps|sensors|plans|person|boards|window|hold|copper|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'straps', 'sensors', 'plans', 'person', 'boards', 'window', 'hold', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'straps', 'sensors', 'plans', 'person', 'boards', 'window', 'hold', 'copper', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -197,7 +197,7 @@ def plans():
     whole.kc('start', '--convert')
     code, out, made, d = whole.place('--at', 'U5', '--unroute', '--seconds', '4', '--routing', '4')
     why = next((p['why'] for p in made['parts'] if p['ref'] == 'C6'), '') if made else ''
-    check('--at: brings what belongs to the chip, also if the lines get longer', not code and len(made['asked']) < 8 and '->' in why and float(why.split()[-2]) < 6, out)
+    check('--at: brings what belongs to the chip, also if the lines get longer', not code and len(made['asked']) < 8 and '->' in why and float(why.split()[-3]) < 6, out)
     # Silkscreen errors that the plan told of itself do not keep it off the board
     pic.fresh()
     pic.py('''
@@ -512,6 +512,35 @@ def hold():
     check('--keep-free that is no box: refused', code and '--keep-free x1' in out, out)
 
 
+def copper():
+    """A capacitor near its pin that the copper reaches by a long way round is told, by the length of that way; from its new place the proof's way counts"""
+    pic = Project('pic_programmer')
+    pic.kc('start', '--convert')
+    long_ = float(pic.py("""
+from kipy.board_types import Track, BoardLayer
+from kipy.geometry import Vector2
+import math
+a, b = ([q for q in pcb.part(ref).pads if q.net == 'Net-(U4-Vc)'][0] for ref in ('U4', 'C4'))
+pcb.api.remove_items([t for t in (*pcb.api.get_tracks(), *pcb.api.get_vias()) if t.net.name == a.net])
+way = [a.at, (a.at[0], a.at[1] - 17), (b.at[0], a.at[1] - 17), b.at]
+for p, q in zip(way, way[1:]):
+    if p != q:
+        t = Track()
+        t.net, t.layer, t.width = a.item.net, BoardLayer.BL_B_Cu, 250000
+        t.start, t.end = (Vector2.from_xy(round(x * 1e6), round(y * 1e6)) for x, y in (p, q))
+        pcb.api.create_items(t)
+print(sum(math.dist(p, q) for p, q in zip(way, way[1:])))""").split('\n')[-1])
+    code, out, *_ = pic.place('R[0-9]*', '--fix', 'C4', '--unroute', '--seconds', '3', '--routing', '3')
+    told = re.search(r'FAR ALONG THE COPPER, and they stay where they are: .*?C4, at U4\.1 .*?, ([\d.]+) mm straight, ([\d.]+) along it', out)
+    check('--fix: a capacitor with a long way round to its pin is told, with both figures', not code and told and float(told[1]) < 10 < 30 < float(told[2]) and abs(float(told[2]) - long_) < 1, f'{long_}\n{out}')
+    code, out, *_ = pic.place('C4', '--unroute', '--anew', '--seconds', '5', '--routing', '5')
+    told = re.search(r'^  C4: at U4\.1 .*: ([\d.]+) \[([\d.]+)\] -> ([\d.]+) \[([\d.]+)\] mm', out, re.M)
+    check('placed anew: the way there is, and that of the proof', not code and told and abs(float(told[2]) - long_) < 1 and float(told[3]) - 2 < float(told[4]) < 2 * float(told[3]) + 2, out)
+    pic.py("\npcb.api.remove_items([t for t in pcb.api.get_tracks() if t.net.name == 'Net-(U4-Vc)'])")
+    code, out, *_ = pic.place('R[0-9]*', '--fix', 'C4', '--unroute', '--seconds', '3', '--routing', '3')
+    check('no copper there: no word about its length', not code and 'C4, at U4.1' not in out, out)
+
+
 def ends():
     """What `kc place` and `kc route` start goes with them, however they end; also the KiCad that a copy is open in"""
     def below(pid):
@@ -588,7 +617,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, straps, sensors, plans, person, boards, window, hold, ends, bed):
+    for part in (paste, slot, straps, sensors, plans, person, boards, window, hold, copper, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

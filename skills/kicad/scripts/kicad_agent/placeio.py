@@ -6,11 +6,12 @@ import re
 
 from kipy.board_types import Pad, Via, Zone
 from kipy.geometry import Angle, Vector2
-from kipy.proto.board import board_types_pb2 as bt
+from kipy.proto.board import board_pb2, board_types_pb2 as bt
 
+from . import along
 from .board import from_segment
 from .room import partner
-from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, bare_places, flat, in_board, outline_of, pasted, ratsnest, shape_lines
+from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, arc_line, bare_places, flat, in_board, outline_of, pasted, ratsnest, shape_lines
 
 VERSION = 5  # of the text, as router/placer.cpp has it
 WIDER = 8  # mm: of a board only the piece round an area counts, wider by that much
@@ -550,6 +551,39 @@ def dear_ground(board, parts, free, anew, window=None):
             a, b = ((x.position.x_nm / 1e6, x.position.y_nm / 1e6) for x in (e.start, e.end))
             if e.net.name not in ours and not (inside_(a) and inside_(b)):
                 out.append((LONE, 3, (e.net.name,), band(a, b, 0.15), ''))
+    return out
+
+
+def copper_of(board, parts, nets):
+    """{net: along.Net} of the copper of these nets as it lies, the pads called by (part, pad), their places in the list"""
+    depths, deep = {}, 0
+    for x in board.get_stackup().layers:
+        if x.proto.enabled:
+            deep += x.proto.thickness.value_nm / MM
+            if x.proto.type == board_pb2.BSLT_COPPER:
+                depths[x.proto.layer] = deep
+    out = {n: along.Net(depths) for n in nets}
+    xy = lambda p: (p.x / MM, p.y / MM)
+    for t in board.get_tracks():
+        if t.net.name in out:
+            out[t.net.name].track(t.layer, arc_line(xy(t.start), xy(t.mid), xy(t.end)) if hasattr(t, 'mid') else [xy(t.start), xy(t.end)], t.width / MM)
+    for v in board.get_vias():
+        if v.net.name in out:
+            out[v.net.name].via(xy(v.position), v.diameter / MM, set(v.padstack.layers))
+    for z in board.get_zones():
+        if z.proto.type == bt.ZT_COPPER and z.net and z.net.name in out:
+            for layer, filled in z.filled_polygons.items():
+                for p in filled:
+                    out[z.net.name].fill(layer, flat(p.outline.proto))
+    called = {q.id.value: (i, k) for i, p in enumerate(parts) for k, q in enumerate(p.pads)}
+    pads = [q for q in board.get_pads() if q.net and q.net.name in out and q.id.value in called]
+    shapes = collections.defaultdict(dict)
+    for layer in depths:
+        for q, shape in zip(pads, board.get_pad_shapes_as_polygons(pads, layer) if pads else ()):
+            if shape is not None:
+                shapes[q.id.value][layer] = flat(shape.proto.outline)
+    for q in pads:
+        out[q.net.name].pad(called[q.id.value], xy(q.position), shapes[q.id.value])
     return out
 
 

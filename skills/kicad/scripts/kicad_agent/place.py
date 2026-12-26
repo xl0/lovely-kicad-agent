@@ -21,7 +21,7 @@ from .board import BoardEdit, crossing, from_segment, on_layers, reach, within
 from .boardio import MM, flat, lay, pasted, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .look import side_by_side, widened
-from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, dear_ground, listed, outline_area, placement, planes_of, put, result_of, roles_on
+from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, dear_ground, listed, outline_area, placement, planes_of, put, result_of, roles_on, copper_of
 from .schematic import natural
 from .session import Problem
 
@@ -39,6 +39,8 @@ SAME = 0.01  # so much more or less copper is no difference
 EARNS = 3  # mm of track that a move has to be good for, by the router's result and by how much nearer the part is to its pin
 WIDEST = 30  # mm: larger chips and plugs are shown only where the parts belong
 STEEP = 10  # mm of track that each mm is worth by which a part is too far from its pin, as in router/placer.cpp
+BRACKETS = 'straight, in brackets along the copper of the plan and its proof, filled areas free, - where none joins them'
+ACROSS, BENDS, LONG = 20, 2, 2  # mm that a plane bridges; along the copper so many times the straight distance is allowed; and what each mm beyond is worth, mm of track
 HAIR = 0.3  # mm: so little is no move worth making
 ROUNDS = 5  # of putting back what does not route
 KIND = 0.03  # each further kind of unit has to route that much better
@@ -314,18 +316,25 @@ def run(d, seeds, threads, seconds, more=(), board='board'):
     return [(f, *result_of(f)) for f in files]
 
 
-def bound(parts, was, places, sorry):
-    """Which parts go back to where they were if these do: also what lies there now, and all copies of a unit"""
-    body = lambda i, at: [(at[0] + x * math.cos(math.radians(at[2])) + y * math.sin(math.radians(at[2])), at[1] - x * math.sin(math.radians(at[2])) + y * math.cos(math.radians(at[2])))
-                          for x, y in max(parts[i].yards.get(parts[i].side, []), key=len, default=None) or parts[i].body or [(0, 0)]]
-    moved_ = {i for i, to in places.items() if shifted(was[i], to)}
+def tied(parts, was, places):
+    """{part that moves: those that go back to where they were if it does}: what lies there now, and all copies of a unit"""
+    body = lambda i, at: hull([(at[0] + x * math.cos(math.radians(at[2])) + y * math.sin(math.radians(at[2])), at[1] - x * math.sin(math.radians(at[2])) + y * math.cos(math.radians(at[2])))
+                               for x, y in max(parts[i].yards.get(parts[i].side, []), key=len, default=None) or parts[i].body or [(0, 0)]])
+    moved_ = [i for i, to in places.items() if shifted(was[i], to)]
     now, old = {i: body(i, places[i]) for i in moved_}, {i: body(i, was[i]) for i in moved_}
+    far = lambda p, q: any(max(x[k] for x in p) < min(x[k] for x in q) or max(x[k] for x in q) < min(x[k] for x in p) for k in (0, 1))
+    return {i: {j for j in moved_ if j != i and (places[j][3] == places[i][3] not in ('-', 'single') or parts[j].side == parts[i].side and not far(old[i], now[j]) and crossing(old[i], now[j]))}
+            for i in moved_}
+
+
+def bound(ties, sorry):
+    """Which parts go back if these do. ties: of `tied`"""
     todo, back = list(sorry), set()
     while todo:
         i = todo.pop()
         if i not in back:
             back.add(i)
-            todo += [j for j in moved_ - back if parts[j].side == parts[i].side and crossing(hull(old[i]), hull(now[j])) or places[j][3] == places[i][3] not in ('-', 'single')]
+            todo += ties[i] - back
     return back
 
 
@@ -623,6 +632,10 @@ def work(c, a, d):
     def stand(places, bare=a.anew):
         return set_up(board, parts, was, places, there, wide or removed if bare else removed, nets, poured, bare, base)
 
+    # Where copper joins a part and its pin, its length counts, not the straight line. Also for those that --fix keeps
+    fixed = [i for i, p in enumerate(parts) if any(fnmatch.fnmatchcase(p.ref, x) for x in a.fix)]
+    pins = {i: pin for i in {*was, *fixed} if i in told and (pin := told[i].pin or told[i].asked) and pin[0] != i}
+    joining, ways = {parts[j].nets[m] for j, m in pins.values()} - {n for n in nets if GROUND.search(n)}, []
     # The router's word on each, and the rule check's. What counts is all the copper of these nets in the end, old and new
     costs = {x: (DEAR, '-') for x in dear}
     texts, fresh, solder, gone, laid = [], [], [], [], []
@@ -631,17 +644,19 @@ def work(c, a, d):
 
     def judge(places_):
         """Routes these, side by side: a line in each of the lists above"""
-        n = len(texts)
+        n, coppers = len(texts), []
         for places, bare in places_:
             g, wrong, paste = stand(places, bare)
             gone.append(g)
             solder.append(paste)
             fresh.append([m for m in wrong if m.error_type not in SILK])
             texts.append(snapshot(api, step, planes, nets, costs, window=window))
+            coppers.append(copper_of(api, parts, joining))
         with concurrent.futures.ThreadPoolExecutor(len(places_)) as pool:
             each = max(1, threads // len(places_))
-            for k, by_net_ in enumerate(pool.map(lambda k: weighed(router(d, k, texts[k][0], options, each, 2)), range(n, len(texts))), n):
-                all_ = collections.defaultdict(lambda: [0, 0, 0], {texts[k][1][n]: v for n, v in by_net_.items()})
+            for k, result in enumerate(pool.map(lambda k: router(d, k, texts[k][0], options, each, 2), range(n, len(texts))), n):
+                ways.append(reached(coppers[k - n], result, texts[k][1], pins, parts))
+                all_ = collections.defaultdict(lambda: [0, 0, 0], {texts[k][1][n]: v for n, v in weighed(result).items()})
                 for i, x in there.items():
                     if x.net.name in nets and i not in gone[k]:
                         if isinstance(x, Via):
@@ -653,10 +668,10 @@ def work(c, a, d):
     before = 0 if outside else 1
     first = laid[0] if before else None
     # What the router can't know: lines that go on through parts not there yet, and what lies too far from its pin
-    unseen = lambda places: sum(tree(parts, group, places) for group in through) + (0 if first and not a.anew else STEEP * sum(over for i, _, over in too_far(parts, places, told) if places[i][3] in ('-', 'single')))
+    unseen = lambda places, ways: sum(tree(parts, group, places) for group in through) + LONG * sum(x[3] for x in far_along(parts, places, places, told, ways)) + (0 if first and not a.anew else STEEP * sum(over for i, _, over in too_far(parts, places, told) if places[i][3] in ('-', 'single')))
     rank = lambda k: (tries[k][2]['lying'] != '0', bool(solder[k + before]) or any(ours & {i.value for i in m.items} for m in fresh[k + before]), laid[k + before][0],
                       bool(first) and not a.anew and tries[k][2]['kept'] == '0',  # what lies on the board was meant so: all anew only for fewer open lines, or if asked
-                      (laid[k + before][1] + VIA * laid[k + before][2] + unseen(tries[k][1])) * (1 + KIND * (float(tries[k][2]['kinds']) - 1)))
+                      (laid[k + before][1] + VIA * laid[k + before][2] + unseen(tries[k][1], ways[k + before])) * (1 + KIND * (float(tries[k][2]['kinds']) - 1)))
     # The router has the last word: after mending, those go back to where they were whose nets it lays worse than before
     worth = lambda v: 1000 * v[0] + v[1] + VIA * v[2]
     k = min((k for k in range(len(tries)) if tries[k][2]['kept'] == '1'), key=rank, default=None)
@@ -683,10 +698,11 @@ def work(c, a, d):
         sorry = {i for i in good if good[i] < EARNS or not shifted(was[i], to[i], HAIR) or parts[i].ref.replace(' ', '_') in lying}
         if not sorry and (laid[k + 1][0], laid[k + 1][1] + VIA * laid[k + 1][2]) > (first[0], (1 + SAME) * (first[1] + VIA * first[2])):  # each good for itself, but not together
             sorry = set(sorted(good, key=good.get)[:(len(good) + 1) // 2])
-        together = {i: bound(parts, was, to, {i}) for i in sorry}  # one that makes room for others is worth what they gain
+        ties = tied(parts, was, to)
+        together = {i: bound(ties, {i}) for i in sorry}  # one that makes room for others is worth what they gain
         sorry = {i for i in sorry if parts[i].ref.replace(' ', '_') in lying or len(together[i]) < 2 or sum(good.get(j, EARNS) for j in together[i]) < EARNS * len(together[i])}
         sorry = {i for i in sorry if not together[i] & must}
-        gone_back = bound(parts, was, to, sorry)
+        gone_back = bound(ties, sorry)
         if not gone_back:
             break
         back = {i: (*was[i], '-', *x[4:]) if i in gone_back else x for i, x in to.items()}
@@ -700,6 +716,7 @@ def work(c, a, d):
             idle.add(from_)
     with open(f'{d}/tries', 'w') as f:  # to look into
         f.writelines(f'{"was  " if k < before else "mends" if tries[k - before][2]["kept"] == "1" else "anew "} open, mm, vias {laid[k][:3]}, new errors {dict(collections.Counter(board_rules_pb2.DrcErrorType.Name(m.error_type)[6:] for m in fresh[k]))}, '
+                     + f'too far along the copper {sum(x[3] for x in far_along(parts, was, tries[k - before][1] if k >= before else None, told, ways[k])):.0f} mm, '
                      + (f'{sum(shifted(was[i], to) for i, to in tries[k - before][1].items())} moved, lying {tries[k - before][2]["lying"]}' if k >= before else '') + '\n' for k in range(len(laid)))
     best = min((k for k in range(len(tries)) if k not in idle), key=rank)
     _, places, figures = tries[best]
@@ -752,7 +769,7 @@ def work(c, a, d):
     round_, now_ = (loops(parts, places, x) for x in (places, None))
     if round_:
         say_ = lambda x: f'on average {sum(x.values()) / len(x):.1f} mm, the longest {max(x.values()):.1f} ({parts[max(x, key=x.get)].ref})'
-        lines.append(f'loops of the {len(round_)} small capacitors to ground: {say_(round_)}' + ('' if outside else f'; as they lie now: {say_(now_)}'))
+        lines.append(f'loops of the {len(round_)} small capacitors to ground, in straight lines: {say_(round_)}' + ('' if outside else f'; as they lie now: {say_(now_)}'))
     lines.append(f'straight lines that cross: {figures["crossings"]}' + ('' if outside else f', now {old_["crossings"]}'))
     silk = [m for m in wrong if m.error_type in SILK]
     if len(wrong) > len(silk):
@@ -785,18 +802,26 @@ def work(c, a, d):
         ends = [(p.x / MM, p.y / MM) for i in removed for p in ((there[i].position,) if isinstance(there[i], Via) else (there[i].start, there[i].end))]
         (x0, y0), (x1, y1) = (map(f, zip(*ends)) for f in (min, max))
         lines.append(f'takes up {len(removed)} tracks and vias, in x {x0:.0f}..{x1:.0f}, y {y0:.0f}..{y1:.0f}: {by_net(removed)}')
-    seen_ = collections.Counter(places[i][3] for i, *_ in too_far(parts, places, told))
-    for i, far, _ in (x for x in too_far(parts, places, told) if x[0] in moved_):
+    now_far = too_far(parts, places, told, ways[best])
+    seen_ = collections.Counter(places[i][3] for i, *_ in now_far)
+    by_copper = lambda i: f' in a straight line, {ways[best][i].mm:.1f} along the copper' if i in ways[best] else ' in a straight line, no copper joins them'
+    for i, far, _ in (x for x in now_far if x[0] in moved_):
         unit = places[i][3]
         if unit not in ('-', 'single'):  # one line for all copies
             if seen_.pop(unit, 0):
                 lines.append(f'the unit has {parts[i].ref} {far:.1f} mm from its pin, farther than the {told[i].within:g} it should be, and so its copies')
             continue
-        lines.append(f'FAR FROM ITS PIN, no room nearer was found: {parts[i].ref}, {told[i]}, {far:.1f} mm; it should be within {told[i].within:g}. '
+        lines.append(f'FAR FROM ITS PIN, no room nearer was found: {parts[i].ref}, {told[i]}, {far:.1f} mm{by_copper(i)}; it should be within {told[i].within:g}. '
                      + (f'Round that pin lie {some(in_the_way(parts, i, places, told), 8)}' if in_the_way(parts, i, places, told) else 'No part lies at that pin: other lines drew it away'))
-    why = {i: moved_told(parts, i, was, places, told, first and first[3], laid[best][3], nets - poured) for i in moved_ if parts[i].id not in turns}
+    long_ = [x for x in far_along(parts, {*pins}, places, told, ways[best]) if x[0] not in {i for i, *_ in now_far}]
+    say_far = lambda xs: '; '.join(f'{parts[i].ref}, {told[i]}, {far:.1f} mm straight, {mm:.1f} along it' for i, far, mm, _ in xs[:8]) + f' and {len(xs) - 8} more' * (len(xs) > 8)
+    if xs := [x for x in long_ if x[0] in moved_]:
+        lines.append(f'FAR ALONG THE COPPER of the proof, though near in a straight line: {say_far(xs)}. Lay these first, by the short way')
+    if xs := [x for x in long_ if x[0] not in moved_]:
+        lines.append(f'FAR ALONG THE COPPER, and they stay where they are: {say_far(xs)}. What a pin draws at once has to come that way')
+    why = {i: moved_told(parts, i, was, places, told, first and first[3], laid[best][3], nets - poured, ways[0] if first else {}, ways[best]) for i in moved_ if parts[i].id not in turns}
     lines += each_moved(parts, places, why)
-    lines += notes + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told)
+    lines += notes + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told, ways[best])
     ref_ = {p.id: p.ref for p in parts}
     if labels := sorted((ref_[i] for i in letters if i not in ids), key=natural):
         lines.append(f'the texts of {some(labels)} go aside, as a part comes to lie there')
@@ -814,14 +839,13 @@ def nearest(parts, i, places):
     return out
 
 
-def moved_told(parts, i, was, places, told, before, after, nets):
-    """What a part's move does, in half a line: how far it is from its pin, before and after, or how its lines change"""
+def moved_told(parts, i, was, places, told, before, after, nets, now, then):
+    """What a part's move does, in half a line: how far it is from its pin, before and after, or how its lines change. now, then: of `reached`, before and after"""
     p, role = parts[i], told.get(i)
     lay_ = was[i] if before else None  # it lay on the board
     if role and (at := role.pin or role.asked) and (net := parts[at[0]].nets[at[1]]) in p.nets:
-        own = [k for k, n in enumerate(p.nets) if n == net]
-        far = [min(math.dist(pad_at(parts, i, k, x), pad_at(parts, *at, x)) for k in own) for x in ([None, places] if lay_ else [places])]
-        return f'{role.text if role.pin else f"near {parts[at[0]].ref}.{parts[at[0]].pads[at[1]].number}"}: ' + ' -> '.join(f'{x:.1f}' for x in far) + ' mm'
+        far = [say_way(parts, i, at, x, ways) for x, ways in ([(None, now)] if lay_ else []) + [(places, then)]]
+        return f'{role.text if role.pin else f"near {parts[at[0]].ref}.{parts[at[0]].pads[at[1]].number}"}: ' + ' -> '.join(far) + ' mm'
     lines = [n for n in dict.fromkeys(p.nets) if n in nets]
     what = role.text if role else f'by its lines {some([short(n) for n in lines])}'
     if lay_ and lines:
@@ -840,7 +864,7 @@ def each_moved(parts, places, why):
         out.append(f'  {parts[all_[0]].ref}: {why[all_[0]]}' + (f'; {len(all_) - 1} more lie the same way: {some([parts[i].ref for i in all_[1:]], 6)}' if len(all_) > 1 else ''))
     if len(out) > 3 * FULL:
         out = [*out[:3 * FULL], f'  and {len(out) - 3 * FULL} more: `--show N` has them all']
-    return ['what moves (mm from pad to pin' + ', before -> after' * any('->' in x for x in out) + '):', *out] if out else []
+    return ['what moves (mm from pad to pin' + ', before -> after' * any('->' in x for x in out) + f'; {BRACKETS}' * any('[' in x for x in out) + '):', *out] if out else []
 
 
 def seen_through(beside, there):
@@ -871,14 +895,58 @@ def tree(parts, nets, places):
     return sum_
 
 
-def too_far(parts, places, told):
-    """[(part, mm from its pin, mm more than it should be)] of those that have to be near one"""
+def reached(nets, lines, names, pins, parts):
+    """{part: along.Way from its pin} where copper joins them. nets: of `copper_of`; lines: a router's result, which is laid too, its nets by `names`"""
+    every = lambda n: set(nets[n].depths)
+    for w in lines:
+        if w[0] in ('track', 'via') and (n := names[int(w[1])]) in nets:
+            if w[0] == 'track':
+                x = list(map(float, w[4:8]))
+                nets[n].track(bt.BoardLayer.Value(f'BL_{w[2]}_Cu'), [(x[0], x[1]), (x[2], x[3])], float(w[3]))
+            else:
+                nets[n].via((float(w[4]), float(w[5])), float(w[2]), every(n))
+    out, asked = {}, {}
+    for i, (j, m) in pins.items():
+        net = parts[j].nets[m]
+        if (j, m) not in asked:
+            asked[j, m] = nets[net].ways((j, m))
+        if ways := [asked[j, m][i, k] for k, n in enumerate(parts[i].nets) if n == net and (i, k) in asked[j, m]]:
+            out[i] = min(ways, key=lambda w: w.mm)
+    return out
+
+
+def straight(parts, i, pin, places):
+    """mm from a part's pad to its pin"""
+    net = parts[pin[0]].nets[pin[1]]
+    return min((math.dist(pad_at(parts, i, k, places), pad_at(parts, *pin, places)) for k, n in enumerate(parts[i].nets) if n == net), default=0)
+
+
+def say_way(parts, i, pin, places, ways):
+    """mm from a part to its pin, straight and along the copper"""
+    return f'{straight(parts, i, pin, places):.1f} [{f"{ways[i].mm:.1f}" if i in ways else "-"}]'
+
+
+def counts(way, far):
+    """Whether the way along the copper says how near a part is. By a plane only up to ACROSS mm: beyond, it is no longer next to nothing"""
+    return bool(way) and not (way.areas and far > ACROSS)
+
+
+def far_along(parts, among, places, told, ways):
+    """[(part, mm straight, mm along the copper, mm more than BENDS times what is allowed straight)] of those that are too far from their pins that way"""
+    out = []
+    for i in among:
+        if i in ways and told[i].within and told[i].pin and counts(ways[i], far := straight(parts, i, told[i].pin, places)) and ways[i].mm > BENDS * told[i].within:
+            out.append((i, far, ways[i].mm, ways[i].mm - BENDS * told[i].within))
+    return sorted(out, key=lambda x: -x[2])
+
+
+def too_far(parts, places, told, ways=None):
+    """[(part, mm from its pin, mm more than it should be)] of those that have to be near one, in a straight line. ways: those that are near along the copper are left out"""
     out = []
     for i in places:
         if i in told and told[i].within and told[i].pin:
-            j, m = told[i].pin
-            far = min((math.dist(pad_at(parts, i, k, places), pad_at(parts, j, m, places)) for k, n in enumerate(parts[i].nets) if n == parts[j].nets[m]), default=0)
-            if far > told[i].within + 0.3:
+            far = straight(parts, i, told[i].pin, places)
+            if far > told[i].within + 0.3 and not (ways and counts(ways.get(i), far) and ways[i].mm <= BENDS * told[i].within):
                 out.append((i, far, far - told[i].within))
     return sorted(out, key=lambda x: -x[2])
 
@@ -974,12 +1042,13 @@ def units(parts, places):
     return out
 
 
-def roles_told(parts, places, told):
-    """Half a line for each part: what it was taken for"""
+def roles_told(parts, places, told, ways):
+    """Half a line for each part: what it was taken for, and how far it is from its pin"""
+    far = lambda i: f'{say_way(parts, i, told[i].pin, places, ways)} mm' if told[i].pin else ''
     out, together = [], collections.defaultdict(list)
     for i in sorted(places, key=lambda i: natural(parts[i].ref)):
         if i in told:
-            line = f'{parts[i].ref}: {told[i]}'
+            line = f'{parts[i].ref}: {told[i]}' + f': {far(i)}' * bool(told[i].pin)
         else:
             line = f'{parts[i].ref}: no role found, by its lines and its sheet: {some([short(n) for n in dict.fromkeys(parts[i].nets) if n])}'
         if len(places) > FULL and places[i][3] not in ('-', 'single'):
@@ -994,9 +1063,9 @@ def roles_told(parts, places, told):
             if role and role.what == 'far from':
                 more.append(f'{parts[i].ref}: {role}')
             elif places[i][3] in ('-', 'single'):
-                kinds[f'{role.what} {role.of}'.strip() if role else 'no role found, by their lines and sheets'].append(parts[i].ref + (f' (pin {parts[role.pin[0]].pads[role.pin[1]].number})' if role and role.pin else ''))
+                kinds[f'{role.what} {role.of}'.strip() if role else 'no role found, by their lines and sheets'].append(parts[i].ref + (f' (pin {parts[role.pin[0]].pads[role.pin[1]].number}, {far(i)})' if role and role.pin else ''))
         out = [f'{k}: {some(v)}' for k, v in kinds.items()]
-    return ["what the parts that stay were taken for (wrong? `--near C5=U3.7` says it):", *('  ' + x for x in more + out)] if more or out else []
+    return ["what the parts that stay were taken for (wrong? `--near C5=U3.7` says it" + f'; mm to that pin; {BRACKETS}' * any(told[i].pin for i in places if i in told) + '):', *('  ' + x for x in more + out)] if more or out else []
 
 
 # ---- on the open board
