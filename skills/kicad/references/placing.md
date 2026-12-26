@@ -51,7 +51,8 @@ A capacitor from a supply to ground goes to a supply pin, the smallest first, on
 Large ones (from 47 uF, or 30 mm2) are for all of the net and go to what feeds it: the regulator, its coil, a plug. One between two pins of the same chip goes to
 both. What hangs on a line between a plug and a chip goes to the plug, unless it lies at the chip already. Where the schematic has several sheets, the parts of one
 are drawn to its largest chip. An inductor goes to its switching pin, feedback parts to the pin that is sensitive, a series resistor to the pin that drives it, a crystal's
-capacitors to it, protection to the connector.
+capacitors to it, protection to the connector. Pulls on lines between chips are straps of the chip that has the most of them, from three on (`strap of`).
+What hangs on neighbouring pins of a chip lies in the order of the pins, so that no line crosses another, and a crystal comes before the rest: the way to its pins stays free.
 
 ## What repeats
 
@@ -76,8 +77,8 @@ track, and steps of 45 routed worse than fixed ones, as the search has more to t
   the placement isn't good enough yet. More `--seconds`, a larger area, other parts named too, or another layer for tracks. **Two layers with parts packed on
   both sides, and ground only poured between the tracks, is what it does worst**: use it for single groups (`--at`) there.
 - `takes up ...`: how many tracks and vias of which nets go, and where. Those that others use too stay.
-- `FAR FROM ITS PIN`: of parts placed from nothing the first capacitor of a chip's supply should be within 3 mm of its pin, a resistor in series and a crystal within 5, a
-  crystal's capacitors within 3 of it, or as near as the bodies let it; others are pushed aside for it. So this is rare, and mostly a thing for the person: a part that covers
+- `FAR FROM ITS PIN`: of parts placed from nothing the first capacitor of a chip's supply should be within 3 mm of its pin, a crystal, a resistor in series and what
+  hangs on one pin alone within 5, a crystal's capacitors within 3 of it, or as near as the bodies let it; others are pushed aside for it. So this is rare, and mostly a thing for the person: a part that covers
   the pin on that side of the board. It says what lies there.
 - `IN THE WAY OF A PAIR`: a part lies on the straight way of a differential pair that is not laid yet, between two parts that stay: no other place was found. The pair can go
   round it, or the part elsewhere (`--keep-free`).

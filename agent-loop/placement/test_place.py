@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|sensors|plans|person|boards|window|hold|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|straps|sensors|plans|person|boards|window|hold|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'sensors', 'plans', 'person', 'boards', 'window', 'hold', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'straps', 'sensors', 'plans', 'person', 'boards', 'window', 'hold', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -269,6 +269,43 @@ def slot():
             check('what has to be near its pin gets the room there, and the other goes elsewhere', far['C1'] < 3 < far['R1'], f'{far}\n{done.stderr}')
         else:
             check('(without the limit the other part would lie there: the case is one)', far['R1'] < 3 < far['C1'], f'{far}')
+
+
+def straps():
+    """The placer alone: a crystal and ten resistors to ground hang on one edge of a chip. They lie in the order of the pins, no line over another, the crystal near"""
+    d = tempfile.mkdtemp(dir=TMP)
+    box = lambda x, y: f'4 {-x} {-y} {x} {-y} {x} {y} {-x} {y}'
+    lines = ['placement 5', 'layer 0 F 1', 'layer 1 GND 0', 'layer 2 B 1', *(f'edge {a} {b} {c} {e}' for a, b, c, e in ((0, 0, 40, 0), (40, 0, 40, 40), (40, 40, 0, 40), (0, 40, 0, 0)))]
+    lines += [*(f'net {k + 1} 0 0.15 0.15 0.5 0.3 0.25 N{k}' for k in range(12)), 'net 20 1 0.15 0.15 0.5 0.3 0.25 GND', 'part 0 0 0 20 20 0 U1 0 0', f'yard 0 0 {box(3.8, 3.8)}']
+    lines += [f'pad 0 {k + 1} 1 {-2.75 + 0.5 * k} 3.4 0.12 0.4 0 0 1' for k in range(12)]
+    crystal, others = (5, 6), [k for k in range(12) if k not in (5, 6)]
+    lines += ['part 1 0 1 5 5 0 Y1 1 1', f'yard 1 0 {box(1.8, 1.4)}', *(f'pad 1 {n} 1 {x} {y} 0.6 0.5 0 0 1' for n, x, y in ((6, -1.1, 0.8), (20, 1.1, 0.8), (7, 1.1, -0.8), (20, -1.1, -0.8)))]
+    for i, k in enumerate(others, 2):
+        lines += [f'part {i} 0 1 {3 * i} 5 0 R{k} 2 2', f'yard {i} 0 {box(0.9, 0.45)}', f'pad {i} {k + 1} 1 -0.48 0 0.28 0.31 0 0 1', f'pad {i} 20 1 0.48 0 0.28 0.31 0 0 1']
+    ends = [(1, 0, crystal[0]), (1, 2, crystal[1]), *((i, 0, k) for i, k in enumerate(others, 2))]
+    lines += [f'term {10 if i == 1 else 1} {i} {j} 0 {k} {4 if i == 1 else 5}' for i, j, k in ends]
+    with open(f'{d}/board', 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    side = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0])
+
+    def line(places, i, j, k):
+        (x, y, a), q = places[i], ([(-1.1, 0.8), 0, (1.1, -0.8)] if i == 1 else [(-0.48, 0)])[j]
+        c, s = math.cos(math.radians(a)), math.sin(math.radians(a))
+        return (x + q[0] * c + q[1] * s, y - q[0] * s + q[1] * c), (17.25 + 0.5 * k, 23.4)
+    for knot in (0, 10):
+        done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=8', 'threads=2', 'seconds=10', f'knot={knot}'], capture_output=True, text=True)
+        over, far = 0, []
+        for n in range(1, 9):
+            with open(f'{d}/out.{n}') as f:
+                places = {int(w[1]): tuple(map(float, w[2:5])) for w in map(str.split, f) if w[0] == 'part'}
+            lines = [line(places, *x) for x in ends]
+            over += sum(side(a, b, c) != side(a, b, e) and side(c, e, a) != side(c, e, b) for m, (a, b) in enumerate(lines) for c, e in lines[:m])
+            far.append((max(math.dist(*x) for x in lines[:2]), max(math.dist(*x) for x in lines[2:])))
+        if knot:
+            check('straps and a crystal at one edge: in the order of the pins, no line over another in eight tries', over == 0, f'{over}\n{done.stderr}')
+            check('  the crystal within 4.3 mm of its pins, the straps within 5.3', all(a < 4.3 and b < 5.3 for a, b in far), str(far))
+        else:
+            check('(without a price for that some would cross: the case is one)', over > 0, str(over))
 
 
 def sensors():
@@ -551,7 +588,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, sensors, plans, person, boards, window, hold, ends, bed):
+    for part in (paste, slot, straps, sensors, plans, person, boards, window, hold, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

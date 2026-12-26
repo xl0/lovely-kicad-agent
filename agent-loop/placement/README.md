@@ -34,6 +34,8 @@ One seed of the router says little: on StickHub the same placement gives 0 or 2 
    Some tries begin with the board as it lies, cooler, and there each part that leaves its place costs (`stay`), more in a row with its like (`row`).
    A part that has to be near its pin (`Role.within`) pays ten times as much for each mm beyond that, but not in a unit: there it would break up the copies.
    Ground that lines need is dear to parts (`dear_ground`): before the edges of dense chips, by lines per mm, and on the straight ways of differential pairs.
+   Small parts at pins of one chip whose lines cross pay for it (`knots`): they come to lie in the order of the pins. From nothing, crossings of such lines in a try, on average
+   without -> with: One-Air-Max 66 -> 7, coldfire 2.4 -> 0, feather 3.4 -> 0.9; routed about the same.
 3. What still lies on something goes to the nearest free place (`settle`): units as a whole first, then the large parts, then the others.
 4. What is still too far from its pin gets the best free place round the pin (`tighten`). If there is none, others have to go (`shove`): all that lie on something or are too far
    from their pins look, in random order and again and again, for a better place near; who finds none takes now and then the least bad other one, and so its neighbours look

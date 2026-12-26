@@ -27,6 +27,7 @@ BESIDE = 8  # mm from a pin: a part lies at it
 DENSE, MANY, CROWDED, OUTER, DEEP = 40, 10, 0.8, 1.5, 3  # a chip with so many pads, of which so many lines leave by one edge, so many per mm of it: pads so near to the edge
 # go there, and so deep before it the ground is theirs, mm
 LINE, PAIR, LONE = 4, 60, 10  # mm of track that a mm2 there costs, for each line per mm; on the way of a pair; on that of one line
+STRAPS = 3  # so many pulls at one chip are its straps
 FAR = 15  # mm from its pin: a part that lies on the board and so far off may be meant for something else
 REACHES = 1.0  # mm: a connector so near to the edge is plugged from outside
 SHEET = 0.2  # weight of lying near the largest chip of the same sheet, where a line's length counts 1
@@ -345,7 +346,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
                 continue
             if p.letters in ('Y', 'XT') or re.search('crystal|resonator', p.name, re.I):
                 near = [x for x in chips][:1]
-                weight, what = 3, 'crystal of'
+                weight, what = 10, 'crystal of'  # it and its way before all that hangs on the pins beside
             elif p.is_c and any(parts[j].letters in ('Y', 'XT') or re.search('crystal', parts[j].name, re.I) for j, _ in pads):
                 near, weight, what = [x for x in pads if parts[x[0]].letters in ('Y', 'XT') or re.search('crystal', parts[x[0]].name, re.I)][:1], 3, 'load of'
             elif fb := [x for x in chips if re.match(r'(V?FB|ADJ|COMP|SENSE|V?SNS|ISEN|SS|RT|BST|BOOT|CB|SET|PROG|ISET|ILIM|REF|VREF|BIAS|RBIAS|RREF|REXT)', pin(*x)) and net not in supply]:
@@ -384,6 +385,16 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
                         terms.append((1, i, k, *p_))
                         told[i] = Role('at', parts[p_[0]].ref, p_, f'at {parts[p_[0]].ref}.{parts[p_[0]].pads[p_[1]].number} ({net})')
                         break
+    # Straps: pulls on lines from a chip to another belong to the one that has the most of them
+    straps = [(i, k, net) for i in two if parts[i].is_r and i not in told and parts[i].ref not in asked
+              for k, net in enumerate(parts[i].nets) if net and net not in ground | supply | set(planes) and set(parts[i].nets) & (ground | supply | set(planes))]
+    pulls = collections.Counter(j for _, _, net in straps for j in {j for j, _ in of_net[net] if chip(j)})
+    for i, k, net in straps:
+        most = sorted(((pulls[j], -m, j) for j, m in of_net[net] if chip(j)), reverse=True)
+        if most and most[0][0] >= STRAPS and (len(most) < 2 or most[1][0] < most[0][0] or most[1][2] == most[0][2]):
+            j, m = most[0][2], -most[0][1]
+            terms.append((1, i, k, j, m))
+            told[i] = Role('strap of', parts[j].ref, (j, m), f'pulls {net} at {parts[j].ref}.{parts[j].pads[m].number}, with others there')
     # Those that lie anywhere, for the words only
     for i, p in enumerate(parts):
         if p.letters == 'TP' and i not in told:
@@ -419,7 +430,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
         ground_ = [k for k, n in enumerate(parts[i].nets) if n in ground]
         terms = [(max(t[0], 1 if t[2] in ground_ else 3), *t[1:]) if t[1] == i else t for t in terms]
     for role in told.values():
-        if role.what in ('in series at', 'crystal of') or role.of in fetch and role.pin and not role.within:
+        if role.what in ('in series at', 'crystal of', 'strap of', 'at') or role.of in fetch and role.pin and not role.within:
             role.within = SERIES
         elif role.what == 'load of':  # at the crystal
             role.within = DECOUPLE
@@ -433,6 +444,9 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
             j, k = told[i].pin
             pin_ = f'{parts[j].ref}.{parts[j].pads[k].number}'
             terms = [t for t in terms if t[1] != i]
+            if told[i].what == 'strap of':  # anywhere on its line will do
+                told[i] = Role('pulls', '', None, told[i].text.partition(' at ')[0])
+                continue
             told[i] = Role('far from', parts[j].ref, None, f'lies {far_:.0f} mm from {pin_} ({parts[j].nets[k]}), the pin for it by the netlist: is it meant for that? `--near {parts[i].ref}={pin_}` brings it there', (j, k))
     for ref, target in asked.items():
         i = next((i for i, p in enumerate(parts) if p.ref == ref), None)

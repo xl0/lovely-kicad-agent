@@ -72,6 +72,7 @@ map<string, double> P = { { "moves", 500 }, /* for each part that may move */ { 
     { "kinds", 0 },      // of units; 0: one in half of the tries, two and three in the others
     { "seconds", 0 },    // the time for a try; 0: no limit
     { "firm", 5 },       // so many times dearer both are at the end
+    { "knot", 10 },      // for two parts that hang on one chip, each at a pin of its own, and lie so that their lines cross: out of the order of the pins
     { "steep", 10 },     // for each mm that a part is farther from its pin than it should be
     { "wire", 1 }, { "term", 1 }, { "threads", 0 }, { "test", 0 } };
 
@@ -85,6 +86,7 @@ struct Net { bool plane = false, pour = false, laid = false; double width = 0.2,
 struct Term { double w; int a, b; double within = 0; };
 struct Keep { bool p, t, v; unsigned layers; Poly poly; };
 struct Dear { double cost; int sides; set<int> nets; Poly p; double x0, y0, x1, y1; }; vector<Dear> dear; vector<Poly> clear;
+vector<vector<int>> fans; vector<int> fanOf;   // the terms of small parts at pins of one chip, by chip; and of each term which fan it is in, or -1
 vector<Pad> pads; vector<Part> parts; vector<Net> nets; vector<Term> terms; vector<Keep> keeps; vector<array<V, 2>> edges;
 map<array<int, 2>, vector<array<double, 3>>> drills; const double DRILLS = 2, PASTE = 0.1;   // holes of vias, by squares of so many mm; and how far paste keeps from them
 vector<Poly> areas; vector<double> window; int tribes = 0; vector<char> tracks; int NL = 0, NE = 0; vector<int> mobile; map<int, int> netIndex;
@@ -369,6 +371,14 @@ void read( const char* path )
         map<int, int> at; for( int i : all ) at[parts[i].head]++; int most = 0; for( auto [h, n] : at ) most = max( most, n );
         if( at.size() < 2 ) continue;
         map<int, int> next; for( int i : all ) parts[i].tribe = tribes + next[parts[i].head]++; tribes += most;
+    }
+    fanOf.assign( terms.size(), -1 ); map<int, int> fan;
+    for( size_t t = 0; t < terms.size(); t++ )
+    {
+        const Pad &a = pads[terms[t].a], &b = pads[terms[t].b]; const Net& n = nets[a.net];
+        if( terms[t].w < 0.5 || a.net != b.net || !a.net || n.plane || !( a.layers & b.layers ) || parts[a.part].pads.size() > 4 || parts[b.part].pads.size() < 6 ) continue;
+        if( !fan.count( b.part ) ) { fan[b.part] = fans.size(); fans.push_back( {} ); }
+        fanOf[t] = fan[b.part]; fans[fanOf[t]].push_back( t );
     }
     { vector<set<int>> heads( tribes ); for( int i : mobile ) if( parts[i].tribe >= 0 ) heads[parts[i].tribe].insert( parts[i].head ); for( int i : mobile ) if( parts[i].tribe >= 0 && heads[parts[i].tribe].size() < 2 ) parts[i].tribe = -1; }
     for( int i : mobile )   // upright, or as those lie that it belongs to
@@ -662,6 +672,21 @@ struct State
         return q.w * hypot( dx, dy ) + ( parts[pads[q.a].part].tribe >= 0 ? 0 : cSteep * strain( t ) );   // in a unit the pull of all copies is enough: more would break it up
     }
     double cSteep = P["steep"];
+    // What it costs that the lines of small parts to the pins of one chip cross: those of `ts`, marked in termSeen, with all others
+    double cKnot = P["knot"];
+    double knots( const vector<int>& ts ) const
+    {
+        int n = 0;
+        for( int t : ts ) if( fanOf[t] >= 0 ) for( int u : fans[fanOf[t]] ) if( termSeen[u] != mark || u > t )
+        {
+            const int a = terms[t].a, b = terms[t].b, c = terms[u].a, d = terms[u].b; if( pads[a].net == pads[c].net || !( pads[a].layers & pads[c].layers ) ) continue;
+            auto side = [&]( int p, int q, int r ) { return ( px[q] - px[p] ) * ( py[r] - py[p] ) - ( py[q] - py[p] ) * ( px[r] - px[p] ) > 0; };
+            n += side( a, b, c ) != side( a, b, d ) && side( c, d, a ) != side( c, d, b );
+        }
+        return cKnot * n;
+    }
+    double knots( int i ) { mark++; for( int t : parts[i].terms ) termSeen[t] = mark; return knots( parts[i].terms ); }
+    double knots() { vector<int> all( terms.size() ); for( size_t t = 0; t < all.size(); t++ ) all[t] = t; mark++; for( int t : all ) termSeen[t] = mark; return knots( all ); }
     double toll( int i ) const   // for the ground it takes that tracks need
     {
         double sum = 0; if( !parts[i].free || ( mends && stays( i ) ) ) return 0;
@@ -697,6 +722,7 @@ struct State
             && hypot( px[k] - at[i].x, py[k] - at[i].y ) < parts[i].r + pr[k] + 1.8 ) { padSeen[k] = mark; ks.push_back( k ); } } ); };
         touched();
         for( int t : ts ) term -= termCost( t );
+        term -= knots( ts );
         // The parts first, without heed to lines, then of each net the lines that are others now
         for( size_t a = 0; a < who_.size(); a++ ) { over -= overlap( who_[a] ); leave( who_[a] ); }   // each without those before it
         for( int i : who_ ) movingNow[i] = mark;
@@ -719,6 +745,7 @@ struct State
         for( int i : who_ ) padsUnder( i, 1 );
         for( auto& [n, rest] : fresh ) { int e = nets[n].first; for( auto& p : rest ) { while( enet[e] >= 0 ) e++; in( e, n, p ); } }
         for( int t : ts ) term += termCost( t );
+        term += knots( ts );
         touched();
         for( int k : ks ) { old.reach.push_back( { k, reach[k] } ); double w = wayCost( k ); access += w - reach[k]; reach[k] = w; }
     }
@@ -754,7 +781,7 @@ struct State
         vector<array<int, 2>> pairs;
         for( size_t n = 1; n < nets.size(); n++ ) if( !nets[n].plane && nets[n].pads.size() > 1 ) { tree( n, pairs ); int e = nets[n].first; for( auto& p : pairs ) in( e++, n, p ); }
         for( size_t t = 0; t < terms.size(); t++ ) term += termCost( t );
-        for( int i : mobile ) term += toll( i );
+        term += knots(); for( int i : mobile ) term += toll( i );
         for( int i : mobile ) { leave( i ); }
         for( int i : mobile ) { enter( i ); over += overlap( i ); }
         for( size_t k = 0; k < pads.size(); k++ ) if( !pads[k].spots.empty() ) access += reach[k] = wayCost( k );
@@ -819,6 +846,7 @@ struct Laid
         for( int i : mobile ) s.leave( i );
         for( int i : mobile ) { s.enter( i ); over += s.overlap( i ); term += s.toll( i ); neat += inLine( i ); }
         for( size_t t = 0; t < terms.size(); t++ ) term += s.termCost( t );
+        term += s.knots();
         for( int t = 1; t < things; t++ ) lay( t );
         again();
     }
@@ -1012,9 +1040,11 @@ struct Laid
             for( int k : parts[i].pads ) if( stubOf[k] >= 0 ) want( stubOf[k] );
         }
         for( int t : ts ) term -= s.termCost( t );
+        term -= s.knots( ts );
         for( int i : who ) { over -= s.overlap( i ); term -= s.toll( i ); neat -= inLine( i ); away -= left( i ); s.leave( i ); walled( i, -1 ); }
         for( size_t a = 0; a < who.size(); a++ ) { int i = who[a]; s.put( i, to[a], turn[a] ); s.enter( i ); away += left( i ); over += s.overlap( i ); term += s.toll( i ); neat += inLine( i ); walled( i, 1 ); }
         for( int t : ts ) term += s.termCost( t );
+        term += s.knots( ts );
         // Whose way does it lie on now?
         for( int i : who )
         {
@@ -1258,7 +1288,7 @@ Result anneal( int seed )
     auto away = [&]( int i ) { double d = 0; for( int t : parts[i].terms ) if( pads[terms[t].a].part == i ) d += s.strain( t ); return d; };
     auto shove = [&]( auto& s2, bool hold )
     {
-        auto wrong = [&]( int i ) { return lies( i ) + ( hold ? max( 0.0, away( i ) - 0.2 ) : 0 ); };
+        auto wrong = [&]( int i ) { return lies( i ) + ( hold ? max( 0.0, away( i ) - 0.2 ) + ( s.mends && s.stays( i ) ? 0 : s.knots( i ) / 10 ) : 0 ); };
         const double t0 = now(), NEAR = 0.01, YIELD = 0.4; const int SWEEPS = 400, PLACES = 80;
         const vector<V> was = s.at; const vector<double> old = s.ang; vector<V> bestAt = was; vector<double> bestAng = old; pair<size_t, double> least = { mobile.size() + 1, 0 };
         vector<int> loose; for( int i : mobile ) if( units.of[i] < 0 ) loose.push_back( i );
