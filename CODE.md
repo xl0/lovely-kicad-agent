@@ -97,6 +97,7 @@
     The router keeps to its seconds (`stopAt` in `router.cpp`, looked at within each search): what is laid stays, a net whose turn did
     not come is `no-time`, tried again in the next round and told. A search that gets long looks back from its goal (`shutIn`): a pad
     that is shut in shows after some thousand cells, not after all of the board's.
+    Vias are moved off pads with solder paste (`toll`) only after all is laid: from the start that cost lines on dense boards.
     No custom rule ends a plan: what the router can't go by is named and left to the DRC on the copy. Where the new way joins less
     than there was, what was there is put back; `--apply` refuses a plan that leaves joined lines open, unless `--anyway`.
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by

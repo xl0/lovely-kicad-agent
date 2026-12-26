@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes a board whose ground pads can be walled in: many small parts, each with a ground pad in the middle of its four supply pads.
 
-    walled.py OUT_DIR [--parts 48] [--gap 1.6] [--seed 1] [--layers 4]
+    walled.py OUT_DIR [--parts 48] [--gap 1.6] [--seed 1] [--layers 4] [--drill 0.2]
 
 Parts of 3 x 3 round pads of 0.4 mm, 1 mm apart, on the back at odd angles, `--gap` mm from each other. Ground has the inner layers as planes, the supply none:
 its tracks from pad to pad go round the ground pad, which has room for one via between them. Two parts share a data line, four a clock, all to a
@@ -18,6 +18,7 @@ p.add_argument('out')
 p.add_argument('--parts', type=int, default=48)
 p.add_argument('--gap', type=float, default=1.6)
 p.add_argument('--seed', type=int, default=1)
+p.add_argument('--drill', type=float, default=0.2, help='of the vias, 0.4 mm wide: 0.3 leaves a thin ring')
 p.add_argument('--layers', type=int, default=4, choices=(2, 4))
 a = p.parse_args()
 rnd = random.Random(a.seed)
@@ -60,10 +61,10 @@ with open(f'{a.out}/walled.kicad_pcb', 'w') as f:
             f'(layers (0 "F.Cu" signal) {inner}(31 "B.Cu" signal) (34 "B.Paste" user) (35 "F.Paste" user) (36 "B.SilkS" user) (37 "F.SilkS" user)'
             ' (38 "B.Mask" user) (39 "F.Mask" user) (44 "Edge.Cuts" user) (46 "B.CrtYd" user) (47 "F.CrtYd" user) (48 "B.Fab" user) (49 "F.Fab" user))\n(setup)\n')
     f.write('\n'.join(f'(net {i} "{n}")' for n, i in nets.items()) + '\n' + '\n'.join(footprints + edges + zones) + '\n)\n')
-default = dict(name='Default', clearance=0.13, track_width=0.13, via_diameter=0.4, via_drill=0.2, diff_pair_gap=0.13, diff_pair_width=0.13, diff_pair_via_gap=0.25, microvia_diameter=0.3,
+default = dict(name='Default', clearance=0.13, track_width=0.13, via_diameter=0.4, via_drill=a.drill, diff_pair_gap=0.13, diff_pair_width=0.13, diff_pair_via_gap=0.25, microvia_diameter=0.3,
                microvia_drill=0.1, wire_width=6, bus_width=12, line_style=0, pcb_color='rgba(0, 0, 0, 0.000)', schematic_color='rgba(0, 0, 0, 0.000)', priority=2147483647)
 with open(f'{a.out}/walled.kicad_pro', 'w') as f:
     json.dump({'board': {'design_settings': {'rules': dict(min_clearance=0.1, min_track_width=0.1, min_via_diameter=0.4, min_through_hole_diameter=0.2, min_hole_to_hole=0.2, min_hole_clearance=0.13,
-                                                           min_copper_edge_clearance=0.3, min_via_annular_width=0.1)}},
+                                                           min_copper_edge_clearance=0.3, min_via_annular_width=0.05)}},
                'net_settings': {'classes': [default], 'meta': {'version': 4}}, 'meta': {'filename': 'walled.kicad_pro', 'version': 3}}, f, indent=1)
 print(f'{len(footprints)} parts, {len(nets) - 1} nets, {wide:.0f} x {high:.0f} mm')

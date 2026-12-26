@@ -57,6 +57,8 @@ The answer says which, and how much went there all the same.
   room for their vias ("keep room"; the search takes its seconds again then), if that leaves fewer lines open all in all. `FOR THAT`:
   what it cost the lines you named. Those vias are not in the plan: lay that net next. `CLOSES IN`: no such way was found; then lay it
   first, or all together. Not looked at with `--pairs` or `--match`: lay ground first there.
+- The hole of a via stays 0.1 mm from any pad with solder paste, 0.15 where there is room, as with `e.via(near=)`; not at the price of a line that
+  stays open. Those that are nearer are counted and the first ones named.
 - Vias: how many of them the nets could do without as the other lines lie, and for how much more track.
 - `takes up`: tracks and vias on the board that the plan replaces. `MORE THAN WAS THERE`: the old way was shorter or had fewer vias.
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.

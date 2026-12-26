@@ -9,7 +9,7 @@ from kipy.proto.board import board_routing_rules_pb2 as rr, board_rules_pb2, boa
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.types.base_types_pb2 import GFT_UNFILLED, RuleSeverity
 
-from .boardio import EDGE, HOLE, MM, PAD, SHAPE, TRACK, VIA, Rules, arc_line, copperless, distance, exact, flat, in_board, outline_of, shape_lines
+from .boardio import EDGE, HOLE, MM, PAD, SHAPE, TRACK, VIA, Rules, arc_line, copperless, distance, exact, flat, in_board, outline_of, pasted, shape_lines
 
 EPSILON = 0.0005  # KiCad's rule check lets so much go
 GRID, ROUND = 0.01, 0.005  # places for vias are on it; KiCad takes round edges by so much too large
@@ -499,8 +499,8 @@ class Room:
         return [] if any(d < 0 for d, _ in found) else sorted((max(0, d - new.drill), t.name) for d, t in found if d - new.drill < PASTE - EPSILON)
 
     def pasted(self, thing):
-        """Whether it is the copper of a pad that gets solder paste. A heat pad's goes on in spots, and vias belong there"""
-        return isinstance(thing.item, Pad) and not thing.hole and thing.item.proto.fab_property != bt.PFP_HEATSINK and not {bt.BL_F_Paste, bt.BL_B_Paste}.isdisjoint(thing.item.padstack.layers)
+        """Whether it is the copper of a pad that gets solder paste"""
+        return isinstance(thing.item, Pad) and not thing.hole and pasted(thing.item)
 
     def free(self, new, point, within, lead=None, areas=()):
         """The place nearest `point` for a via, or None if there is none so near: legal, on the board, not in a pad for soldering and its hole PASTE

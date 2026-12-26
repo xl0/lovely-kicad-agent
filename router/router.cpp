@@ -18,6 +18,8 @@
 //   obs NET LAYERS KIND Q RADIUS N X Y ...   what is in the way. NET 0: of all. LAYERS a bit mask. KIND t: of tracks, v: of vias,
 //                                  b: both. Q: see keep, t or v: a track or via of the net's class, 0: itself only. One point, a line, or a polygon, RADIUS thicker
 //   hole X Y R MM                  MM: how far other holes have to stay
+//   paste RADIUS N X Y ...         a pad with solder paste, which runs into holes that are too near: vias are moved away once all is laid, for paste= MM
+//                                  if there is any other place, for better= MM if that costs no more than half a mm of track
 //   term NET CLUSTER LAYERS X Y N X Y ...   where a net can be reached: X Y preferred, the polygon allowed. CLUSTER: already joined
 //   spokes NET X Y GAP N ANGLE     the pad there joins pours by N spokes at least, first at ANGLE; 0: solid, -1: not at all
 //   pour NET LAYER CLASS PRIORITY N X Y ...   outline of a zone. CLASS: its least width and its clearance, via 0. The router fills it
@@ -62,7 +64,7 @@
 #include <omp.h>
 
 using namespace std;
-const int VERSION = 2;
+const int VERSION = 3;
 typedef vector<pair<double, double>> Poly;
 typedef uint32_t Cell;   // x + y * nx, and for a state + layer * nxy
 
@@ -94,8 +96,11 @@ enum { TT, TV, VT, VV };
 vector<Class> classes; int C;   // the first C have maps, the others tell what these are like in places
 array<vector<vector<double>>, 4> clr, apart; double H2H = 0.25;   // apart: clr, or more between what is laid here
 vector<Net> nets; map<int, int> netIndex;
+vector<vector<float>> toll;   // by class and cell: what a via there costs more, as its hole is near a pad with solder paste. Empty: nothing anywhere
+bool tolled = false;   // not before all is laid: it is not worth a line
+bool anew = false;     // a net with zones looks for a better place for its vias that pay toll, at the price of a via in the rounds
 map<string, double> P = { { "via", 4 }, { "iters", 300 }, { "pres", 0.1 }, { "grow", 1.5 }, { "hist", 2 }, { "bend", 0.15 }, { "against", 1.25 },
-    { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 }, { "neat", 4 }, { "calm", 4 } };
+    { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 }, { "neat", 4 }, { "calm", 4 }, { "paste", 0.1 }, { "better", 0.15 } };
 
 inline double cx( int x ) { return X0 + x * STEP; }
 inline double cy( int y ) { return Y0 + y * STEP; }
@@ -431,10 +436,10 @@ int route( Net& n, double pres, bool hard )
     const vector<Path> old = n.pours.empty() && stopAt < 1e30 ? before : vector<Path>();
     if( n.clusters < 2 && n.pours.empty() ) return 0;
     const int c = n.cls; const Class& cl = classes[c];
-    double viaCost = P["via"], bend = P["bend"], against = P["against"], guideCost = P["guide"];
+    double viaCost = P["via"] / ( anew ? P["neat"] : 1 ), bend = P["bend"], against = P["against"], guideCost = P["guide"];
     vector<int*> own( NL ); vector<uint16_t*> oc( NL ); vector<uint8_t*> cuts( NL );
     for( int l = 0; l < NL; l++ ) { own[l] = owner[trackMap( c, l )].data(); oc[l] = occ[trackMap( c, l )].data(); cuts[l] = cut[trackMap( c, l )].data(); }
-    int* ownV = owner[viaMap( c )].data(); uint16_t* ocV = occ[viaMap( c )].data();
+    const float* tolls = !tolled || toll[c].empty() ? nullptr : toll[c].data(); int* ownV = owner[viaMap( c )].data(); uint16_t* ocV = occ[viaMap( c )].data();
     bool guided = !n.guides.empty();
     if( guided )
     {
@@ -489,6 +494,7 @@ int route( Net& n, double pres, bool hard )
             auto k = whose.find( p.states.back() );
             if( N[p.states[0]].goal != homeId || k == whose.end() || !cs.count( k->second ) ) continue;
             Net one; one.cls = n.cls; one.paths = { p }; if( conflicts( one, false ) ) continue;
+            if( bool pays = false; anew && tolls ) { for( size_t i = 1; i < p.states.size(); i++ ) pays |= p.states[i] / NXY != p.states[i - 1] / NXY && tolls[p.states[i] % NXY] > 0; if( pays ) continue; }
             for( Cell s : p.states ) if( layerRoutable[s / NXY] ) N[s].goal = homeId;
             for( Cell s : members[k->second] ) N[s].goal = homeId;
             for( size_t i = 1; i < p.states.size(); i++ ) if( p.states[i] / NXY != p.states[i - 1] / NXY ) ownVia( p.states[i] % NXY );
@@ -592,6 +598,7 @@ int route( Net& n, double pres, bool hard )
                             if( !layerRoutable[L] && N[t].goal != goalId ) continue;
                             double cost = viaCost;
                             if( !hard ) cost = cost * ( 1 + history[NL][p] ) + ocV[p] * pres * 10;
+                            if( tolls ) cost += tolls[p];
                             float ng = g + cost;
                             if( N[t].id != id || ng < N[t].g - 1e-6 ) { N[t].g = ng; N[t].id = id; N[t].from = 16 + l; N[t].done = 0; Q.push( ng + h( x, y ), t ); }
                         }
@@ -670,7 +677,7 @@ int main( int argc, char** argv )
     vector<tuple<int, int, double>> wide; vector<array<int, 3>> places; vector<pair<int, vector<array<int, 3>>>> laid;
     enum { ONLY = -1, TRACK = -2, VIA = -3 }; struct Obs { int net; unsigned mask; char kind; int q; double r; Poly p; int place = 0; }; vector<Obs> obs;
     const double NONE = -1e9; vector<vector<pair<double, double>>> keep;
-    struct Hole { double x, y, r, k; int net = 0; }; map<int, int> soft;   // net: group
+    vector<pair<double, Poly>> pasted; struct Hole { double x, y, r, k; int net = 0; }; map<int, int> soft;   // net: group
     vector<Hole> holes; double X1 = 0, Y1 = 0;
     ifstream in( argv[1] ); string line;
     if( !getline( in, line ) ) { cerr << "can't read " << argv[1] << "\n"; return 2; }
@@ -694,6 +701,7 @@ int main( int argc, char** argv )
         else if( w == "net" ) { Net n; s >> n.id >> n.cls; s >> n.name; netIndex[n.id] = nets.size(); nets.push_back( n ); }
         else if( w == "obs" ) { Obs o; string q; s >> o.net >> o.mask >> o.kind >> q >> o.r; o.q = q == "0" ? ONLY : q == "t" ? TRACK : q == "v" ? VIA : stoi( q ); o.p = poly(); obs.push_back( o ); }
         else if( w == "hole" ) { Hole h; s >> h.x >> h.y >> h.r >> h.k; holes.push_back( h ); }
+        else if( w == "paste" ) { double r; s >> r; pasted.push_back( { r, poly() } ); }
         else if( w == "term" ) { int id; Term t; s >> id >> t.cluster >> t.layers >> t.x >> t.y; t.poly = poly(); nets[netIndex.at( id )].terms.push_back( t ); }
         else if( w == "spokes" ) { int id, k; double x, y, g, a; s >> id >> x >> y >> g >> k >> a; for( auto& t : nets[netIndex.at( id )].terms ) if( t.x == x && t.y == y ) { t.gap = g; t.spokes = k; t.angle = a; } }
         else if( w == "pour" ) { int id; Pour p; s >> id >> p.layer >> p.cls >> p.priority; p.outline = poly(); nets[netIndex.at( id )].pours.push_back( p ); }
@@ -837,6 +845,13 @@ int main( int argc, char** argv )
     }
     };
     walls( { 0 } );
+    toll.resize( C );
+    for( int c = 0; c < C; c++ ) if( const Class& a = classes[c]; a.via > 0 && ( a.via - a.drill ) / 2 < P["better"] )   // else its copper keeps it off already
+        for( auto& [r, p] : pasted ) for( bool least : { false, true } )
+        {
+            if( toll[c].empty() ) toll[c].assign( NXY, 0 );
+            const float more = least ? 10 : 0.5; cellsNear( p, r + a.drill / 2 + P[least ? "paste" : "better"] - 1e-6, [&, c = c]( Cell q ) { toll[c][q] = max( toll[c][q], more ); } );
+        }
     // The soft ones count like nets that are laid, till the rounds are over
     for( auto [id, group] : soft )
     {
@@ -1090,7 +1105,7 @@ int main( int argc, char** argv )
     if( talk ) cerr << "legal: " << out.size() << " nets laid again, " << openNow() << " open, " << thin << " starved, " << len << " mm, " << vias << " vias, " << now() << " s\n";
     stopAt = end;
     // From here on a via and a bend cost more: in the rounds that only keeps the nets from getting out of each other's way
-    P["via"] *= P["neat"]; P["bend"] *= P["calm"];
+    P["via"] *= P["neat"]; P["bend"] *= P["calm"]; tolled = true;
     // Each net once more, now that all others are there: shorter, fewer bends
     // A few at a time: if that cuts a zone worse than before, they go back
     auto polish = [&]
@@ -1106,7 +1121,7 @@ int main( int argc, char** argv )
                 Net& n = nets[i]; if( !n.pours.empty() || !n.touched ) continue;
                 unmark( n ); route( n, 0, true ); if( n.open > old[i].second ) { n.paths = old[i].first; n.open = old[i].second; } mark( n );
             }
-            pourAgain();
+            anew = true; pourAgain(); anew = false;
             if( int s = starved(); openNow() <= openBefore && s <= thin ) thin = s;
             else
             {
@@ -1128,7 +1143,7 @@ int main( int argc, char** argv )
             for( auto& p : nets[i].paths ) for( size_t k = 1; k < p.states.size(); k++ )
             {
                 Cell a = p.states[k], b = p.states[k - 1];
-                if( a / NXY != b / NXY ) c += P["via"];
+                if( a / NXY != b / NXY ) c += P["via"] + ( toll[nets[i].cls].empty() ? 0 : toll[nets[i].cls][a % NXY] );
                 else c += ( ( a % NXY % NX != b % NXY % NX && a % NXY / NX != b % NXY / NX ) ? 1.41421 : 1 ) * STEP * layerCost[a / NXY];
                 if( k + 1 < p.states.size() && a / NXY == b / NXY && (int64_t) p.states[k + 1] - a != (int64_t) a - b ) c += P["bend"];
             }

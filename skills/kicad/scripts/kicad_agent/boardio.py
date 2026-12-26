@@ -11,7 +11,7 @@ from kipy.proto.common.types import base_types_pb2 as base
 
 MM = 1e6
 ROUND = 0.01  # mm: KiCad's rule check takes round openings in the solder mask by polygons that are up to so much larger
-VERSION = 2  # of the snapshot, as router/router.cpp has it
+VERSION = 3  # of the snapshot, as router/router.cpp has it
 
 
 # Kinds of rules that the router keeps to where KiCad can't say in a table where they hold. All others are left to the DRC
@@ -433,6 +433,8 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
             put(net, [i], 'b', kind_of(PAD, pad), r, core)
             if not drill.x:
                 out.append(f'obs 0 {1 << i} v 0 0 {points(p)}')  # no vias in pads
+            if pasted(pad):
+                out.append(f'paste {r} {points(core)}')
         items[key] = (net, where[key], (pad.position.x / MM, pad.position.y / MM), next(iter(shapes_.values()), []))
     for t in tracks:
         if hasattr(t, 'mid'):
@@ -676,6 +678,11 @@ def copperless(pad, layer):
     s = next((x for x in pad.padstack.proto.copper_layers if x.layer == layer), pad.padstack.proto.copper_layers[0])
     d, round_ = pad.padstack.drill.diameter, (bt.PSS_CIRCLE, bt.PSS_OVAL)
     return pad.proto.type == bt.PT_NPTH and s.shape in round_ and not s.offset.x_nm and not s.offset.y_nm and d.x >= s.size.x_nm and (d.y or d.x) >= s.size.y_nm
+
+
+def pasted(pad):
+    """Whether it gets solder paste, which runs into holes that are too near. A heat pad's goes on in spots, and vias belong there"""
+    return pad.proto.fab_property != bt.PFP_HEATSINK and not {bt.BL_F_Paste, bt.BL_B_Paste}.isdisjoint(pad.padstack.layers)
 
 
 def simple(pad, layer, center=None):

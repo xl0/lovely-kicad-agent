@@ -4,7 +4,9 @@
     test_router.py [ROUTER]     default: that of $KICAD_AGENT_PREFIX
 
 parked: a pad outside the outline, as of a part beside the board, is told as open and spoils nothing else.
+paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
+import math
 import os
 import subprocess
 import sys
@@ -24,7 +26,7 @@ def check(what, ok, more=''):
 def head(size, layers):
     """A square board, a class of tracks and a narrower one for the way to pads"""
     clear = [f'clr {a} {b} 0.2 0.2 0.2 0.2' for a, b in ((0, 0), (0, 1), (1, 1))]
-    return ['snapshot 2', f'grid 0.1 0 0 {size} {size}', *(f'layer L{i} 1 1 -' for i in range(layers)), 'class 0 0.2 0.6 0.3', 'class 1 0.1 0.6 0.3', 'neck 0 1', 'h2h 0.25', *clear]
+    return ['snapshot 3', f'grid 0.1 0 0 {size} {size}', *(f'layer L{i} 1 1 -' for i in range(layers)), 'class 0 0.2 0.6 0.3', 'class 1 0.1 0.6 0.3', 'neck 0 1', 'h2h 0.25', *clear]
 
 
 def pad(net, cluster, x, y):
@@ -52,6 +54,19 @@ def parked():
         check(f'a pad at {x},{y}', not code and laid == ({'1', '2'} if there else {'1'}) and still == (set() if there else {'2'}), f'exit code {code}, laid {sorted(laid)}, open {sorted(still)}')
 
 
+def off_the_paste():
+    thin = [line.replace('0.6 0.3', '0.4 0.3') for line in head(20, 2)]  # vias with a ring of 0.05 mm
+    # A pad on one side of the board and one on the other, right behind it: one via, as close as can be. Fences leave one place, at 5.5,5.5
+    fences = [f'obs 0 3 v 0 0 4 {x} {y} {u} {y} {u} {v} {x} {v}' for x, y, u, v in ((0, 0, 5.28, 20), (5.72, 0, 20, 20), (0, 0, 20, 5.28), (0, 5.72, 20, 20))]
+    for what, at, more, least, most in ('room all round', 4.98, [], 0.149, 9), ('room for 0.1 mm only', 4.95, fences, 0.099, 0.101), ('no such room', 4.98, fences, 0.069, 0.071):
+        both = [pad(1, 1, at, 5.5), pad(1, 2, at, 5.5).replace('term 1 2 1', 'term 1 2 2')]
+        shapes = [p.split(' ', 6)[6] for p in both]
+        code, _, lines, _ = run([*thin, 'net 1 0 ONE', *both, *(f'paste 0 {p}' for p in shapes), *(f'obs 0 3 v 0 0 {p}' for p in shapes), *more], 'seconds=1', 'tidy=1')
+        vias = [(float(w[4]), float(w[5])) for w in lines if w[0] == 'via']
+        hole = [math.hypot(max(abs(x - at) - .3, 0), max(abs(y - 5.5) - .3, 0)) - .15 for x, y in vias]
+        check(f'the hole of a via beside a pad with paste, {what}', not code and len(vias) == 1 and least <= hole[0] <= most and not any(w[0] == 'open' for w in lines), f'{[round(h, 3) for h in hole]} mm from it')
+
+
 def in_time():
     size, nets = 150, range(1, 25)
     lines = [*head(size, 6), *(f'net {n} 0 N{n}' for n in nets)]
@@ -72,6 +87,7 @@ def in_time():
 
 
 parked()
+off_the_paste()
 in_time()
 print(f'{failed} failed')
 sys.exit(bool(failed))

@@ -39,7 +39,7 @@ from .boardio import FILLED, MM, Rules, as_laid, bare_places, distance, flat, la
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, match, net_lengths  # noqa: E402
-from .room import AHEAD, New, Room, around  # noqa: E402
+from .room import AHEAD, BETTER, PASTE, New, Room, around  # noqa: E402
 
 ROOT = f'{tempfile.gettempdir()}/kicad-route-{os.getuid()}'
 KEPT = 24 * 3600  # seconds a plan is there
@@ -485,7 +485,7 @@ def lay_open(c, a, d):
 
     def search(k, text, share, seeds, *more, aside=()):
         """aside: nets that take part, but what is laid of them is left away again"""
-        result = router(d, k, text, [f'seconds={0.7 * share:.0f}', f'tidy={0.2 * share:.0f}', f'via={VIA * via:g}', *more], a.threads, seeds)
+        result = router(d, k, text, [f'seconds={0.7 * share:.0f}', f'tidy={0.2 * share:.0f}', f'via={VIA * via:g}', f'paste={PASTE}', f'better={BETTER}', *more], a.threads, seeds)
         if aside:
             names_ = {n.replace(' ', '_') for n in aside}  # as they are in the router's text
             ids = {w[1] for w in map(str.split, text.split('\n')) if w and w[0] == 'net' and w[3] in names_}
@@ -761,6 +761,10 @@ def lay_open(c, a, d):
     if own := [x for x in vias if x.net.name not in poured]:
         lines.append(f'{len(own)} vias in nets without a zone; ' + ('with the other lines as they lie, fewer would do in ' + some(
             [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie') + f'. {unasked} nets were not asked, the time was up' * bool(unasked))
+    if small := [New(v, layers) for v in vias if (v.diameter - v.drill_diameter) / MM / 2 < PASTE]:  # the copper of the others keeps their hole off
+        room = Room(api, [p.item for p in board.parts()])
+        if near := [f'{v.net} at {v.line[0][0]:g},{v.line[0][1]:g} ({found[0][0]:.2g} mm from {found[0][1]})' for v in small if (found := room.beside_paste(v))]:
+            lines.append(f'{len(near)} of {len(vias)} vias have their hole nearer than {PASTE} mm to a pad, whose solder paste runs into it; no better place was found: {some(near, 6)}')
     by_layer = collections.Counter()
     for t in tracks:
         by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
