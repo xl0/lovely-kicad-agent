@@ -91,7 +91,8 @@ parts = {
               for g in together(names('agent-loop/kicad/check.py', 'CHECKS'))],
     'skill': [(k, f'agent-loop/test_skill.py --{k} --out "$logs"') for k in ('gui', 'headless')]
              + [('room', '$python agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --show --boards stickhub/StickHub cm5_minima/CM5_MINIMA_3'),
-                ('router', '$python agent-loop/routing/test_router.py')],
+                ('router', '$python agent-loop/routing/test_router.py')]
+             + [(f'fills-{k}', f'KICAD_DEMOS=/r/kicad/demos python3 agent-loop/test_fills.py {k} --seeds 1:2') for k in ('headless', 'window', 'random')],
     # loads: a part for each demo it takes
     'edits': [(n, f'agent-loop/kicad/transactions.py {n}') for n in names('agent-loop/kicad/transactions.py', 'CHECKS') if n != 'loads']
              + [('loads-' + re.sub(r'[^\w.-]', '_', p.split('/')[-1][:-10]), f'agent-loop/kicad/transactions.py loads --project /r/kicad/demos/{shlex.quote(p)}')

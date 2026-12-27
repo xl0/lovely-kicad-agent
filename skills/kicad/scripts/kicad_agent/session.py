@@ -698,6 +698,21 @@ class Session:
         self.made = []  # the messages of what this process did
         self.blocks = False  # each is a block, which `kc undo --block` takes back alone: those of a script
         self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
+        self._alone = False
+
+    @contextlib.contextmanager
+    def alone(self):
+        """No other `kc` changes a board in this KiCad without a window before the block ends"""
+        if self._alone:
+            yield
+            return
+        with open(f'{self.socket}.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self._alone = True
+            try:
+                yield
+            finally:
+                self._alone = False
 
     def remember(self):
         """`remember` of each document that was looked at. A KiCad that is busy says nothing of it, and nothing is noted. One that
@@ -869,14 +884,18 @@ class Document:
         if self.session.headless:
             return False
         self.session.client.ping()  # brings the token, which is another when KiCad was started anew: and its markers are gone
-        key = f'{os.path.realpath(self.session.project)} {self.session.client._client._kicad_token} {self.name}'
-        path = f'{SOCKETS}/markers-{hashlib.sha1(key.encode()).hexdigest()[:10]}'
+        path = self.run_file('markers')
         if left is not None:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(path)
             if left:
                 open(path, 'w').close()
         return os.path.exists(path)
+
+    def run_file(self, what):
+        """The path for a note about the document that holds for this KiCad run only"""
+        key = f'{os.path.realpath(self.session.project)} {self.session.client._client._kicad_token} {self.name}'
+        return f'{SOCKETS}/{what}-{hashlib.sha1(key.encode()).hexdigest()[:10]}'
 
     def markers_told(self):
         """The line that `erc` and `drc` end with if their markers are in the person's editor, else None."""

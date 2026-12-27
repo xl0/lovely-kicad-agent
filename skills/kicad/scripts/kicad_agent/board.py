@@ -29,11 +29,11 @@ from . import calllog
 from .boardio import flat
 from .boardsetup import Setup
 from .children import end_with_us, start
+from .fills import LONG, Fills
 from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key, text_targets, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
-LONG = 1800  # seconds that a fill may take
 FEW = 20  # so many places are told
 POWER = (8, 9)  # EPT_POWER_INPUT, EPT_POWER_OUTPUT: pins of supplies
 
@@ -205,6 +205,10 @@ def own_of(part):
 class Board(Setup, Document):
     name = 'board'
 
+    def __init__(self, session, api):
+        super().__init__(session, api)
+        self.fills = Fills(self)
+
     def parts(self):
         found = sorted(map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
         self._known = {p.ref: p.item.id for p in reversed(found)}  # of two the first, as `part` takes it
@@ -315,16 +319,23 @@ class Board(Setup, Document):
     def outdated(self):
         """Whether filling the zones would change the copper. KiCad does not know: its marks miss a fill that was cancelled and a
         footprint that was moved. So a copy is filled, not the open board, where a fill makes an undo step, ends the redo list and
-        counts as a change even if all stays as it was. A board that is filled can still be written otherwise: see `copper`."""
+        counts as a change even if all stays as it was. A board that is filled can still be written otherwise: see `copper`. Not looked
+        for if nothing has changed since it was seen last (`Fills.proven`)."""
+        self.fills.settle()
+        if self.fills.proven():
+            return False
         if all(z.is_rule_area() for z in self.api.get_zones()):
             return False
         with tempfile.TemporaryDirectory(prefix='kc-') as d:
             path = f'{d}/copy.kicad_pcb'
-            self.api.save_as(path)
+            _, basis = self.fills.after(lambda: self.api.save_as(path))
             with end_with_us(), opened_aside(path, d) as board:
                 before, was = board.get_as_string(), board.get_zones()
                 board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
-                return board.get_as_string() != before and not same_copper(was, board.get_zones())
+                stale = board.get_as_string() != before and not same_copper(was, board.get_zones())
+        if not stale:
+            self.fills.note(basis)
+        return stale
 
     @unbroken()
     def refill(self, join=False):
@@ -334,9 +345,10 @@ class Board(Setup, Document):
             return False
         self.writable()
         step = str(uuid.uuid4())
-        self.api.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG, commit_id=KIID(value=step))
+        _, basis = self.fills.after(lambda: self.api.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG, commit_id=KIID(value=step)), step)
         if not self.session.headless and step not in [c.id.value for c in self.api.get_unsaved_changes().changes]:
             raise Busy('the person cancelled the fill')
+        self.fills.note(basis)
         self.session.steps.add(self, step, 'Fill Zone(s)', join)
         return True
 
@@ -358,7 +370,10 @@ class Board(Setup, Document):
     def drc(self, parity=False):
         """The markers of KiCad's rule check of the board as it stands, its zones filled up to date, and lines to tell about that."""
         told = self.fill_first()
-        markers = self.api.run_drc(test_schematic_parity=parity)
+        proven = self.fills.proven()
+        markers, basis = self.fills.after(lambda: self.api.run_drc(test_schematic_parity=parity))
+        if proven:  # a check changes the board's revision, but nothing else
+            self.fills.note(basis)
         self.left_markers(bool(markers))
         return markers, told
 
@@ -647,7 +662,8 @@ class BoardEdit(Edit):
             {p.item.id.value for p in self._flips}, [i.proto.SerializeToString() for i in redrawn + made]
         room, known = self._around or (None, None)
         if not room or known[:3] != state[:3] or known[3] != state[3][:len(known[3])] or not all(isinstance(i, (Track, ArcTrack, Via)) for i in (redrawn + made)[len(known[3]):]):
-            room = Room(self.document.api, parts, moved, state[2], state[0], redrawn + made)
+            with self.document.fills.outlines():  # `Room.fills` reads them anew
+                room = Room(self.document.api, parts, moved, state[2], state[0], redrawn + made)
         else:
             for i in (redrawn + made)[len(known[3]):]:
                 room.add(i)
@@ -1267,7 +1283,8 @@ class BoardEdit(Edit):
     def unroute(self, net, what=(Track, ArcTrack, Via)):
         """Removes a net's tracks and vias."""
         n = self._net([], net)
-        items = [i for i in self.document.api.get_items_by_net(n) if isinstance(i, what)]
+        with self.document.fills.outlines():
+            items = [i for i in self.document.api.get_items_by_net(n) if isinstance(i, what)]
         for i in items:
             self.delete(i)
         self.changes.append(f'- {len(items)} tracks and vias of {n.name}')
@@ -1287,7 +1304,8 @@ class BoardEdit(Edit):
                 wanted |= set(fnmatch.filter(known, w)) or {match_net(w, known)}
             copper = [i for i in copper if i.net.name in wanted]
         pads = [(q.at, reach(q.item), q.net, on_layers(q.item)) for p in self._every for q in p.pads if q.net]
-        zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
+        with self.document.fills.outlines():
+            zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
 
         def may(i):
             ends = [mm(i.position)] if isinstance(i, Via) else [mm(i.start), mm(i.end)]
@@ -1413,7 +1431,8 @@ class BoardEdit(Edit):
         left = {id(i): i for i in copper if isinstance(i, (Track, ArcTrack, Via)) and i.net.name in nets and i.id.value not in gone}
         pads = [(q.at, reach(q.item), q.net, on_layers(q.item))
                 for p in self._parts.values() if p.item.id.value not in gone for q in p.pads if q.net in nets]
-        zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
+        with self.document.fills.outlines():
+            zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
 
         def serving(i):
             return places_served(i, [o for o in left.values() if o is not i and o.net.name == i.net.name], pads, zones)

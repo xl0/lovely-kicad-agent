@@ -1,0 +1,297 @@
+#!/usr/bin/python3
+"""Does `kc` know when the zones of a board are filled (skills/kicad, fills.py)? A stale fill passed as good is what must not happen.
+
+    agent-loop/test_fills.py [headless|window|random ...] [--demo openair-max/One-Air-Max] [--seeds 1:6]
+
+headless, window: after each kind of change `kc` must not take the fills for proven; after a fill, a check and a look it must. In a window the
+person makes the changes, too. random: scripts of random edits, once with a fill after each block, once with the one at the end: the copper by net and
+layer and the net of every item must be the same, and another fill must change nothing."""
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KC = f'{os.path.dirname(HERE)}/skills/kicad/scripts/kc'
+DEMOS = os.environ.get('KICAD_DEMOS') or f'{os.path.dirname(HERE)}/kicad/demos'
+failed = []
+
+
+def check(what, good, more=''):
+    print(('ok    ' if good else 'WRONG ') + what + f' {more}' * bool(more and not good), flush=True)
+    if not good:
+        failed.append(what)
+
+
+def kc(env, *command, script=None, code=0):
+    r = subprocess.run([KC, *command], input=script or '', env=env, capture_output=True, text=True)
+    if code is not None and r.returncode != code:
+        sys.exit(f'kc {" ".join(command)}: {r.returncode}\n{script}\n{r.stdout}{r.stderr}')
+    return r.stdout + r.stderr
+
+
+def proven(env):
+    return 'PROVEN True' in kc(env, 'py', script="print('PROVEN', pcb.fills.proven())")
+
+
+# What is true whatever the notes say: a copy is filled and compared
+TRUTH = """import json, os
+if os.path.exists(pcb.fills.proof): os.remove(pcb.fills.proof)
+print('STALE', pcb.outdated())"""
+CONTENT = """
+import json
+from kicad_agent.board import copper
+zones = [z for z in pcb.api.get_zones() if not z.is_rule_area()]
+nets = {i.id.value: i.net.name for i in (*pcb.api.get_tracks(), *pcb.api.get_vias(), *pcb.api.get_pads(), *zones) if i.net}
+key = lambda i: json.dumps([type(i).__name__, i.net.name, str(i.start if hasattr(i, 'start') else i.position), str(getattr(i, 'end', '')), getattr(i, 'layer', 0)])
+print('CONTENT ' + json.dumps([sorted(map(key, (*pcb.api.get_tracks(), *pcb.api.get_vias()))), sorted(nets[p.id.value] for p in pcb.api.get_pads() if p.net),
+                               sorted([net, layer, [round(x, 3) for x in s]] for (net, layer), s in copper(zones, (0, 0)).items())]))
+"""
+# In the same KiCad: with a via that joins two nets by mistake one that opens the board anew fills it otherwise, whatever was filled before
+AGAIN = """from kicad_agent.board import same_copper
+zones = lambda: [z for z in pcb.api.get_zones() if not z.is_rule_area()]
+was = zones()
+pcb.api.refill_zones(poll_interval_seconds=0.02)
+print('SAME', same_copper(was, zones()))"""
+MOVE = "with pcb.edit('Move') as e: e.move(%r, by=(%g, 0))"
+RAW = """p = pcb.part(%r)
+from kipy.geometry import Vector2
+p.item.position = p.item.position + Vector2.from_xy(300000, 0)
+pcb.api.update_items(p.item)"""
+
+# What else can make a fill stale. Each is a change by a client, as it is by the person in KiCad's own dialogs; the project's come first
+CHANGES = {
+    'a raw edit': RAW,
+    'a changed zone': "z = next(z for z in pcb.api.get_zones() if not z.is_rule_area())\nz.clearance += 100000\npcb.api.update_items(z)",
+    'a text variable': "v = pcb.api.get_project().get_text_variables()\nv['TRIED'] = 'x'\npcb.api.get_project().set_text_variables(v)",
+    'the title block': "t = pcb.api.get_title_block_info()\nt.title += ' tried'\npcb.api.set_title_block_info(t)",
+    'the clearance of a net class': '''from kipy.proto.common.types.base_types_pb2 import MapMergeMode
+c = pcb.api.get_project().get_net_classes()
+c[0].clearance = (c[0].clearance or 0) + 50000
+pcb.api.get_project().set_net_classes(c, MapMergeMode.MMM_MERGE)''',
+    "the board's least clearance": "r = pcb.api.get_design_rules().rules\nr.constraints.min_clearance += 50000\npcb.api.set_design_rules(r)",
+    'the stackup': "s = pcb.api.get_stackup()\nnext(l for l in s.layers if l.layer == 3).thickness += 5000\npcb.api.update_stackup(s)",
+    'another layer': "pcb.api.set_enabled_layers(pcb.api.get_copper_layer_count() + 2, pcb.api.get_enabled_layers())",
+    'another design variant shown': "pcb.api.add_variant('tried')\npcb.api.set_current_variant('tried')",
+}
+
+
+class Headless:
+    def __init__(self, demo, d):
+        shutil.copytree(os.path.dirname(f'{DEMOS}/{demo}'), f'{d}/p')
+        os.mkdir(f'{d}/t')
+        self.project = f'{d}/p/{os.path.basename(demo)}'
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(('KICAD_API', 'KC_', 'CLAUDE'))} | {'TMPDIR': f'{d}/t', 'KICAD_PROJECT': self.project}
+        kc(self.env, 'start', '--convert')
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        kc(self.env, 'stop', '--discard', code=None)
+
+
+def part_of(env):
+    return kc(env, 'py', script="print('PART', next(p.ref for p in pcb.parts() if len(p.pads) == 2 and any(q.net == 'GND' for q in p.pads) and not p.item.locked))").split('PART ')[1].split()[0]
+
+
+def headless(demo, _):
+    with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, Headless(demo, d) as h:
+        env, part = h.env, part_of(h.env)
+        check('nothing is proven of a board just opened', not proven(env))
+        kc(env, 'drc', code=None)
+        check('proven after a check', proven(env))
+        kc(env, 'drc', code=None)
+        kc(env, 'look')
+        check('proven after another, and a look', proven(env))
+        kc(env, 'py', script=MOVE % (part, 0.3))
+        check('proven after an edit, with the fill at the end', proven(env) and 'STALE False' in kc(env, 'py', script=TRUTH))
+
+        def undone(what, script=None, do=None):
+            kc(env, 'refill')
+            before = proven(env)
+            kc(env, 'py', script=script) if script else do()
+            check(f'not proven any more after {what}', before and not proven(env), f'(before: {before})')
+        for what, script in CHANGES.items():
+            undone(what, script % part if script is RAW else script)
+        rules = f'{h.project}.kicad_dru'
+        had = open(rules).read() if os.path.exists(rules) else '(version 1)\n'
+
+        def write(path, text):
+            with open(path, 'w') as f:
+                f.write(text)
+        undone('a new custom rule on disk', do=lambda: write(rules, had + '(rule wide (constraint clearance (min 0.9mm)))\n'))
+        write(rules, had)
+        with open(f'{h.project}.kicad_pro') as f:
+            pro = json.load(f)
+        pro['net_settings']['classes'][0]['clearance'] = 0.77
+        undone('another clearance on disk', do=lambda: write(f'{h.project}.kicad_pro', json.dumps(pro)))
+        kc(env, 'refill')
+        # A script that is killed between its edits and its fill
+        p = subprocess.Popen([KC, 'py'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True)
+        p.stdin.write(MOVE % (part, 0.3) + "\nprint('NOW', flush=True)\nimport time; time.sleep(60)")
+        p.stdin.close()
+        while 'NOW' not in p.stdout.readline():
+            pass
+        check('fills are owed while a script runs', not proven(env))
+        others = kc(env, 'py', script=TRUTH)
+        check('another command that asks for fills has them made', 'STALE False' in others and 'not filled' not in others, others)
+        kc(env, 'py', script=MOVE % (part, 0.3) + "\nimport os; os.kill(os.getpid(), 9)", code=-signal.SIGKILL)
+        p.kill()
+        p.wait()
+        said = kc(env, 'parts', 'U1')
+        check('the next command makes up for a killed one, and says so', 'not filled after the last edits' in said and proven(env), said)
+        kc(env, 'py', script=MOVE % (part, 0.3) + '\n1 / 0', code=1)
+        check('filled after a script that fails', proven(env) and 'STALE False' in kc(env, 'py', script=TRUTH))
+        kc(env, 'py', '--minutes', '0.05', script=MOVE % (part, -0.3) + '\nwhile True: pass', code=1)
+        check('filled after a script that took too long', proven(env))
+        said = kc(env, 'py', script=MOVE % (part, 0.3) + "\nz = [z for z in pcb.api.get_zones() if not z.is_rule_area()]\nprint('OWED', pcb.fills.owed())")
+        check('filled before a script reads zones', 'OWED False' in said, said)
+        kc(env, 'refill')
+        before = proven(env)
+        kc(env, 'stop', '--discard')
+        kc(env, 'start')
+        check('not proven any more in a KiCad that was started anew', before and not proven(env))
+
+
+def window(demo, _):
+    from bed import Bed
+    with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d:
+        os.environ['KICAD_BEDS'] = d
+        import bed as beds
+        beds.BEDS = d
+        bed = Bed.up(f'{DEMOS}/{demo}.kicad_pro', 'b')
+        try:
+            env = bed.env() | {'KICAD_PROJECT': bed.project.removesuffix('.kicad_pro')}
+            part = part_of(env)
+            check('nothing is proven of a board just opened', not proven(env))
+            kc(env, 'drc', code=None)
+            check('proven after a check', proven(env))
+            kc(env, 'drc', code=None)
+            check('proven after another', proven(env))
+
+            def undone(what, script=None, do=None):
+                kc(env, 'refill')
+                kc(env, 'drc', code=None)
+                before = proven(env)
+                kc(env, 'py', script=script) if script else do()
+                time.sleep(1.5)
+                check(f'not proven any more after {what}', before and not proven(env), f'(before: {before})')
+            undone('an edit of ours', MOVE % (part, 0.3))
+            undone('its undo', do=lambda: kc(env, 'undo'))
+            undone('its redo', do=lambda: kc(env, 'redo'))
+            undone('undo by the person', do=lambda: bed.key('ctrl+z', 'PCB Editor'))
+            undone('redo by the person', do=lambda: bed.key('ctrl+y', 'PCB Editor'))
+            for what, script in CHANGES.items():
+                undone(what, script % part if script is RAW else script)
+
+            def turn():
+                kc(env, 'py', script=f"pcb.api.clear_selection(); pcb.api.add_to_selection([pcb.part({part!r}).item])")
+                bed.key('r', 'PCB Editor')
+            undone('the person turned a part', do=turn)
+
+            kc(env, 'refill')
+            kc(env, 'py', script=RAW % part)
+            said = kc(env, 'drc', code=None)
+            check('a check of stale fills has them filled, says so, and they are proven then', 'filled anew' in said and proven(env), said)
+
+            def drag():
+                kc(env, 'py', script=f"pcb.api.clear_selection(); pcb.api.add_to_selection([pcb.part({part!r}).item])")
+                bed.click(900, 500, 'PCB Editor')
+                kc(env, 'py', script=f"pcb.api.clear_selection(); pcb.api.add_to_selection([pcb.part({part!r}).item])")
+                bed.key('m', 'PCB Editor')
+            undone('the person began to move a part', do=drag)
+            kc(env, 'py', script='pcb.fills.note(pcb.fills.basis())')
+            before = proven(env)
+            for _ in range(10):
+                bed.key('Right')
+            time.sleep(1)
+            check('nor after they moved on', before and not proven(env), f'(before: {before})')
+            bed.key('Escape')
+            time.sleep(1)
+
+            def reload():
+                kc(env, 'save', '--asked')
+                path = env['KICAD_PROJECT'] + '.kicad_pcb'
+                with open(path) as f:
+                    text = f.read()
+                with open(path, 'w') as f:
+                    f.write(text.replace('(clearance 0.', '(clearance 0.1', 1))
+                kc(env, 'reload')
+            undone('the file was read anew', do=reload)
+        finally:
+            bed.down()
+
+
+# Of a seed the same edits each time: moves, tracks, vias, copper taken up, zones changed, texts
+RANDOM = """
+import random
+r = random.Random(%d)
+import contextlib, io
+from kipy.board_types import Track, Via
+parts = [p.ref for p in pcb.parts() if p.pads and not p.item.locked]
+for k in range(%d):
+    kind = r.choice(['move', 'move', 'track', 'via', 'unroute', 'zone', 'text', 'turn', 'remove'])
+    ref, dx, dy, a = r.choice(parts), r.uniform(-2, 2), r.uniform(-2, 2), r.random()
+    try:
+        with pcb.edit(f'{k} {kind} {ref}') as e:
+            q = pcb.part(ref).pads[0]
+            if kind == 'move': e.move(ref, by=(round(dx, 2), round(dy, 2)), stubs=a < 0.3)
+            elif kind == 'turn': e.move(ref, angle=90)
+            elif kind == 'track' and q.net: e.track(q.at, (round(q.at[0] + 3 * dx, 2), round(q.at[1] + 3 * dy, 2)), net=q.net, layer='B.Cu' if a < 0.5 else 'F.Cu')
+            elif kind == 'via' and q.net: e.via(at=(round(q.at[0] + 5 * dx, 2), round(q.at[1] + 5 * dy, 2)), net=q.net if a < 0.5 else 'GND')
+            elif kind == 'unroute' and q.net and q.net != 'GND': e.unroute(q.net)
+            elif kind == 'remove': e.remove(sorted(pcb.api.get_vias(), key=lambda v: (v.position.x, v.position.y))[int(a * 5)])
+            elif kind == 'text': e.note('T', (q.at[0] + dx, q.at[1] + dy))
+            elif kind == 'zone':
+                z = sorted((z for z in pcb.api.get_zones() if not z.is_rule_area()), key=lambda z: z.id.value)[0]
+                z.clearance = round(100000 * (1 + 5 * a)); e.update(z)
+    except Problem as error:
+        print('Problem:', error)
+"""
+EACH = """from kicad_agent.fills import Fills
+Fills.changes_copper = staticmethod(lambda command: False)  # as KiCad does it by itself
+"""
+
+
+def random_(demo, seeds):
+    for seed in seeds:
+        found = {}
+        for way in ('each', 'end'):
+            with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, Headless(demo, d) as h:
+                script, t = RANDOM % (seed, 12), time.time()
+                said = kc(h.env, 'py', script=EACH * (way == 'each') + script)
+                t = time.time() - t
+                if way == 'each':
+                    kc(h.env, 'refill')
+                else:
+                    check(f'seed {seed}: proven at the end', proven(h.env))
+                    again = kc(h.env, 'py', script=AGAIN)
+                    check(f'seed {seed}: and another fill changes nothing', 'SAME True' in again, again)
+                content = kc(h.env, 'py', script=CONTENT)
+                found[way] = said, json.loads(content.split('CONTENT ')[1].splitlines()[0]), t
+        a, b = found['each'], found['end']
+        check(f'seed {seed}: the same said', a[0] == b[0], f'\n{a[0]}\n---\n{b[0]}')
+        for n, what in enumerate(('tracks and vias, their nets', 'nets of pads')):
+            check(f'seed {seed}: the same {what} ({len(a[1][n])})', a[1][n] == b[1][n], str([x for x in a[1][n] if x not in b[1][n]][:5] + ['|'] + [x for x in b[1][n] if x not in a[1][n]][:5]))
+        far = [(x, y) for x, y in zip(a[1][2], b[1][2]) if x[:2] != y[:2] or any(abs(p - q) > 0.01 + 1e-6 * abs(p) for p, q in zip(x[2], y[2]))]
+        check(f'seed {seed}: the same copper ({len(a[1][2])} by net and layer), {a[2]:.1f} s and {b[2]:.1f} s', len(a[1][2]) == len(b[1][2]) and not far, str(far[:3]))
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('parts', nargs='*', default=[])
+    p.add_argument('--demo', default='openair-max/One-Air-Max')
+    p.add_argument('--seeds', default='1:3')
+    a = p.parse_args()
+    first, _, last = a.seeds.partition(':')
+    for part in a.parts or ['headless', 'window', 'random']:
+        print(f'== {part}', flush=True)
+        {'headless': headless, 'window': window, 'random': random_}[part](a.demo, range(int(first), int(last or first) + 1))
+    print(f'{len(failed)} wrong' if failed else 'all well')
+    sys.exit(bool(failed))

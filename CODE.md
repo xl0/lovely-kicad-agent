@@ -87,6 +87,10 @@
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
   The copy's text differing is no proof: KiCad may cut the same copper into other rings (`same_copper`: area and moments by net and layer).
+  That look is spared while the fills are proven (`fills.py`): noted is the board's revision, a digest of its copper (what the person is moving counts in no
+  revision), the rules on disk, text variables and variant after a fill of all zones or a look that found nothing. A rule check changes the revision by its markers: it is noted anew.
+  Without a window a script's edits are filled once: `Fills` stands before the client, sends `ApplyEdits` without the fill, and fills before the first request
+  that hangs on fills (all but those in `APART`) and when the command ends. A file notes the debt first, for one that is killed. Who reads zones for their outlines says so (`Fills.outlines`).
   `sheets.py` (`e.new_sheet`, `e.to_sheet`, `e.sheet_pins`): works on each sheet as the block is to leave it (`Drawn`) and sends the difference at the end, all
   sheets in one `ApplyEdits`. An item goes to another sheet by a delete there and a create here with its id. Wires to what stays are cut at the point nearer to either
   side (`_cut`); names are kept by net (`published`), as a global label's name must be no other net's. A hierarchical label never goes: it is its sheet's port.

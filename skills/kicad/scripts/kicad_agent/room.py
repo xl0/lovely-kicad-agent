@@ -1,6 +1,7 @@
 """How near a new track or via comes to what is on the open board, by the board's rules (`boardio.Rules`), and where there is room for a
 via. Millimetres. It is to find what KiCad's rule check finds, no less and no more: agent-loop/routing/test_room.py counts both."""
 import collections
+import functools
 import heapq
 import math
 
@@ -169,13 +170,12 @@ class Room:
         self.footprints, self.flipped, self.other_side = footprints, set(flipped), dict(zip(self.copper, self.copper[::-1]))
         self.entries, self.edges, self.known, self.filled = [], [], {}, {}  # an entry: [box, its things or None as long as nobody has asked, item]
         tracks = [x for x in (*board.get_tracks(), *board.get_vias()) if x.id.value not in gone]
-        bare = [x for x in tracks if isinstance(x, Via) and x.padstack.proto.unconnected_layer_removal > bt.ULR_KEEP]
-        self.rings = {v.id.value: {x for x, there in found.items() if there} for v, found in board.check_padstack_presence_on_layers(bare, self.copper).items()} if bare else {}
+        self.lean = [x for x in tracks if isinstance(x, Via) and x.padstack.proto.unconnected_layer_removal > bt.ULR_KEEP]
         for x in (*tracks, *made):
             self.add(x)
         self._drawings(gone, made)
         zones = [z for z in (*board.get_zones(), *(x for x in made if isinstance(x, Zone))) if z.id.value not in gone]
-        self.zones = [z for z in zones if not z.is_rule_area()]
+        self.zones, self.full = [z for z in zones if not z.is_rule_area()], None  # these for their outlines, read again with their fills: see `fills`
         for z, f in [(z, None) for z in zones] + [(z, f) for f in footprints for z in f.definition.items if isinstance(z, Zone)]:
             if z.is_rule_area():
                 self._keep_out(z, f)
@@ -189,6 +189,12 @@ class Room:
     def add(self, item):
         if isinstance(item, (Track, ArcTrack, Via)):
             self.entries.append([around(line_of(item), radius(item)), None, item])
+
+    @functools.cached_property
+    def rings(self):
+        """{id of a via that has no ring where nothing joins it: the layers that it has one on}. It goes by the fills"""
+        found = self.board.check_padstack_presence_on_layers(self.lean, self.copper) if self.lean else {}
+        return {v.id.value: {x for x, there in on.items() if there} for v, on in found.items()}
 
     def _put(self, *args):
         thing = Thing(*args)
@@ -583,7 +589,9 @@ class Room:
         if net in self.filled:
             return self.filled[net]
         out = self.filled[net] = collections.defaultdict(list)
-        for z in self.zones:
+        ours = {z.id.value for z in self.zones}
+        self.full = self.full or [z for z in self.board.get_zones() if z.id.value in ours]
+        for z in self.full:
             if z.net and (net is None or z.net.name == net):
                 for layer, polygons in z.filled_polygons.items():
                     for q in polygons:

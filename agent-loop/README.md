@@ -141,6 +141,11 @@ For KiCads without a window on a machine that others work on: waits until none r
 keeps its turn until that has ended. It ends a KiCad that COMMAND left behind, never another's. It helps only as far as all go through it:
 the KiCads of those who don't are waited for, but may start in the middle.
 
+    agent-loop/test_fills.py [headless|window|random ...] [--demo DEMO] [--seeds 1:3]
+
+Does `kc` know when zones are filled (fills.py)? After each kind of change, by a client, by the person, on disk, it must look again; a script that fills once
+at its end, or is killed before it, must leave the board as one that fills after each block. 2 to 4 minutes each.
+
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 
 A person and an agent in one bed at the same time, 10 s. The person is a viewer inside a second bed.
