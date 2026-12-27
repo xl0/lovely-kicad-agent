@@ -43,6 +43,8 @@ or assertions: the answer names those rules, and the rule check on the copy find
 
 On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole: about half the tracks there, some more vias.
 Without `--planes` planes get no tracks: inner layers that the board declares as such, or that zones fill for more than half of the board, whatever their type.
+A signal layer with a pour between its tracks is told from a plane by them: more than 10 mm of other nets' tracks per cm2, as no plane of KiCad's demos has. It is only five times
+as dear. A plane that is cut that badly already passes for one, too: the answer says so (`is taken for a signal layer`), and `--planes In2.Cu` keeps off it.
 The answer names them, also if lines stay open for it. A track in a plane cuts the way back of what runs over it: open one only if the person wants it,
 `--cost In2.Cu=3` for that one, `--planes none` for all.
 

@@ -445,6 +445,14 @@ with pcb.edit('Begun') as e:
         code, out, plan, _ = plane.route('A', *named)
         check(f'  {" ".join(named)}: it does', not code and plan and not plan['open'] and re.search(r'In2.Cu \d+ mm', out) and 'LEFT ALONE' not in out, out)
     plane.kc('stop', '--discard')
+    # With 5 m of tracks of another net on 25 cm2 the same layer is a signal layer with a pour
+    pour = Small('pour', dict(A=((20, 20), (40, 20))), [*((x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')), *(('In2.Cu', (7, 8 + k), (58, 8 + k), f'N{k % 5}') for k in range(0, 40, 2) if not 16 < 8 + k < 24)],
+                 2, planes={'In2.Cu': 'GND'})
+    pour.kc('start', '--convert')
+    code, out, plan, _ = pour.route('A')
+    check('a signal layer with a pour is used, and it is said what it is taken for', not code and plan and not plan['open'] and re.search(r'In2.Cu \(has 8\d\d mm of tracks of 5 nets in its GND and is taken for a signal layer; '
+          r'if it is a plane: --planes In2.Cu\): [1-9]\d* mm went there', out), out)
+    pour.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')
