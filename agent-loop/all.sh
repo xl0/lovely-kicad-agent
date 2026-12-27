@@ -90,7 +90,7 @@ parts = {
     'check': [(g[0], f'agent-loop/kicad/check.py --build "$build" --jobs 3 --only {" ".join(g)}')
               for g in together(names('agent-loop/kicad/check.py', 'CHECKS'))],
     'skill': [(k, f'agent-loop/test_skill.py --{k} --out "$logs"') for k in ('gui', 'headless')]
-             + [('room', '$python agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --show --boards stickhub/StickHub cm5_minima/CM5_MINIMA_3'),
+             + [('room', '$python agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --places 12 --show --boards stickhub/StickHub cm5_minima/CM5_MINIMA_3'),
                 ('router', '$python agent-loop/routing/test_router.py')]
              + [(f'fills-{k}', f'KICAD_DEMOS=/r/kicad/demos python3 agent-loop/test_fills.py {k} --seeds 1:2') for k in ('headless', 'window', 'random')],
     # loads: a part for each demo it takes
@@ -167,7 +167,7 @@ suite() {   # NAME COMMAND...
 }
 cd "$tests"; export KICAD_AGENT_PREFIX=$copy
 { suite check agent-loop/kicad/check.py --build "$copy" --jobs 2
-  suite skill bash -c 'agent-loop/test_skill.py --out "$1" && "$0" agent-loop/routing/test_router.py && "$0" agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --boards stickhub/StickHub' \
+  suite skill bash -c 'agent-loop/test_skill.py --out "$1" && "$0" agent-loop/routing/test_router.py && "$0" agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --places 12 --boards stickhub/StickHub' \
     $python "$logs/skill"; } &
 { suite edits agent-loop/kicad/transactions.py
   suite edits-window agent-loop/kicad/transactions.py windows; } &

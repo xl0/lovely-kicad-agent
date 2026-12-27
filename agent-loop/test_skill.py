@@ -1593,6 +1593,34 @@ with pcb.edit('No parts here') as e: e.zone(None, 'B.Cu', [(83, 74), (86, 74), (
 VIA_PUSHED = '''
 with pcb.edit('C503 onto tracks') as e: e.move('C503', by=(0, 1.2))
 '''
+VIA_PUSHED_ITSELF = '''
+from kicad_agent.board import vec
+part = pcb.part('C503')
+x, y = part.at
+with pcb.edit('Back') as e: e.move(part, by=(0, -1.2))
+part = pcb.part('C503')
+part.item.position = vec((x, y))
+with pcb.edit('And there again') as e: e.update(part.item)
+'''
+ROOM_FOR = '''
+import math
+pin = next(q for q in pcb.part('U1').pads if q.net in [x.net for x in pcb.part('C503').pads])
+found = pcb.room_for('C503', near=str(pin), side='both')
+print(*found, sep='\\n')
+print('apart', all(math.dist(a[:2], b[:2]) > 0.4 for a in found for b in found if a is not b), 'sorted', found == sorted(found, key=lambda p: p.spot.gap))
+p = next(p for p in found if p.spot.flip)
+with pcb.edit('There') as e:
+    e.move('C503', to=p, angle=p.angle)
+    e.flip('C503')
+part = pcb.part('C503')
+print('as said', part.side == p.side, min(abs(math.dist(q.at, pin.at) - p.spot.gap) for q in part.pads if q.net == pin.net) < 0.001)
+with pcb.edit('Near') as e:
+    e.move('C101', near=(95, 80), pad='1')
+    e.move(pcb.part('C102'), near=(95, 80), pad='1', angle=90)
+    e.move('C101', near=(95, 80), pad='1')
+print('near', [round(math.dist(pcb.pad(f'{c}.1').at, (95, 80)), 1) for c in ('C101', 'C102')])
+pcb.room_for('U1', near='C101.1', within=0.2)
+'''
 VIA_NARROWER = '''
 x1, y1, x2, y2 = pcb.outline()
 with pcb.edit('A narrower board') as e: e.outline((x1, y1), (x2 - 1.5, y2), replace=True)
@@ -1638,12 +1666,18 @@ def six_layers(out):
         run.says('a new keep-out names what lies in it', run.kc('py', stdin=VIA_KEPT_OUT), "! in a keep-out 'antenna': ", 'track /IO/SCL F.Cu at ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
         run.says('a part moved onto copper of others', run.kc('py', stdin=VIA_PUSHED), '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ', 'via GND at ')
+        r = run.kc('py', stdin=VIA_PUSHED_ITSELF)
+        run.says('the same if the script has read the part itself, or changes it without `move`', r.partition('And there again')[2], '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ')
+        run.check('and it is not in its own way', 'overlaps C503' not in r, r)
         repeat = lambda src, more='': run.kc('py', stdin=f"with pcb.edit('Again') as e: e.repeat(['{src}'], ['C101'], at=(95, 80), angle=30{more})\n")
         run.says('a group again: nets of one name in both are left alone', repeat('C102'), '+ 0 tracks and vias of the group at 95,80')
         r = repeat('C102', ', same_nets=True')
         run.says('or copied too, and judged as every new track', r, '+ 5 tracks and vias of the group at 95,80', '! via +5V at 97.3511,80.2823: touches via GND; room at ')
         run.check('nothing foreign in its box', 'not the group' not in r, r)
         run.says('what is not the group\'s in its box is named', repeat('C501', ', same_nets=True'), "! pads of these nets that are not the group's, in its box: C701.1 (+5V), R101.1 (+5V)")
+        r = run.kc('py', code=1, stdin=ROOM_FOR)
+        run.says('where there is room for a part', r, 'apart True sorted True', 'as said True True', 'no free place for U1 within 0.2 mm of C101.1')
+        run.check('it is free there', '!' not in r.partition('no free place')[0] and 'overlaps' not in r, r)
         run.says('a new outline names what is beyond it', run.kc('py', stdin=VIA_NARROWER), "! beyond the board's edge or too near to it: ", 'pad H103.1 (GND) at ')
         run.kc('stop', '--discard')
         for path in [f'{d}/{f}' for d, _, files in os.walk(f'{directory}/files') for f in files if f.endswith('.kicad_sch')]:

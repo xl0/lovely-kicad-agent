@@ -112,7 +112,10 @@
   may have given them another net. It goes by `boardio.Rules`, tells what KiCad's DRC would (its slack, its way with slots too) and finds places for vias by quartering squares, as
   a place that lacks x mm rules out all within x. New keep-outs and edges and moved parts are held against what was there the same way
   (`Room.upset`). `agent-loop/routing/test_room.py` compares both with the DRC.
-  Overlaps and `near=` of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
+  Places for parts (`Board.room_for`, `e.move(near=)`) come from the same search (`room.nearest`): `Room.spots` turns each pair of a pad and a thing there into a polygon
+  that the part's origin has to keep from (`shadows`), pads that are near only once the squares are small. Parts that move in a block are followed (`Room.shift`), not read anew.
+  A block judges its own objects of parts (`BoardEdit._every`): one that the script read itself takes the place of the block's (`BoardEdit._part`).
+  Overlaps of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
   (their link to the symbols is lost; `--by-reference` keeps them), or added beside one marked 'not in schematic', unless `--anew`.

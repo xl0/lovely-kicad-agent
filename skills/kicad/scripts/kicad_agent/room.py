@@ -3,6 +3,7 @@ via. Millimetres. It is to find what KiCad's rule check finds, no less and no mo
 import collections
 import functools
 import heapq
+import itertools
 import math
 
 from kipy.board_types import ArcTrack, BoardText, Pad, Track, Via, Zone
@@ -10,13 +11,15 @@ from kipy.proto.board import board_routing_rules_pb2 as rr, board_rules_pb2, boa
 from kipy.proto.common.commands import base_commands_pb2
 from kipy.proto.common.types.base_types_pb2 import GFT_UNFILLED, RuleSeverity
 
-from .boardio import EDGE, HOLE, MM, PAD, SHAPE, TRACK, VIA, Rules, arc_line, copperless, distance, exact, flat, in_board, outline_of, pasted, shape_lines
+from .boardio import EDGE, HOLE, MM, PAD, SHAPE, TRACK, VIA, Rules, arc_line, copperless, distance, exact, flat, hull, in_board, outline_of, pasted, shape_lines
 
 EPSILON = 0.0005  # KiCad's rule check lets so much go
-GRID, ROUND = 0.01, 0.005  # places for vias are on it; KiCad takes round edges by so much too large
+GRID, PARTS_GRID, ROUND = 0.01, 0.05, 0.005  # places for vias and for parts are on them; KiCad takes round edges by so much too large
 BESIDE, STEP = 2, 0.25  # so far along a track from its via the plane is looked for that carries its return current, at places so far apart
 ANTIPAD = 0.6  # round a via: no plane is looked for there
 STRIP = 0.25
+FINE = 1  # squares with corners so far off are held against each pad of a part, larger ones against all together
+NEAR = 2  # so far around a place for a part is looked for first, then twice as far
 PASTE, BETTER, DETOUR = 0.1, 0.15, 0.5  # from a via's hole to a pad with solder paste, which runs into it: at least, and where that is no more than so much farther off
 AHEAD = 5  # pads so far around are read along with those that are asked for
 OTHERWISE = 'length)', 'skew)', 'uncoupled)', 'count)', 'path)', 'ratio)', 'depth)'  # kinds of rules that no place for a track or via breaks
@@ -24,6 +27,9 @@ BEYOND = "beyond the board's edge or too near to it"
 PART = 'part'  # beside TRACK, VIA and PAD what a keep-out can forbid
 THE_HOLE, HOLES, ITS_HOLE = 'the hole of ', 'hole to hole of ', 'its hole to '
 Hit = collections.namedtuple('Hit', 'short thing gap asked at how')  # short: how much is missing; how: what was measured, if not copper to copper
+# A place for a part. angle: to move it to, before it is flipped if it is to go to the other side; gap: from the middle of its pad to the point it is to be near;
+# far: from its own middle; straight: whether a track fits from there to the pad; over: names of the copper that it would lie on
+Spot = collections.namedtuple('Spot', 'at angle flip pad gap far straight over')
 Change = collections.namedtuple('Change', 'net at planes')  # a via where a track changes layers; planes: [(layer, net)] that carry its return current
 
 
@@ -133,6 +139,62 @@ def inside(sides, p):
 
 def sides(core):
     return list(zip(core, core[1:] + core[:1])) if len(core) > 2 else [(core[0], core[-1])]
+
+
+def shadows(core, other):
+    """Where a shape's origin may not come if the shape, its corners told from there, is not to touch the other: polygons, and as far from them as the two
+    are to be from each other"""
+    def cut(c):
+        turns = [(b[0] - a[0]) * (d[1] - b[1]) - (b[1] - a[1]) * (d[0] - b[0]) for a, b, d in zip(c, c[1:] + c[:1], c[2:] + c[:2])] if len(c) > 3 else ()
+        return [c] if len(c) < 4 or min(turns) >= -1e-9 or max(turns) <= 1e-9 else [list(s) for s in sides(c)]
+    ours, theirs = cut(core), cut(other)
+    out = [hull(d) if len(d) > 1 else d for a in ours for b in theirs for d in [list({(x - u, y - v) for u, v in a for x, y in b})]]
+    if len(ours) > 1:  # one that is wholly in the other touches none of its sides
+        out.append([(other[0][0] - u, other[0][1] - v) for u, v in core])
+    if len(theirs) > 1:
+        out.append([(x - core[0][0], y - core[0][1]) for x, y in other])
+    return out
+
+
+def nearest(aims, within, grid, left, look):
+    """Places on a grid, those nearest to one of their aims first: (how far, which, place). aims: {which: points}, each a place too. look(which, at, corner, left):
+    what is still to be looked at in a square about `at`, its corners so far off; None if no place in it will do. left: what is to be looked at in all.
+    Squares are dropped as a whole or cut in four."""
+    heap = []
+    for which, points in aims.items():
+        heap += [(0, len(heap) + k, 0, p, which, left) for k, p in enumerate(points)]
+        x1, y1, x2, y2 = around(points)
+        n = 2 ** math.ceil(math.log2((2 * within + max(x2 - x1, y2 - y1)) / grid + 2))
+        heap.append((0, len(heap), n, (round((x1 + x2) / 2 / grid) - n // 2, round((y1 + y2) / 2 / grid) - n // 2), which, left))
+    heapq.heapify(heap)
+    count = len(heap)
+    while heap:
+        d, _, n, (i, j), which, left = heapq.heappop(heap)
+        if d > within:
+            return
+        half = max(0, n - 1) / 2 * grid
+        at = (i * grid + half, j * grid + half) if n else (i, j)
+        if (left := look(which, at, half * math.sqrt(2) + 1e-9, left)) is None:
+            continue
+        if n < 2:
+            yield d, which, (round(at[0], 4), round(at[1], 4))
+            continue
+        n //= 2
+        for a, b in ((i, j), (i + n, j), (i, j + n), (i + n, j + n)):
+            d = min(math.hypot(*(max(low * grid - p, 0, p - (low + n - 1) * grid) for low, p in ((a, x), (b, y)))) for x, y in aims[which])
+            heapq.heappush(heap, (d, count := count + 1, n, (a, b), which, left))
+
+
+def within_all(areas, sure, at, corner):
+    """For each of these [(Area, its sides near here)] whether it is known that all of a square is in it; None if no place of the square is in all"""
+    out = []
+    for (area, border), known in zip(areas, sure):
+        if not known:
+            known = min((distance(at, *side) for side in border), default=math.inf) > corner
+            if not area.has(at) and (known or corner < 1e-6):
+                return None
+        out.append(known)
+    return out
 
 
 def apart(line, core):
@@ -270,12 +332,14 @@ class Room:
     def _pads(self, moved):
         pads = self.board.get_pads()
         self.twice = {i for i, n in collections.Counter(p.id.value for p in pads).items() if n > 1}  # KiCad tells the first one's outline for all
+        self.boxes = {}  # by id() of a pad: corners of a box round it, where KiCad has it
         self.part = {i.id.value: f for f in self.footprints for i in f.definition.items if isinstance(i, Pad)}
         self.was = {f.id.value: self.board._item_from_message(f._as_read) for f in self.footprints if f.id.value in moved}
         for p, box in zip(pads, self.board.get_item_bounding_box(pads) if pads else []):
             if f := self.part.get(p.id.value):  # else its part goes with this edit
                 (a, b), (c, d) = xy(box.pos), xy(box.pos + box.size)
                 points = [(a, b), (c, b), (c, d), (a, d)] + (outline_of(p, self.copper[0]) if p.id.value in self.twice else [])
+                self.boxes[id(p)] = points
                 self.entries.append([around(self._moved(f, points)), None, p])
 
     def _moved(self, f, points):
@@ -533,45 +597,181 @@ class Room:
                                   for what, _, t in things]
             return needed[places]
 
-        n = 2 ** math.ceil(math.log2(2 * within / GRID + 2))
-        start = [round(x / GRID) - n // 2 for x in point], range(len(things)), [False] * len(areas)
-        heap, count = [(0, 0, 0, *start), (0, 1, n, *start)], 1
-        while heap:  # squares of n x n places, the nearest first: dropped as a whole or cut in four. 0 x 0 is the point itself
-            d, _, n, (i, j), left, sure = heapq.heappop(heap)
-            if d > within:
-                return None
-            half = max(0, n - 1) / 2 * GRID
-            at, corner = (i * GRID + half, j * GRID + half) if n else point, half * math.sqrt(2) + 1e-9
+        def look(_, at, corner, left):
+            left, sure = left
             places = self.places([at], new.r, corner) if self.rules.regions else (None,)
             if all(banned[p] for p in places):
-                continue
+                return None
             kept, need = [], needs(places)
             for k in left:
                 _, pad, t = things[k]
                 if (short := need[k] - apart([pad, at] if pad else [at], t.core)[0]) > corner:
-                    break
+                    return None
                 if short > -corner:
                     kept.append((-short, k))
-            else:
-                kept, inner = [k for _, k in sorted(kept)], []  # what is most in the way first
-                for (area, border), known in zip(areas, sure):
-                    if not known:
-                        far = min((distance(at, *side) for side in border), default=math.inf) > corner
-                        if not area.has(at) and (far or n < 2):
-                            break
-                        known = far
-                    inner.append(known)
-                else:
-                    if n < 2:
-                        at = round(at[0], 4), round(at[1], 4)
-                        if ever.issuperset(self.objections(new.at(at))) and not (lead and self.hits(lead.at(lead.line[0], at))):
-                            return at
-                        continue
-                    n //= 2
-                    for a, b in ((i, j), (i + n, j), (i, j + n), (i + n, j + n)):
-                        d = math.hypot(*(max(low * GRID - p, 0, p - (low + n - 1) * GRID) for low, p in ((a, point[0]), (b, point[1]))))
-                        heapq.heappush(heap, (d, count := count + 1, n, (a, b), kept, inner))
+            sure = within_all(areas, sure, at, corner)
+            return None if sure is None else ([k for _, k in sorted(kept)], sure)  # what is most in the way first
+        for _, _, at in nearest({None: [point]}, within, GRID, (range(len(things)), (False,) * len(areas)), look):
+            if ever.issuperset(self.objections(new.at(at))) and not (lead and self.hits(lead.at(lead.line[0], at))):
+                return at
         return None
+
+    # Places for parts
+
+    def shift(self, f):
+        """A part of those here is elsewhere now, or turned; f: it, maybe read anew. False if more than pads would have to follow: then a new Room is needed"""
+        k = next(k for k, p in enumerate(self.footprints) if p.id.value == f.id.value)
+        own = {id(i) for i in self.footprints[k].definition.items if not isinstance(i, Pad)}
+        if any(id(e[2]) in own for e in self.entries):
+            return False
+        self.footprints[k] = f
+        self.was.setdefault(f.id.value, self.board._item_from_message(f._as_read))
+        for e in self._pads_of(f):
+            self.part[e[2].id.value] = f
+            e[:2] = around(self._moved(f, self.boxes[id(e[2])])), None
+        return True
+
+    def _pads_of(self, f):
+        return [e for e in self.entries if isinstance(e[2], Pad) and self.part[e[2].id.value].id.value == f.id.value]
+
+    def spots(self, f, parts, point, within, angles, flips=(False,), pads=(), lead=None, few=1, copper=True):
+        """[Spot]: the free places for a part nearest to a point, the nearest first, each as far from the others at least as the part is wide. Free: by the
+        rules its pads are clear of tracks, vias, drawings and the pads of others (judged as a track would be), no via's hole is beside its solder paste, all of
+        it is on the board, its courtyard on no other of that side, nothing in a keep-out that is meant for it. Zones don't count, they are filled anew.
+        parts: as for `upset`; pads: ids of those of its pads of which one is to be near, else its middle; lead: a track (New) from the point, its layers all
+        those it can be on, for `Spot.straight`; copper=False: only courtyards, edges and keep-outs count, the rest is told (`Spot.over`)"""
+        if within > NEAR and len(found := self.spots(f, parts, point, within / 2, angles, flips, pads, lead, few, copper)) == few:
+            return found
+        x0, y0 = xy(f.position)
+        mine = self._pads_of(f)
+        self.read([e[0] for e in mine])
+        layer, corners = next((l, c()) for p, l, c in parts if p is f)
+        x1, y1, x2, y2 = around(corners)
+        size, spread = max(math.dist((x0, y0), p) for p in corners), max(0.5, min(x2 - x1, y2 - y1))
+        ways, aims, own = {}, {}, {id(i) for i in (*(i for p in self.footprints if p.id.value == f.id.value for i in p.definition.items), *(e[2] for e in mine))}
+        for flip in flips:
+            for angle in angles:
+                a = math.radians((f.orientation.degrees - angle) if flip else (angle - f.orientation.degrees))
+
+                def posed(points):
+                    points = [(x0 - x if flip else x - x0, y - y0) for x, y in points]
+                    return [(x * math.cos(a) + y * math.sin(a), y * math.cos(a) - x * math.sin(a)) for x, y in points]
+                on = lambda layers: {self.other_side[x] for x in layers} if flip else layers
+                things = [Thing(t.item, t.name, t.rule, t.net, on(t.layers), posed(t.core), t.r, t.hole) for e in mine for t in e[1]]
+                middle, = posed([((x1 + x2) / 2, (y1 + y2) / 2)])
+                ends = [(e[2], *posed(self._moved(f, [xy(e[2].position)]))) for e in mine if e[2].id.value in pads] or [(None, middle)]
+                ways[angle, flip] = things, posed(corners), *on([layer]), middle, ends
+                aims[angle, flip] = [(point[0] - x, point[1] - y) for _, (x, y) in ends]
+        area = around([p for points in aims.values() for p in points], within + size + self.reach)
+        layers = {x for things, *_ in ways.values() for m in things for x in m.layers}
+        there = [t for t in self.near(area) if id(t.item) not in own and t.rule is not None
+                 and (isinstance(t.rule, set) or layers & t.layers) and (t.hole or not isinstance(t.item, Via))]  # of a via one is enough: the New has all
+        news = {id(t.item): New(t.item, self.copper) for t in there if isinstance(t.item, (Track, ArcTrack, Via))}
+        news = {i: (new, self.places(new.line, new.r)) for i, new in news.items()}
+        solids = [({l}, line) for p, l, c in parts if p is not f for line in [c()] if meet(around(line), area)]  # what its courtyard may not meet, and on which layers
+        solids += [(t.layers, t.core) for t in there if (PART in t.rule if isinstance(t.rule, set) else getattr(t.item, 'layer', None) == bt.BL_Edge_Cuts)]
+        outline = self.outline or self.edges and Area(sides([(x, y) for a, b, c, d in [around([p for line in self.edges for p in line])] for x, y in ((a, b), (c, b), (c, d), (a, d))]))
+        border = outline and outline.sides(area)
+
+        def far(m, t):
+            """How far a pad's middle line has to be from that of something there, None if that doesn't matter"""
+            if isinstance(t.rule, set):
+                return m.r if PAD in t.rule and not m.hole and m.layers & t.layers else None
+            if id(t.item) in news:
+                new, places = news[id(t.item)]
+                needs = [need + m.r for need, _, how in self.needs(new, m, places) if self.asked_of(m, how) not in self.ignored]
+                if new.kind == VIA and self.pasted(m) and new.layers & m.layers:
+                    needs += [new.r + self.bare(m) + m.r, new.drill + PASTE + m.r]
+                return max(needs, default=None)
+            as_track = lambda x: solid(TRACK, x.net or ' ', x.layers, x.core, x.r)  # what has no net is no friend of another without
+            if m.hole and not t.hole:  # to the copper of others
+                return None if t.rule[0] == EDGE else max([need + m.r for need, _, how in self.needs(as_track(t), m, (None,)) if self.asked_of(m, how) not in self.ignored], default=None)
+            if m.hole:
+                hole = solid(VIA, m.net, m.layers, m.core)
+                hole.drill = m.r
+                return max([need + t.r for need, _, how in self.needs(hole, t, (None,)) if how == HOLES and self.asked_of(t, how) not in self.ignored], default=None) if HOLES in m.hole else None
+            return max([need + t.r for need, _, how in self.needs(as_track(m), t, (None,)) if self.asked_of(t, how) not in self.ignored], default=None)
+
+        @functools.cache
+        def by_cell(way):
+            out = collections.defaultdict(set)
+            for m, t in enumerate(ways[way][0]):
+                x1, y1, x2, y2 = around(t.core, t.r)
+                for c in itertools.product(range(math.floor(x1), math.floor(x2) + 1), range(math.floor(y1), math.floor(y2) + 1)):
+                    out[c].add(m)
+            return out
+
+        @functools.cache
+        def pair(way, k, m):
+            """[(how far, from where, None)] for the part's origin, from one of its pads and one thing there"""
+            m, t = ways[way][0][m], there[k]
+            return [] if (need := far(m, t)) is None else [(need + ROUND, line, None) for line in shadows(m.core, t.core)]
+
+        def finer(way, k, at, corner):
+            """The same for all of its pads that come near that thing with the part in the square"""
+            x1, y1, x2, y2 = around(there[k].core, asked[k] + corner)
+            cells = by_cell(way)
+            found = {m for i in range(math.floor(x1 - at[0]), math.floor(x2 - at[0]) + 1) for j in range(math.floor(y1 - at[1]), math.floor(y2 - at[1]) + 1) for m in cells.get((i, j), ())}
+            return [x for m in found for x in pair(way, k, m)]
+        asked = [self.reach + (news[id(t.item)][0].r if id(t.item) in news else t.r) + self.opening / MM + PASTE for t in there]
+
+        @functools.cache
+        def yard(way, k):
+            """The same for its courtyard and one of the solids"""
+            return [(ROUND, line, None) for line in shadows(ways[way][1], solids[k][1])]
+
+        @functools.cache
+        def coarse(way):
+            """[(how far, from which box, (what to look at more closely, its number))]: all of its pads as one box, and its courtyard's"""
+            things, line, on, *_ = ways[way]
+            less = lambda a, b: (a[0] - b[2], a[1] - b[3], a[2] - b[0], a[3] - b[1])
+            out, box = [(ROUND, less(around(core), around(line)), (yard, k)) for k, (layers, core) in enumerate(solids) if on in layers], things and around([p for m in things for p in m.core], max(m.r for m in things))
+            return out + [(asked[k], less(around(t.core), box), (finer, k)) for k, t in enumerate(there) if box and (copper or isinstance(t.rule, set) or t.rule[0] == EDGE)]
+        out = []
+
+        def look(way, at, corner, left):
+            _, line, _, middle, _ = ways[way]
+            place = lambda p: (at[0] + p[0], at[1] + p[1])
+            left, sure = (coarse(way), (False,)) if left is None else left
+            if any(math.dist(place(middle), m) + corner < spread for _, m in out):
+                return None
+            sure = within_all([(outline, border)] * bool(outline), sure, place(line[0]), corner)
+            if sure is None:
+                return None
+            kept, todo, (x, y) = [], left[::-1], at
+            while todo:
+                one = todo.pop()
+                need, shape, more = one
+                if more:
+                    if need - math.hypot(max(shape[0] - x, 0, x - shape[2]), max(shape[1] - y, 0, y - shape[3])) > -corner:
+                        if more[0] is yard and corner < size:
+                            todo += yard(way, more[1])
+                        elif more[0] is finer and corner < FINE:
+                            todo += finer(way, more[1], at, corner)
+                        else:
+                            kept.append((math.inf, len(kept), one))
+                elif (short := need - apart([at], shape)[0]) > corner:
+                    return None
+                elif short > -corner:
+                    kept.append((-short, len(kept), one))
+            return [x for *_, x in sorted(kept)], sure  # what is most in the way first
+        for gap, way, at in nearest(aims, within, PARTS_GRID, None, look):
+            things, _, on, middle, ends = ways[way]
+            place = lambda p: (at[0] + p[0], at[1] + p[1])
+            if outline and not all(outline.has(place(p)) for m in things for p in m.core):  # beyond the edge without crossing it: they lie outside its courtyard
+                continue
+            pad, end = min(ends, key=lambda e: math.dist(place(e[1]), point))
+            straight = None
+            if lead and pad:
+                line, both = lead.at(point, place(end)), lead.layers & {x for m in things if m.item is pad and not m.hole for x in m.layers}
+                line.layers = frozenset([on if on in both else min(both)] if both else ())
+                there_ = [Thing(m.item, m.name, m.rule, m.net, m.layers, [place(p) for p in m.core], m.r, m.hole) for m in things]
+                straight = bool(both) and not self.hits(line, [t for t in self.near(self.reaches(line)) if id(t.item) not in own] + there_)
+            over = () if copper else list(dict.fromkeys(called(t.item) if id(t.item) in news else t.name for k, t in enumerate(there) if any(need - apart([at], line)[0] > 1e-9 for need, line, _ in finer(way, k, at, 0))))
+            out.append((Spot(at, *way, pad and pad.number, gap, math.dist(place(middle), point), straight, over), place(middle)))
+            if len(out) == few:
+                break
+        return [s for s, _ in out]
 
     def bare(self, thing):
         """How far round it there is no solder mask, where a via would drink the solder"""

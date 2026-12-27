@@ -13,7 +13,7 @@ import time
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.board_types import (ArcTrack, BoardLayer, ViaType, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, Net, Pad, Track, Via, Zone,
+from kipy.board_types import (ArcTrack, BoardLayer, ViaType, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, FootprintInstance, Net, Pad, Track, Via, Zone,
                               to_concrete_board_shape, unwrap)
 from kipy.errors import ApiError
 from kipy.common_types import Text
@@ -26,7 +26,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
 from . import calllog
-from .boardio import flat
+from .boardio import flat, hull
 from .boardsetup import Setup
 from .children import end_with_us, start
 from .fills import LONG, Fills
@@ -34,6 +34,8 @@ from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
+OTHER = {'front': 'back', 'back': 'front'}
+FAR = 3  # mm: if the nearest free place for a part is farther away, what a nearer one costs is told
 FEW = 20  # so many places are told
 POWER = (8, 9)  # EPT_POWER_INPUT, EPT_POWER_OUTPUT: pins of supplies
 
@@ -116,16 +118,7 @@ class Footprint:
     def hull(self):
         """The corners of the convex shape around `corners`."""
         points = sorted(set(self.corners()))
-        turn = lambda o, a, b: (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-        chains = []
-        for ps in (points, points[::-1]):
-            chain = []
-            for p in ps:
-                while len(chain) > 1 and turn(chain[-2], chain[-1], p) <= 0:
-                    chain.pop()
-                chain.append(p)
-            chains.append(chain[:-1])
-        return chains[0] + chains[1] if len(points) > 2 else points
+        return hull(points) if len(points) > 2 else points
 
 
     def __repr__(self):
@@ -200,6 +193,18 @@ def own_of(part):
     """What `sync` may overwrite on a part without saying what: (the ATTRIBUTES' values, {field: text})."""
     fields = [part.item.datasheet_field, part.item.description_field, *(i for i in part.item.definition.items if isinstance(i, Field))]
     return tuple(getattr(part.item.attributes, a) for a in ATTRIBUTES.values()), {f.name: f.text.value for f in fields}
+
+
+class Place(collections.namedtuple('Place', 'x y angle side spot ref near')):
+    """Where a part can go: `e.move(p.ref, to=p, angle=p.angle)`, and `e.flip(p.ref)` after it if p.spot.flip. spot: how far (room.Spot)"""
+
+    def __str__(self):
+        s, near = self.spot, self.near if isinstance(self.near, str) else 'there'
+        return f'{self.ref} at {self.x:g},{self.y:g} {self.angle:g}°' + (f', then flipped to the {self.side}' if s.flip else '') + ': ' + (f'pad {s.pad} {s.gap:.2f} mm from {near}, ' if s.pad else '') + \
+            f'its middle {s.far:.2f}' + ('' if s.pad else f' mm from {near}') + {True: ', a straight track fits', False: ', no straight track', None: ''}[s.straight] + \
+            (f'; it would lie on {", ".join(s.over[:FEW])}' + f' and {len(s.over) - FEW} more' * (len(s.over) > FEW) if s.over else '')
+
+    __repr__ = __str__
 
 
 class Board(Setup, Document):
@@ -311,6 +316,42 @@ class Board(Setup, Document):
             t = ((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0])) / den
             corners.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
         return corners
+
+    def room_for(self, ref, near, within=10, angle=None, side=None, pad=None, few=5):
+        """The free places for a part nearest to `near`, a pad or a point: [Place], the nearest first, each at least the part's width from the others. Free of
+        courtyards on that side, tracks, vias, keep-outs, the pads of others and the edge, by the board's rules. Near is that pad of its own that is of
+        the same net, or `pad`, else its middle. angle: this one only, else as it is and turned by 90, 180 and 270; side: 'front', 'back' or 'both', else that where it is."""
+        from .room import Room
+        if side not in (None, 'front', 'back', 'both'):
+            raise Problem(f"side is 'front', 'back' or 'both', not {side!r}")
+        parts = self.parts()
+        name = ref.ref if isinstance(ref, Footprint) else ref
+        part = next((p for p in parts if (p.item.id.value == ref.item.id.value if isinstance(ref, Footprint) else p.ref == ref)), None)
+        if not part:
+            raise Problem(f'no {name} on the board')
+        point = self.pad(near).at if isinstance(near, str) else mm(near.position) if isinstance(near, Via) else (near[0], near[1])
+        flips = [f for f in (False, True) if side == 'both' or f == (side not in (None, part.side))]
+        room = Room(self.api, [p.item for p in parts])
+        what = room, parts, part, near, point, within, [angle] if angle is not None else [(part.angle + k) % 360 for k in (0, 90, 180, 270)], flips, pad
+        if found := self._spots(*what, few=few):
+            return found
+        blocked = self._spots(*what, copper=False)
+        raise Problem(f'no free place for {name} within {within:g} mm of {near}' + (f'. But for copper: {blocked[0]}' if blocked else ', not even without tracks: courtyards, the edge or keep-outs are in the way'))
+
+    def _spots(self, room, parts, part, near, point, within, angles, flips=(False,), pad=None, **more):
+        from .room import New
+        lead, net = None, next((q.net for p in parts for q in p.pads if str(q) == near), None) if isinstance(near, str) else None
+        pads = [q for q in part.pads if (q.number == pad if pad is not None else net and q.net == net)]
+        if pad is not None and not pads:
+            raise Problem(f'{part.ref} has no pad {pad!r}')
+        if net and all(q.net == net for q in pads) and pads:
+            name, t = Net(), Track()
+            name.name = net
+            t.net, t.width, t.start, t.end = name, self.api.get_netclass_for_nets(name)[net].track_width, vec(point), vec(point)
+            lead = New(t, room.copper)
+            lead.layers = frozenset(room.copper) & {l for p in parts for q in p.pads if str(q) == near for l in on_layers(q.item)}
+        spots = room.spots(part.item, [(p.item, F_CU if p.side == 'front' else B_CU, p.hull) for p in parts], point, within, angles, flips, {q.id for q in pads}, lead, **more)
+        return [Place(*s.at, s.angle, OTHER[part.side] if s.flip else part.side, s, part.ref, near) for s in spots]
 
     def edit(self, message):
         """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit."""
@@ -625,6 +666,11 @@ class BoardEdit(Edit):
 
     def _part(self, ref):
         if isinstance(ref, Footprint):
+            for k, p in enumerate(self._every):
+                if p.item.id.value == ref.item.id.value and p.item is not ref.item:  # read by the script itself: what is judged has to be what is changed
+                    self._every[k] = ref
+                    if self._parts.get(p.ref) is p:
+                        self._parts[p.ref] = ref
             return ref
         if ref not in self._parts:
             raise Problem(f'no {ref} on the board')
@@ -661,6 +707,9 @@ class BoardEdit(Edit):
         state = self._gone | {i.id.value for i in redrawn}, [(p.id.value, *mm(p.position), p.orientation.degrees) for p in parts if p.id.value in moved], \
             {p.item.id.value for p in self._flips}, [i.proto.SerializeToString() for i in redrawn + made]
         room, known = self._around or (None, None)
+        if room and known[1] != state[1] and (known[0], *known[2:]) == (state[0], *state[2:]) and {i for i, *_ in known[1]} <= moved:  # parts only, moved since
+            if all(room.shift(p) for p in parts if p.id.value in {i for i, *_ in set(state[1]) - set(known[1])}):
+                known = state
         if not room or known[:3] != state[:3] or known[3] != state[3][:len(known[3])] or not all(isinstance(i, (Track, ArcTrack, Via)) for i in (redrawn + made)[len(known[3]):]):
             with self.document.fills.outlines():  # `Room.fills` reads them anew
                 room = Room(self.document.api, parts, moved, state[2], state[0], redrawn + made)
@@ -684,23 +733,27 @@ class BoardEdit(Edit):
         joined = self._ends_at(part)
         pad = self._pad(f'{part.ref}.{pad}') if pad is not None else None
         here = pad.at if pad else part.at
+        if near is not None:
+            place, dearer = self._free(part, near, part.angle if angle is None else angle, pad)
+            to = place
         if angle is not None:
             part.item.orientation = Angle.from_degrees(angle)
-        if near is not None:
-            to = self._free(part, self._point(near), pad)
         if by is not None:
             to = here[0] + by[0], here[1] + by[1]
         if pad and to is None and angle is not None:
             to = here
         if to is not None:
             to = self._point(to)
-            if pad:  # where the origin must lie for the pad to lie at `to`, the part turned as it is to be
+            if pad and near is None:  # where the origin must lie for the pad to lie at `to`, the part turned as it is to be
                 at = PadOf(part, pad.item).at
                 to = to[0] - at[0] + part.at[0], to[1] - at[1] + part.at[1]
             part.item.position = vec(to)
         self.update(part.item)
         self.changes.append(f'{part.ref} to {part.at[0]:g},{part.at[1]:g} {part.angle:g}°' +
-                            (f', pad {pad.number} at {PadOf(part, pad.item).at[0]:g},{PadOf(part, pad.item).at[1]:g}' if pad else ''))
+                            (f', pad {pad.number} at {PadOf(part, pad.item).at[0]:g},{PadOf(part, pad.item).at[1]:g}' if pad else '') +
+                            (f', {place.spot.gap:.2f} mm from {near if isinstance(near, str) else "there"}' if near is not None else ''))
+        if near is not None and dearer:
+            self.changes.append(dearer)
         self.changes.append(part)  # what it overlaps is judged when the block ends, as parts may change places in it
         loose = joined - self._ends_at(part)
         if loose:
@@ -937,39 +990,23 @@ class BoardEdit(Edit):
             raise Problem(f'{item.reference_field.text.value}: flip it after its other edits, or in a block of its own')
         if isinstance(item, Field):  # has no id of its own to send it by; a pad or shape kicad-python refuses at the end
             raise Problem(f'the field {item.name} is in the coordinates of its footprint: update the footprint, or use e.text()')
+        if isinstance(item, FootprintInstance):
+            self._part(Footprint(item))
         return super().update(item, scope)
 
     def _ends_at(self, part):
         pads = [(p.at, reach(p.item)) for p in part.pads]
         return {(t.id.value, e) for t in self._tracks for e in ('start', 'end') for at, r in pads if math.dist(mm(getattr(t, e)), at) < r}
 
-    def _free(self, part, point, pad=None):
-        """The place nearest `point` where the part's courtyard meets no other and stays in the outline's box; `pad`: where that pad is
-        to lie. Returns the part's origin."""
-        x1, y1, x2, y2 = part.box()
-        dx, dy = part.at[0] - (x1 + x2) / 2, part.at[1] - (y1 + y2) / 2
-        if pad:
-            at = PadOf(part, pad.item).at
-            point = point[0] - at[0] + part.at[0] + dx, point[1] - at[1] + part.at[1] + dy
-        w, h = (x2 - x1) / 2, (y2 - y1) / 2
-        others = [(o.box(), o.hull()) for o in self._parts.values() if o is not part and o.side == part.side]
-        hull = part.hull()
-        edge = self.document.outline(self._edges())
-        for ring in range(1, 200):
-            r = ring * 0.25
-            steps = max(8, int(2 * math.pi * r / 0.25))
-            for k in range(steps):
-                x, y = point[0] + r * math.cos(2 * math.pi * k / steps), point[1] + r * math.sin(2 * math.pi * k / steps)
-                x, y = round((x + dx) / 0.05) * 0.05 - dx, round((y + dy) / 0.05) * 0.05 - dy
-                box = (x - w, y - h, x + w, y + h)
-                if edge and not (edge[0] < box[0] and edge[1] < box[1] and box[2] < edge[2] and box[3] < edge[3]):
-                    continue
-                moved = [(px + x - (x1 + x2) / 2, py + y - (y1 + y2) / 2) for px, py in hull]
-                if not any(meet(box, o) and crossing(moved, h) for o, h in others):
-                    return round(x + dx, 4), round(y + dy, 4)
-        outside = edge and not (edge[0] < point[0] < edge[2] and edge[1] < point[1] < edge[3])
-        raise Problem(f'no free place for {part.ref} within 50 mm' + (
-            f': {point[0]:g},{point[1]:g} is outside the board outline ({edge[0]:g},{edge[1]:g} - {edge[2]:g},{edge[3]:g}); the search stays inside it' if outside else ''))
+    def _free(self, part, near, angle, pad=None):
+        """The free Place for the part, turned to `angle`, nearest to `near`, and in words what a nearer one costs if it is far away. `pad`: the one that is to be near; see `Board.room_for`"""
+        there = [p for p in self._every if p.item.id.value not in self._gone]
+        what = self._room(), there, part, near, self._point(near), 50, [angle], (False,), pad and pad.number
+        found = self.document._spots(*what)
+        nearer = [p for p in self.document._spots(*what, copper=False) if p.spot.over] if not found or found[0].spot.gap > FAR else []
+        if not found:
+            raise Problem(f'no free place for {part.ref} within 50 mm of {near}' + (f'. But for copper: {nearer[0]}' if nearer else ''))
+        return found[0], f'  nearer only on copper of others: {nearer[0]}' if nearer else ''
 
     def track(self, *points, layer=None, width=None, net=None):
         """Track from point to point, straight, on one layer: that of the first pad named if it is on one copper layer only, else F.Cu. The net is
@@ -1464,19 +1501,32 @@ class BoardEdit(Edit):
                 found += [(i, ref, stubs) for t in runs if not broken or t not in through for i in t]
         return found
 
+    def _stands(self, part):
+        """(side, the corners of its courtyard) as the block leaves it: flips are sent last"""
+        if not any(p is part for p in self._flips):
+            return part.side, part.hull()
+        return OTHER[part.side], [(2 * part.at[0] - x, y) for x, y in part.hull()]
+
     def _judged(self):
         """The report as told: what each moved part overlaps by where all stand at the end; texts that were moved or hidden counted."""
         last = {id(c): i for i, c in enumerate(self.changes) if isinstance(c, Footprint)}
-        lines, texts = [], []
+        lines, texts, stand = [], [], {}
+        if last or self._flips:
+            every = {id(p): p for p in (*self._parts.values(), *self._flips, *(c for c in self.changes if isinstance(c, Footprint)))}
+            stand = {i: (p, side, line, around([(*c, *c) for c in line])) for i, p in every.items() for side, line in [self._stands(p)]}
+
+        def over(part):
+            _, side, line, box = stand[id(part)]
+            return ', '.join(p.ref for p, its, corners, b in stand.values() if p is not part and its == side and meet(box, b) and crossing(line, corners))
         for i, c in enumerate(self.changes):
             if isinstance(c, Footprint):
-                over = [o.ref for o in self._parts.values() if o is not c and o.side == c.side and meet(c.box(), o.box()) and crossing(c.hull(), o.hull())]
-                if over and last[id(c)] == i:
-                    lines.append(f'  overlaps {", ".join(over)} (by the corners of their courtyards)')
+                if last[id(c)] == i and (others := over(c)):
+                    lines.append(f'  overlaps {others} (by the corners of their courtyards)')
             elif re.match(r'(reference|value) \S+ at ', c):
                 texts.append(c)
             else:
                 lines.append(c)
+        lines += [f'{p.ref}, flipped, overlaps {others} (by the corners of their courtyards)' for p in self._flips if id(p) not in last and (others := over(p))]
         if len(texts) > 5:  # not a line for each of 130
             shown = sum(not c.endswith(', hidden') for c in texts)
             lines.append(f'{len(texts)} texts of parts: {shown} shown, {len(texts) - shown} hidden')
@@ -1503,11 +1553,13 @@ class BoardEdit(Edit):
         from .room import PASTE, New
         self._drawn = [i for _, i in (*self.new.values(), *self.created) if isinstance(i, (Track, ArcTrack, Via))]
         areas = [i for _, i in (*self.new.values(), *self.created, *self.touched.values(), *self.updated.values()) if isinstance(i, Zone) and i.is_rule_area() or getattr(i, 'layer', None) == BoardLayer.BL_Edge_Cuts]
-        if not self._drawn and not areas and not self._left and not self._flips:
+        moved = any(p.at != mm(was.position) or p.angle != round(was.orientation.degrees, 3) for _, i in (*self.touched.values(), *self.updated.values()) if isinstance(i, FootprintInstance)
+                    for p, was in [(Footprint(i), self.document.api._item_from_message(i._as_read))])
+        if not self._drawn and not areas and not moved and not self._flips:
             return
         try:
             room = self._room()
-            upset = room.upset([(p.item, F_CU if p.side == 'front' else B_CU, p.hull) for p in self._every if p.item.id.value not in self._gone])
+            upset = room.upset([(p.item, F_CU if self._stands(p)[0] == 'front' else B_CU, lambda p=p: self._stands(p)[1]) for p in self._every if p.item.id.value not in self._gone])
         except ApiError as e:
             self.changes.append(f'! what the new comes near to was not looked at: {e}')
             return

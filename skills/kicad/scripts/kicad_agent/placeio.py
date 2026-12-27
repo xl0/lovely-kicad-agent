@@ -11,7 +11,7 @@ from kipy.proto.board import board_pb2, board_types_pb2 as bt
 from . import along
 from .board import from_segment
 from .room import partner
-from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, arc_line, bare_places, flat, in_board, outline_of, pasted, ratsnest, shape_lines
+from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, arc_line, bare_places, flat, hull, in_board, outline_of, pasted, ratsnest, shape_lines
 
 VERSION = 5  # of the text, as router/placer.cpp has it
 WIDER = 8  # mm: of a board only the piece round an area counts, wider by that much
@@ -54,20 +54,6 @@ def loops(lines):
             line += (o if math.dist(line[-1], o[0]) < 0.02 else o[::-1])[1:]
         out.append(line)
     return [p[:-1] if math.dist(p[0], p[-1]) < 0.02 else p for p in out if len(p) > 2]
-
-
-def hull(points, wider=0):
-    """The convex polygon round these points, wider by so much"""
-    points = sorted({(x + i * wider, y + j * wider) for x, y in points for i, j in ((1, 1), (1, -1), (-1, 1), (-1, -1))})
-    half = []
-    for line in (points, points[::-1]):
-        way = []
-        for p in line:
-            while len(way) > 1 and (way[-1][0] - way[-2][0]) * (p[1] - way[-2][1]) <= (way[-1][1] - way[-2][1]) * (p[0] - way[-2][0]):
-                way.pop()
-            way.append(p)
-        half += way[:-1]
-    return half
 
 
 class Part:

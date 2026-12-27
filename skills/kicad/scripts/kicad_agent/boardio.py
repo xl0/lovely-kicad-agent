@@ -774,6 +774,20 @@ def inside_by(polygon):
     return min(most, 0.005)
 
 
+def hull(points, wider=0):
+    """The convex polygon round these points, wider by so much"""
+    points = sorted({(x + i * wider, y + j * wider) for x, y in points for i, j in ((1, 1), (1, -1), (-1, 1), (-1, -1))})
+    half = []
+    for line in (points, points[::-1]):
+        way = []
+        for p in line:
+            while len(way) > 1 and (way[-1][0] - way[-2][0]) * (p[1] - way[-2][1]) <= (way[-1][1] - way[-2][1]) * (p[0] - way[-2][0]):
+                way.pop()
+            way.append(p)
+        half += way[:-1]
+    return half
+
+
 def distance(p, a, b):
     dx, dy = b[0] - a[0], b[1] - a[1]
     t = max(0, min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy or 1)))

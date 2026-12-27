@@ -3,7 +3,7 @@
 A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 
     with pcb.edit('What it does') as e:
-        e.move('C5', to=(120, 80), angle=90)        # or by=(dx, dy), or near='U2.1': the closest free place
+        e.move('C5', to=(120, 80), angle=90)        # or by=(dx, dy), or near='U2.1': the closest free place (below)
         e.move(['C5', 'C6'], by=(1, 0))             # several together: overlaps are judged when the block ends, with all of them moved
         e.move('J1', to='U2.7', pad='3', angle=0)   # pad='3': it is that pad that goes there (or by); angle alone: turns about it
         e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=
@@ -41,15 +41,25 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
   branch or plane. `stubs=True` removes them too.
 - A pad with a hole may be what joins tracks on two layers. Then the part's going opens a connection between others: it says
   "open now at x,y" and keeps those tracks; a via there closes it.
-- `near` looks at courtyards (their corners, so parts at odd angles are no wider than they are) and stays inside the outline, not at
-  tracks: look at the result. A point outside the outline finds nothing, and it says so.
+- Where is room for a part? `room_for` asks and changes nothing, under a second on most boards, 4 s with 1500 parts:
+
+      print(*pcb.room_for('C12', near='U3.4', within=10), sep='\n')     # near: a pad or (x, y); angle=90: that one only, else four; side='back' or 'both'; pad='2'; few=5
+      # C12 at 344.6,92.9 180°: pad 1 1.45 mm from U3.4, its middle 2.11, no straight track
+      # C12 at 350,93.75 180°, then flipped to the front: pad 1 3.26 mm from U3.4, its middle 4.50, a straight track fits
+      p = pcb.room_for('C12', near='U3.4')[0]
+      with pcb.edit('C12 to U3') as e: e.move('C12', to=p, angle=p.angle)     # and e.flip('C12') if p.spot.flip
+
+  Free means: courtyards of that side (their corners), tracks, vias, others' pads, holes, keep-outs and the edge, by the board's rules, and no via under or beside its
+  solder paste. Tracks of its own nets are in nobody's way, zones neither. It is that pad of its own that is to be near that has the net of `near` (else its middle),
+  straight; whether a line gets there round corners `kc route` knows. No room: it says what lies on the nearest place that courtyards leave.
+- `e.move('C12', near='U3.4')` goes to the first of these places, at the angle it has or is given, and says how far that is: 11 mm on a full board.
 - `track` and `via` go where told. What they come too near to is told when the block ends, by the rules that hold there (net classes, custom
   rules, holes, edge, keep-outs), and for a via the nearest place with room:
   `! via /CC2 at 110,50: touches via GND; 0.05 mm from via /D3_N (0.2 asked); room at 109.78,49.49`. No `!` means that `kc drc` finds nothing too
   near either. Zones of other nets are no hit: they are filled anew round it. `kc drc` keeps the last word, on what is not looked at: what a custom
   `physical_clearance` asks to silkscreen, creepage, solder mask that is open over two nets, lengths, pairs, and pads of one part near those of another.
   Rules that KiCad can't tell the place of are taken to hold everywhere, and named.
-- The other way round too: a new or changed keep-out or outline, and a part that you moved, name what was there and does not go with them:
+- The other way round too: a new or changed keep-out or outline, and a part that you moved or turned, name what was there and does not go with them:
   `! in a keep-out 'antenna': track /SCL F.Cu at 89.55,76.5 and 11 more; via GND at 85.02,78.16; 7 pads of U1`, `! too near to C503 where it is now: ...`,
   `! beyond the board's edge or too near to it: ...`. Zones are not named: they are filled anew round a keep-out.
 - `! via /CC1 at 85.45,73.98 is of GND now`: KiCad gives a track or via that joins no pad of its net the net of the copper it lies on (a zone will do), and

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """What `e.track`, `e.via` and `e.via(near=)` say (kicad_agent/room.py) against KiCad's rule check: tracks and vias at random places of a
-board, most of them beside something, with any net and at any angle, half of them at the very limit; then vias where it says there is room. Counts what only one of the two finds.
+board, most of them beside something, with any net and at any angle, half of them at the very limit; then vias where it says there is room, and parts (`pcb.room_for`, --places). Counts what only one of the two finds.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_room.py [--source KICAD_SOURCE_TREE] [--seed N] [--tracks 400] [--free 100] [--upset 0] [--rules FILE.kicad_dru ...] [--show] [--boards BOARD ...]
+    KICAD_AGENT_PREFIX=dist/NAME test_room.py [--source KICAD_SOURCE_TREE] [--seed N] [--tracks 400] [--free 100] [--upset 0] [--places 0] [--rules FILE.kicad_dru ...] [--show] [--boards BOARD ...]
 
 BOARD: a project below the demos. Ends with 1 if the two differ in more than one of a hundred places or a place called free is none."""
 import argparse
@@ -202,6 +202,61 @@ def upsets(board, bed, a):
     return [f'    what upsets: {dict(sorted(count.items()))}'] + lines, sum(v for k, v in count.items() if 'missed' in k or 'false' in k) > sum(v for k, v in count.items() if 'both' in k) / 50
 
 
+def places(board, bed, a):
+    """`Room.spots`: parts put to places that it calls free, on either side, and then a little nearer to where they should be, against what the check finds more than before"""
+    r, lines, count = bed.random, [], collections.Counter()
+    parts, where, kinds = board.get_footprints(), {p.id.value: xy(p.position) for p in board.get_pads()}, KINDS - SIZES | {board_rules_pb2.DRCET_OVERLAPPING_FOOTPRINTS}
+    pads = {f.id.value: [i for i in f.definition.items if isinstance(i, Pad)] for f in parts}
+    room, shapes = Room(board, parts), [(f, f.layer, Footprint(f).hull) for f in parts]
+    nets = {x.id.value: x.net.name for x in (*board.get_tracks(), *board.get_vias())}
+    names = {x.id.value: f'{called(x)} {xy(getattr(x, "position", None) or x.start)}' for x in (*board.get_tracks(), *board.get_vias())}
+    names |= {p.id.value: f'pad {reference(f)}.{p.number}' for f in parts for p in pads[f.id.value]} | {s.id.value: 'a drawing' for s in board.get_shapes()}
+    seen = lambda: {(m.error_type, *sorted(i.value for i in m.items)): m.description for m in board.run_drc(report_all_track_errors=True) if m.error_type in kinds}
+    before = seen()
+    for _ in range(a.places):
+        f = r.choice([f for f in parts if 0 < len(pads[f.id.value]) < 50])
+        i, was = f.id.value, (Vector2.from_xy(f.position.x, f.position.y), Angle.from_degrees(f.orientation.degrees))
+        mine = [(q, where[p.id.value]) for q in pads[i] for g in parts if g is not f and q.net.name for p in pads[g.id.value] if p.net.name == q.net.name]
+        point = r.choice(mine)[1] if mine else r.choice(bed.spots)
+        t = time.time()
+        found = room.spots(f, shapes, point, 10, [(was[1].degrees + k) % 360 for k in (0, 90, 180, 270)], (False, True), {q.id.value for q, _ in mine}, few=2)
+        count['ms'] += round(1000 * (time.time() - t))
+        count['none within 10 mm'] += not found
+
+        def wrong(at, angle, flip):
+            """What the check has against it there, and where its middle is then"""
+            f.position, f.orientation = vector(at), Angle.from_degrees(angle)
+            board.update_items([f])
+            if flip:
+                board.flip_items_by_id([f.id])
+            board.refill_zones(poll_interval_seconds=0.05)
+            now, = board.get_items_by_id([f.id])
+            others = {x.id.value for x in (*board.get_tracks(), *board.get_vias()) if x.net.name != nets[x.id.value]}  # left hanging by the part, they took the net of what they touch
+            own, (x1, y1, x2, y2) = {i, *(p.id.value for p in pads[i])}, Footprint(now).box()
+            out = [f'{kind_name(k[0])} {text}: {", ".join(sorted(names.get(x, "?") for x in k[1:]))}' for k, text in seen().items() if k not in before and own & set(k[1:]) and not others & set(k[1:])]
+            if flip:
+                board.flip_items_by_id([f.id])
+            f.position, f.orientation = was
+            board.update_items([f])
+            return out, ((x1 + x2) / 2, (y1 + y2) / 2)
+        for s in found:
+            told, (x, y) = wrong(s.at, s.angle, s.flip)
+            count['free'] += 1
+            count['NOT FREE'] += bool(told)
+            if told:
+                lines.append(f'    NOT FREE {reference(f)} at {s.at} {s.angle:g}{" flipped" * s.flip}: {told[:3]}')
+            k = r.random() * min(1, 0.5 / (s.gap or 1))
+            dx, dy = round(k * (point[0] - x), 4), round(k * (point[1] - y), 4)
+            at = round(s.at[0] + dx, 4), round(s.at[1] + dy, 4)
+            free, told = room.spots(f, shapes, (x + dx, y + dy), 0, [s.angle], [s.flip]), wrong(at, s.angle, s.flip)[0]
+            count['a little nearer: ' + ('both free' if free and not told else 'FREE BY THE ROOM ONLY' if free else 'free by the check only' if not told else 'both not')] += 1
+            if a.show and bool(free) is bool(told):
+                lines.append(f'    {reference(f)} at {at} {s.angle:g}{" flipped" * s.flip}: ' + (f'free but for {told[:3]}' if free else
+                             f'the check has nothing against it, the room {[x.over for x in room.spots(f, shapes, (x + dx, y + dy), 0, [s.angle], [s.flip], copper=False)] or "courtyards, edges or keep-outs"}'))
+    board.refill_zones(poll_interval_seconds=0.05)
+    return [f'    places for {a.places} parts: {dict(count)}'] + lines, count['NOT FREE'] + count['a little nearer: FREE BY THE ROOM ONLY']
+
+
 def tried(name, rules, a):
     demo = f'{a.source}/demos/{name}.kicad_pro'
     out = tempfile.mkdtemp(prefix='b', dir=lab.LAB)
@@ -278,6 +333,10 @@ def tried(name, rules, a):
             more, wrong_ = upsets(board, bed, a)
             lines += more
             bad += wrong_
+        if a.places:
+            more, wrong_ = places(board, bed, a)
+            lines += more
+            bad += wrong_
         for v, theirs in zip(vias, found):
             for m in list(theirs.values())[:1]:
                 len(lines) < 60 and lines.append(f'    NOT FREE {v.net.name} {xy(v.position)}: {kind_name(m.error_type)} {m.description}: ' + ' '.join(map(str, theirs)))
@@ -292,6 +351,7 @@ def main():
     p.add_argument('--tracks', type=int, default=400)
     p.add_argument('--free', type=int, default=100)
     p.add_argument('--upset', type=int, default=0, help='so many new keep-outs, outlines and moved parts, against what was there')
+    p.add_argument('--places', type=int, default=0, help='so many parts put where `Room.spots` says there is a free place')
     p.add_argument('--rules', nargs='+', default=[None], help='custom rules instead of those of the board')
     p.add_argument('--show', action='store_true', help='each place where the two differ')
     p.add_argument('--jobs', type=int, default=2)
