@@ -14,14 +14,16 @@ import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.board_types import (ArcTrack, BoardLayer, ViaType, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, Net, Pad, Track, Via, Zone,
-                              to_concrete_board_shape)
+                              to_concrete_board_shape, unwrap)
 from kipy.errors import ApiError
 from kipy.common_types import Text
 from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
 from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
-from kipy.proto.common.commands.editor_commands_pb2 import ItemStatusCode
+from kipy.proto.common.commands.editor_commands_pb2 import GetItemsResponse, ItemStatusCode
+from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
 from kipy.proto.common.types.base_types_pb2 import KIID
+from kipy.proto.common.types.library_types_pb2 import LibraryType
 
 from .boardio import flat
 from .children import end_with_us, start
@@ -366,14 +368,17 @@ class Board(Document):
                            tuple(round(v, 3) for v in mm(p.padstack.drill.diameter)), PadType.Name(p.pad_type), *([tuple(round(v, 3) for v in mm(p.position))] if front else []))
                           for p in items if isinstance(p, Pad))
             return pads, sum(isinstance(i, BoardShape) for i in items), sorted((m.filename, str(m.offset), str(m.scale), str(m.rotation)) for m in models)
-        found, library = [], {}
-        for p in self.parts():
-            try:
-                library.setdefault(p.lib, self.session.client.get_library_footprint(p.lib, self.api.document))
-            except (ApiError, ValueError):
-                continue  # not in a library of the table: `sync` says
+        found, parts, command = [], self.parts(), GetItemsFromLibrary(type=LibraryType.LT_FOOTPRINT, document=self.api.document)
+        for library, _, name in {p.lib.partition(':') for p in parts}:
+            command.item_ids.add(library_nickname=library, entry_name=name)
+        try:  # all at once: KiCad reads the library's files for each request
+            items = [unwrap(i) for i in self.session.client._client.send(command, GetItemsResponse).items]
+        except ApiError:  # it has none of them: `sync` says
+            return []
+        library = {f'{i.id.library}:{i.id.name}': i for i in items}
+        for p in parts:
             front = p.side == 'front'
-            if key(p.item.definition, front) != key(library[p.lib], front):
+            if p.lib in library and key(p.item.definition, front) != key(library[p.lib], front):
                 found.append(p.ref)
         return found
 
