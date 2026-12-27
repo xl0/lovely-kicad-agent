@@ -467,6 +467,7 @@ class Session:
         self.tells = not self.headless  # what happened meanwhile; without a window there is nobody else
         self._documents = {}
         self._rules_told = False
+        self.steps_apart = False  # each edit of this process is a group of its own for `kc undo`
         self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
 
     def remember(self):
@@ -679,7 +680,7 @@ class Steps:
         """`join`: to the last group, whoever made it."""
         if document.session.headless:  # has no undo
             return
-        if not self.done or self.done[-1][0] != os.getpid() and not join:
+        if not self.done or (self.done[-1][0] != os.getpid() or document.session.steps_apart) and not join:
             self.done.append([os.getpid(), []])
         self.done[-1][1].append([document.kind, commit, message])
         self.undone = []

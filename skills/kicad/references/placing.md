@@ -8,6 +8,7 @@ side by side, what moves in green, on the back violet, with its reference. What 
 
     kc place --apply 3                    # all of plan 3 as one undo step: `kc undo` takes it back
     kc place --apply 3 --but R111 'C2*'   # without these: tried on a copy first, as the others may now lie in their way
+    kc place --apply 3 --steps --follow   # for a person who watches: a chip with its small parts at a time, their view goes along. `--steps 3`: 3 s between, not 1
     kc place --back 3                     # the reverse of --apply 3 where there is no undo, in a KiCad without a window: parts, texts and the tracks it took up
     kc place --show 3                     # its places as text, and what each move is good for
 
@@ -95,4 +96,9 @@ track, and steps of 45 routed worse than fixed ones, as the search has more to t
 - `the texts of C5 go aside`: references of parts that stay, where a part comes to lie on them.
 - `NO FREE PLACE FOUND`: too little room for these parts.
 - The tracks in the picture are only the proof, they are not in the plan: `kc route` after `--apply`.
+- `--steps`: only if the person wants to watch or take part; else one undo step for all is easier to take back. Each group is an undo step by its name ("Place U7 and its 9
+  parts"); `kc undo` takes back the last, `--back N` all. It `STOPPED` (exit code 1) when they undo or change something, begin a track, a move or a dialog: ask what they want.
+  Called again it goes on, and leaves alone what they undid or moved and what was to go where that lies; without `--steps` it places all that is left, what they undid too. While it
+  runs parts may lie on each other for a moment: the plan was checked for the end, so no rule check in between, and don't run `kc drc` then.
+  KiCad fills the zones at each step: under a second on most boards, ten on one of 1500 parts, where all at once is better.
 - `--apply` refuses if one of its parts was moved, locked or deleted meanwhile, or if something new lies where one is to go; then plan again.

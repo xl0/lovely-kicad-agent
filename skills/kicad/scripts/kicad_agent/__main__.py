@@ -121,6 +121,8 @@ command('place', 'plan places for parts: roles from the netlist, routed as a pro
         ('--seconds', {'type': int, 'default': 60, 'help': 'for the search'}), ('--routing', {'type': int, 'default': 30, 'help': 'seconds, at most, for the proof by the router'}),
         ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
         ('--apply', {'metavar': 'N', 'help': 'put the parts of this plan there on the open board, as one undo step'}), ('--but', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'with --apply: all but these; tried on a copy first'}),
+        ('--steps', {'nargs': '?', 'type': float, 'const': 1.0, 'metavar': 'SECONDS', 'help': 'with --apply: a chip with its small parts at a time, each an undo step, a pause (1 s) between, for a person who watches; it stops when they take part, and goes on where it was if called again'}),
+        ('--follow', {**FLAG, 'help': 'with --steps: their view goes along'}),
         ('--back', {'metavar': 'N', 'help': 'the reverse of --apply N, also without a window, where there is no undo: parts, texts, and the tracks it took up'}),
         ('--show', {'metavar': 'N', 'help': 'the places of this plan as text: from, to, and what for'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
@@ -281,7 +283,7 @@ def run(a):
         if a.drop:
             route.dropped(s.project, a.drop, place.ROOT)
         elif a.apply:
-            place.apply(s, a.apply, a.but)
+            return 0 if place.apply(s, a.apply, a.but, pause=a.steps, view=a.follow) else 1
         elif a.back:
             place.apply(s, a.back, back=True)
         elif a.show:

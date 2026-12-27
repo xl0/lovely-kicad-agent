@@ -134,6 +134,8 @@
     How far a part is from its pin along the copper: `placeio.copper_of` and `place.reached` (over `along.py`), for the board as it lies and for each routed try; what is too
     far that way costs a try too.
     Ground that tracks to come need (before edges of dense chips, on the way of pairs) costs parts: `placeio.dear_ground`, worked out with all of the board there.
+  - `stepwise.py` (`kc place --apply N --steps`): the groups of a plan (`place.belonging`, by roles), their order, and the watch for what the person does between two of
+    them. `back.json` in the plan's folder holds what takes back each step taken; what is left is worked out from it and the board (`place.rest`), nothing else is kept.
   - `children.py`: programs that `kc` starts for itself (placer, router, a copy's KiCad) are started by `start`, and run inside `end_with_us`: they end with it,
     however it ends.
     A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
