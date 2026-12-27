@@ -123,12 +123,12 @@ for suite, ps in parts.items():
 EOF
   [ -s "$tests.parts" ] || { echo "no suite:$only" >&2; exit 2; }
   echo "$(wc -l < "$tests.parts") parts"
-  rsync -a --delete "$root/build/ctl/" "$host:$R/ctl/" && rsync -a "$tests.parts" "$host:$R/test/runs/$id/parts" || lost "sending the parts"
+  rsync -a "$root/build/ctl/" "$host:$R/test/runs/$id/ctl/" && rsync -a "$tests.parts" "$host:$R/test/runs/$id/parts" || lost "sending the parts"
   tag=lovely-kicad-test:$(sha256sum "$root/build/ctl/Dockerfile.test" | cut -c 1-12)
   : > "$logs/results"
   # A sign of life every 5 s: without it the host ends the round (test.sh)
   while echo && sleep 5; do :; done 2>/dev/null |
-    $ssh "$host" "cd $S && touch ${used[*]} && CPUS=$cpus $B/ctl/test.sh $B $id $tag $B/test/runs/$id/parts ${args[*]}" |
+    $ssh "$host" "cd $S && touch ${used[*]} && CPUS=$cpus $B/test/runs/$id/ctl/test.sh $B $id $tag $B/test/runs/$id/parts ${args[*]}" |
     while read -r line; do
       read -r status suite name t0 t1 last <<<"$line"
       case $status in
