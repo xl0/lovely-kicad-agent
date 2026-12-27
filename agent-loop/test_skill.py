@@ -651,6 +651,9 @@ print('ref', r.ref)
 ORDER_NUMBER = "with sch.edit('An order number', sheet=1) as e: e.set('R1', LCSC='C25804')"
 
 
+MOVES = "for ref in ('C6', 'R8', 'C9'):\n    with pcb.edit(f'Move {ref}') as e: e.move(ref, by=(0, 1))\n"
+
+
 # A KiCad with a window, ended after the person said so. Other KiCads of this user may run on this machine (a test beside others): only those this test
 # started count
 STOP_ASKED = '''
@@ -1119,12 +1122,35 @@ def gui(out, film):
     bed = beds.Bed.up(PROJECT, f'test-{os.getpid()}')
     run.env, run.project = bed.env(), bed.project
     try:
+        blocks(run)
         several_agents(bed, run)
         reloaded(run)
         anew_is_quiet(bed, run)
     finally:
         bed.down()
     return run
+
+
+def places(run):
+    return [line for line in run.kc('parts', 'C6', 'R8', 'C9').splitlines() if line.startswith(('C6 ', 'R8 ', 'C9 '))]
+
+
+def blocks(run):
+    """A script is taken back as a whole, or its last blocks one by one."""
+    before = places(run)
+    run.kc('py', stdin=MOVES)
+    after = places(run)
+    r = run.kc('undo', '--block')
+    now = places(run)
+    run.check('the last block alone', 'undone: Move C9 (board)' in r and 'Move R8' not in r and
+              [line in before for line in now] == [line.startswith('C9 ') for line in now], r)
+    r = run.kc('undo')
+    run.check('then the rest of the command, and how many that were', 'undone: Move R8 (board)' in r and 'undone: Move C6 (board)' in r and '(2 edit blocks of one command' in r and before == places(run), r)
+    run.kc('redo', '--block')
+    run.says('redo goes the other way', run.kc('redo'), 'redone: Move R8 (board)', 'redone: Move C9 (board)', '(2 edit blocks of one command')
+    run.check('to where it was', after == places(run))
+    run.kc('undo')
+    run.check('and back in one', before == places(run))
 
 
 def several_agents(bed, run):

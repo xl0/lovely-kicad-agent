@@ -139,8 +139,9 @@ command('place', 'plan places for parts: roles from the netlist, routed as a pro
         ('--back', {'metavar': 'N', 'help': 'the reverse of --apply N, also without a window, where there is no undo: parts, texts, and the tracks it took up'}),
         ('--show', {'metavar': 'N', 'help': 'the places of this plan as text: from, to, and what for'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
-command('undo', 'take back what the last `kc` command that changed something did; again: the one before')
-command('redo', 'the reverse of undo')
+BLOCK = '--block', {**FLAG, 'help': 'of a `kc py` with several edit blocks the last one only'}
+command('undo', 'take back what the last `kc` command that changed something did; again: the one before', BLOCK)
+command('redo', 'the reverse of undo', BLOCK)
 command('save', 'write the open documents to their files, if their KiCad does not do so by itself', ('--asked', {**FLAG, 'help': 'the person said to save'}))
 command('export', 'files from the open documents: ' + ', '.join(KINDS), ('kinds', {'nargs': '+', 'choices': KINDS}),
         ('-o --out', {'required': True}), ('--variant', {'help': "the design variant, or 'default'; without it the one that is shown"}),
@@ -349,7 +350,7 @@ def run(a):
             lines = [l for l in s.pcb.sync()[0] if not l.startswith(known)]
             print('\n'.join('board: ' + l for l in ['renamed there too', *lines]))
     elif a.command in ('undo', 'redo'):
-        print('\n'.join(s.steps.undo(redo=a.command == 'redo')))
+        print('\n'.join(s.steps.undo(a.command == 'redo', a.block)))
     elif a.command == 'save':
         for d in s.opened():
             print(f'{d.name}: {"saved" if d.save(a.asked) else "nothing to save"}')
@@ -365,6 +366,7 @@ def run(a):
                  'show': lambda *t, **o: show(s, t, **o), 'look': look,
                  'describe': lambda t: print('\n'.join(facts.describe(s, t))), **{('sch' if d.name == 'schematic' else 'pcb'): d for d in s.documents()}}
         sys.argv = [a.file, *a.arguments]
+        s.blocks = True
         script = 'stdin' if a.file == '-' else a.file
         try:
             exec(compile(source, script, 'exec'), names)

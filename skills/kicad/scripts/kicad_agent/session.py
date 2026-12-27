@@ -627,6 +627,7 @@ class Session:
         self._documents = {}
         self._rules_told = False
         self.steps_apart = False  # each edit of this process is a group of its own for `kc undo`
+        self.blocks = False  # each is a block, which `kc undo --block` takes back alone: those of a script
         self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
 
     def remember(self):
@@ -818,14 +819,17 @@ class Document:
 
 class Steps:
     """The undo steps that agents made in a project, each with its own, for `undo`: in a file, since each `kc` is a process of its own. What
-    one process did belongs together (a net renamed in the schematic, and the board brought along)."""
+    one process did belongs together (a net renamed in the schematic, and the board brought along). Of a script each edit block is a group,
+    and `undo` takes back all those of its process, or only the last."""
 
     def __init__(self, session):
         self.session = session
         session.client.ping()  # brings the token, which is another when KiCad was started anew and has forgotten its undo steps
         key = f'{session.project} {session.client._client._kicad_token}'
         self.path = f'{SOCKETS}/undo-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json'
-        self.every = {}  # agent: (done, undone), groups, the last one last: [process, [[kind of document, commit id, message], ...]]
+        # agent: (done, undone), groups, the last one last: [process, [[kind of document, commit id, message], ...]]. Those of steps_apart
+        # have `process/number`, so that each stands for itself
+        self.every = {}
         if os.path.exists(self.path):
             with open(self.path) as f:
                 self.every = json.load(f)
@@ -833,7 +837,7 @@ class Steps:
 
     def _write(self):
         with held(self.path) as every:
-            every[me()] = self.done[-100:], self.undone
+            every[me()] = self.done[-1000:], self.undone
 
     def add(self, document, commit, message, join=False):
         """`join`: to the last group, whichever command made it."""
@@ -842,10 +846,11 @@ class Steps:
         edits_now(self.session.project)
         with held(self.path) as every:
             done, _ = every.setdefault(me(), ([], []))
-            if not done or (done[-1][0] != os.getpid() or document.session.steps_apart) and not join:
-                done.append([os.getpid(), []])
+            session = document.session
+            if not done or (done[-1][0] != os.getpid() or session.steps_apart or session.blocks) and not join:
+                done.append([f'{os.getpid()}/{len(done)}' if session.steps_apart else os.getpid(), []])
             done[-1][1].append([document.kind, commit, message])
-            every[me()] = done[-100:], []
+            every[me()] = done[-1000:], []
 
     def owner(self, commit):
         """The agent that made a step, or None"""
@@ -853,7 +858,7 @@ class Steps:
 
     def ours(self, process=None):
         """The ids of this agent's steps, or of those that a process of it made"""
-        return {commit for p, group in self.done + self.undone if process in (None, p) for _, commit, _ in group}
+        return {commit for p, group in self.done + self.undone if process is None or str(p).split('/')[0] == str(process) for _, commit, _ in group}
 
     def take_back(self, document):
         """Undoes the step that was added last, and forgets it"""
@@ -863,19 +868,21 @@ class Steps:
             self.done.pop()
         self._write()
 
-    def undo(self, redo=False):
-        """Takes back the last group, or with `redo` makes the last one taken back again: all of it or, if something else has changed
-        in one of the documents since, nothing. Returns what was done, in words."""
+    def undo(self, redo=False, block=False):
+        """Takes back what the last command did, or with `block` its last edit block only; with `redo` makes again what was taken back last. All
+        of it or, if something else has changed in one of the documents since, nothing. Returns what was done, in words."""
         word, source, target = ('redo', self.undone, self.done) if redo else ('undo', self.done, self.undone)
         if self.session.headless:
             raise Problem('a KiCad without a window has no undo: make the reverse edit: parts that you moved go back with `e.move`, those that `kc place` moved with `kc place --back N`; only what you added goes with `e.remove([...], stubs=True)`. `kc stop --discard` drops everything since the last save')
         documents, ours = {d.kind: d for d in self.session.opened()}, {commit for _, group in source for _, commit, _ in group}
         while source:
-            process, group = source[-1]
+            count = 1 if block else next((n for n, (process, _) in enumerate(reversed(source)) if process != source[-1][0]), len(source))
+            taken = source[:-count - 1:-1]
+            group = [step for _, steps in taken for step in (steps if redo else reversed(steps))]
             if any(kind not in documents for kind, *_ in group):
                 raise Problem('the editor of that change was closed since, and its undo steps are gone with it: make the reverse edit')
             calls = []
-            for kind, commit, message in group if redo else reversed(group):
+            for kind, commit, message in group:
                 api = documents[kind].api
                 there, back = (api.redo_commit, api.undo_commit) if redo else (api.undo_commit, api.redo_commit)
                 try:
@@ -893,10 +900,11 @@ class Steps:
                     raise Problem(f'nothing {word}ne: {message!r} in the {documents[kind].name}: {e}. If the person has undone it '
                                   "already, there is nothing left to do; if the change after it is theirs, ask them, or make the reverse edit") from None
                 calls.append((back, Commit(KIID(value=commit)), f'{word}ne: {message} ({documents[kind].name})'))
-            target.append(source.pop())
+            del source[-count:]
+            target += taken
             self._write()
             if calls:
-                return [told for *_, told in calls] + ['(commands of this session ran at once, and this may have been another agent\'s: `kc --as NAME` tells them apart)'
+                return [told for *_, told in calls] + [f'({count} edit blocks of one command; with --block only the last of them)'] * (count > 1) + ['(commands of this session ran at once, and this may have been another agent\'s: `kc --as NAME` tells them apart)'
                                                        ] * mixed(self.session.project)
         others = sorted(name for name, lists in self.every.items() if name != me() and lists[1 if redo else 0])
         earlier = [name for name in others if name and nameless(name)]

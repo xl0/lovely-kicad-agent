@@ -107,6 +107,7 @@ one block; for the next one read it again or give its reference.
         e.move('C5', near='U2.1', angle=90)
     EOF
     kc undo                  # takes back what your last command did, in both editors; again: the one before. `kc redo`
+                             # `--block`: of a script with several blocks only the last one
 
 - [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove, own symbols, new sheets. Read it before
   the first schematic edit
