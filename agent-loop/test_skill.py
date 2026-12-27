@@ -652,6 +652,17 @@ ORDER_NUMBER = "with sch.edit('An order number', sheet=1) as e: e.set('R1', LCSC
 
 
 MOVES = "for ref in ('C6', 'R8', 'C9'):\n    with pcb.edit(f'Move {ref}') as e: e.move(ref, by=(0, 1))\n"
+STUCK = """
+import time
+with pcb.edit('Move C6') as e: e.move('C6', by=(0, 1))
+while True:
+    try:
+        with pcb.edit('Never') as e:
+            e.move('R8', by=(0, 1))
+            time.sleep(60)
+    except:
+        pass
+"""
 
 
 # A KiCad with a window, ended after the person said so. Other KiCads of this user may run on this machine (a test beside others): only those this test
@@ -1151,6 +1162,14 @@ def blocks(run):
     run.check('to where it was', after == places(run))
     run.kc('undo')
     run.check('and back in one', before == places(run))
+    t = time.time()
+    r = run.kc('py', '--minutes', '0.1', code=1, stdin=STUCK)
+    run.says('a script that hangs is ended, whatever it catches', r, 'ended after 0.1 min', "1 edit block done, the last 'Move C6'", 'stdin, line ', '`kc undo` takes back')
+    run.check('in time', time.time() - t < 20, time.time() - t)
+    r = run.kc('py', '--minutes', '0.05', code=1, stdin='def f():\n    while True: pass\nf()')
+    run.says('one that only loops, too', r, 'stdin, line 2: ended after 0.05 min', '0 edit blocks done')
+    run.says('and what it did is known', run.kc('undo'), 'undone: Move C6 (board)')
+    run.check('nothing else is there', before == places(run))
 
 
 def several_agents(bed, run):

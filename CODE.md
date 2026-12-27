@@ -68,6 +68,8 @@
   that KiCad and starts it again, as nothing less brings the project file and the library tables.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/undo-*.json`, a list for each agent; what one `kc` process did is undone together,
   of a script also block by block (`--block`; each block is a group of its own there, those of one process stand in a row).
+  `session.limited` ends a script that runs too long (`kc py --minutes`): `TooLong` comes by SIGALRM, never in what is `unbroken`, so that an
+  edit that KiCad has made is noted for `undo` first.
   An agent's name (`session.me`: `--as`, `$KC_AGENT`, else the session's) is part of the client name in KiCad, whose list of changes thus says
   who did what. Agents of one session without names share theirs. A sign of that, an edit while another command of the same name runs, is
   noted in `agents-*.json` (`mixed`), and for an hour the notes don't call its steps "yours". `kc status` reads there who works in a project.

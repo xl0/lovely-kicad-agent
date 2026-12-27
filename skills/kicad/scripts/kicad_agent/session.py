@@ -159,6 +159,56 @@ def workers(project):
     return 'working here: ' + '; '.join(f'{"this session" if name == me() and nameless(name) else named(name)}: {what}' for name, what in told.items())
 
 
+# A script that runs too long ends itself, but between two of its steps: an edit that KiCad has made is noted for `undo` first
+
+class TooLong(BaseException):
+    """As a KeyboardInterrupt it is not for `except Exception`"""
+
+
+class Clock:
+    waited = 0  # seconds, for the person
+    whole = 0  # > 0: in what must not be broken off
+
+
+@contextlib.contextmanager
+def unbroken():
+    Clock.whole += 1
+    try:
+        yield
+    finally:
+        Clock.whole -= 1
+
+
+@contextlib.contextmanager
+def limited(minutes, tell, give_up):
+    """In here TooLong comes after so many minutes, not counting those that KiCad was waited for as the person was busy there; 0: never.
+    `tell(minutes, frame)` is called every 5 minutes, so that somebody who looks at the output sees where a loop hangs. `give_up(frame)`:
+    the script has caught it, `except:` in a loop say, three times, and is to end this process."""
+    begun, told, raised = time.time(), 0, 0
+
+    def look(_, frame):
+        nonlocal told, raised
+        passed = (time.time() - begun - Clock.waited) / 60
+        if minutes and passed >= minutes and not Clock.whole:
+            if raised == 3:
+                give_up(frame)
+            raised += 1
+            signal.setitimer(signal.ITIMER_REAL, 1)
+            raise TooLong
+        if passed >= told + 5:
+            told = passed // 5 * 5
+            tell(told, frame)
+        signal.setitimer(signal.ITIMER_REAL, max(0.1, min(60 * (told + 5 - passed), *[60 * (minutes - passed)] * bool(minutes))))
+
+    before = signal.signal(signal.SIGALRM, look)
+    signal.setitimer(signal.ITIMER_REAL, min(300, 60 * minutes or 300))
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
 def client_at(path, patience=None):
     """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy."""
     patience = PATIENCE if patience is None else patience
@@ -188,6 +238,7 @@ def client_at(path, patience=None):
                     raise Busy(f'{"" if why.startswith("KiCad is busy") else "KiCad is busy: "}{why}{doing}. ' + (f'Waited {patience} s, nothing was changed: ask the person, try later, or '
                                'wait longer with `kc --wait SECONDS ...`' if patience else 'Nothing was changed')) from None
             time.sleep(0.2)
+            Clock.waited += 0.2
     client._client.send = patient
     return client
 
@@ -627,6 +678,7 @@ class Session:
         self._documents = {}
         self._rules_told = False
         self.steps_apart = False  # each edit of this process is a group of its own for `kc undo`
+        self.made = []  # the messages of what this process did
         self.blocks = False  # each is a block, which `kc undo --block` takes back alone: those of a script
         self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
 
@@ -841,6 +893,8 @@ class Steps:
 
     def add(self, document, commit, message, join=False):
         """`join`: to the last group, whichever command made it."""
+        if not join:
+            document.session.made.append(message)
         if document.session.headless:  # has no undo
             return
         edits_now(self.session.project)
@@ -1013,7 +1067,8 @@ class Edit:
 
     def __exit__(self, kind, value, traceback):
         try:
-            return self._end(kind)
+            with unbroken():
+                return self._end(kind)
         finally:
             self._open = False
             for _, item in [*self.touched.values(), *self.new.values(), *self.created, *self.updated.values(), *self.removed.values()]:

@@ -147,6 +147,7 @@ command('export', 'files from the open documents: ' + ', '.join(KINDS), ('kinds'
         ('-o --out', {'required': True}), ('--variant', {'help': "the design variant, or 'default'; without it the one that is shown"}),
         ('--fields', {'default': 'Reference,Value,Footprint,${QUANTITY}', 'help': 'columns of the BOM, as the symbols name them: add LCSC, MPN or whatever holds the order numbers'}))
 command('py', 'run Python with sch, pcb, session, show, look and describe at hand; from standard input by default',
+        ('--minutes', {'type': float, 'default': 30, 'metavar': 'N', 'help': 'end it after so long (30), between two edits, not counting what it waited for the person; 0: never'}),
         ('file', {'nargs': '?', 'default': '-'}), ('arguments', {'nargs': argparse.REMAINDER}))
 
 
@@ -368,10 +369,28 @@ def run(a):
         sys.argv = [a.file, *a.arguments]
         s.blocks = True
         script = 'stdin' if a.file == '-' else a.file
+        done = lambda: f'{len(s.made)} edit block{"s" * (len(s.made) != 1)} done' + (f', the last {s.made[-1]!r}' if s.made else '')
+        line = lambda frames: next((f'line {n}' for f, n in frames if f.f_code.co_filename == script), 'no line of it')
+        ended = lambda frames: (f'{script}, {line(frames)}: ended after {a.minutes:g} min, the limit of `kc py` (`--minutes N` for long work). {done()}. Nothing is half done: a '
+                                'block that was not finished was not sent' + ('' if s.headless or not s.made else '. `kc undo` takes back all of them, `--block` the last'))
+
+        def tell(minutes, frame):
+            print(f'(kc py: {minutes:.0f} min, at {line(traceback.walk_stack(frame))}; {done()})', file=sys.stderr, flush=True)
+
+        def give_up(frame):
+            print(f'kc: {ended(traceback.walk_stack(frame))}', file=sys.stderr)
+            atexit._run_exitfuncs()
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(1)
+
         try:
-            exec(compile(source, script, 'exec'), names)
+            with sessions.limited(a.minutes, tell, give_up):
+                exec(compile(source, script, 'exec'), names)
         except SystemExit:
             raise
+        except sessions.TooLong as error:
+            raise Problem(ended(reversed([*traceback.walk_tb(error.__traceback__)]))) from None
         except Exception as error:
             frames = traceback.extract_tb(error.__traceback__)
             lines = [f.lineno for f in frames if f.filename == script]

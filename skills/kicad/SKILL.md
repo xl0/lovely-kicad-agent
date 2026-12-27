@@ -109,6 +109,9 @@ one block; for the next one read it again or give its reference.
     kc undo                  # takes back what your last command did, in both editors; again: the one before. `kc redo`
                              # `--block`: of a script with several blocks only the last one
 
+A script ends after 30 minutes, between two blocks and not counting what it waited for the person: `kc py --minutes N` for longer work. Every
+5 minutes it tells at which line it is, and how many blocks are done.
+
 - [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove, own symbols, new sheets. Read it before
   the first schematic edit
 - [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync, net classes, stackup, own footprints. Likewise for the board

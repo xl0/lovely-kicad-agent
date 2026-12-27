@@ -25,7 +25,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 from .boardio import flat
 from .children import end_with_us, start
 from .schematic import match_net, meet, mm, natural, net_classes_left, vec
-from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
+from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
 LONG = 1800  # seconds that a fill may take
@@ -309,6 +309,7 @@ class Board(Document):
                 board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
                 return board.get_as_string() != before and not same_copper(was, board.get_zones())
 
+    @unbroken()
     def refill(self, join=False):
         """Fills all zones anew if that changes anything, and tells whether it did. An edit does that for those it touches: this is for
         after `sync` and for what the person left to do. `join`: `undo` takes it back together with what `kc` did before."""
@@ -364,6 +365,7 @@ class Board(Document):
                 found.append(p.ref)
         return found
 
+    @unbroken()
     def sync(self, dry_run=False, by_reference=False, verbose=False, anew=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
         footprints' references; what it could not do, one line each, or [] if it all went through). What KiCad reports of the parts
