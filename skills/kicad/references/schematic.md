@@ -26,9 +26,10 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
   would connect or part something, nothing is done and it tells what: try another place. `nets=True` does it all the same, as to
   drop a two-pin part into a wire. `wires=False` leaves the wires behind.
 - `turn` and `mirror` keep the part (its id, so the board's link to it): never remove it and place it anew. A label, ground or stub that hangs on a pin turns
-  along, to other pins KiCad draws the wires anew, its texts are placed anew. If a pin came to be joined to others, nothing is done:
-  move it to where there is room first. In a block without `move` and `remove`. Look at it: where a wire leads round the part now, take it off
-  (`e.remove(e.wires('R3.1', 'U2.4'))`), and in the next block draw it: `e.wire('R3.1', (x, y), 'U2.4')`.
+  along, wires to other pins are drawn anew, its texts are placed anew. The part goes a little aside (3.81 at most) if a wire is straight then, and the report
+  says so first; not with `at_origin=True`, nor if the person has it selected. Where a wire would lead round the part itself, as to the base of a mirrored
+  transistor, both ends get a label, or the pin a power symbol. If a pin came to be joined to others, nothing is done: move it to where there is room first.
+  In a block without `move` and `remove`.
 - Wires without looking for coordinates, each a list for `remove` or `move`: `e.wires('U1.3')` those that end at the pin, `e.wires('U1.3', 'R4.1')` those of
   the way between the two, `e.hanging('U1.3')` all that hangs on the pin and serves nothing else: stub, label, ground.
 - `sch.edit('Tidy up', same=True)`: if any pin is joined to others afterwards, whatever the names of the nets, all of it is taken back and it says which.

@@ -18,6 +18,8 @@ from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, Loca
 from .session import Busy, Document, Edit, Problem, describe
 
 GRID = 1.27  # pins and wire ends lie on multiples of this
+STUB = 2.54
+ASIDE = 3 * GRID  # how far a part that turns may go for a straight wire: so far from the origin are the pins of R, C, D and LED
 OUT = {st.SPO_RIGHT: (-1, 0), st.SPO_LEFT: (1, 0), st.SPO_UP: (0, 1), st.SPO_DOWN: (0, -1)}  # a pin's way off its body
 TURN = {st.SSO_90: lambda x, y: (y, -x), st.SSO_180: lambda x, y: (-x, -y), st.SSO_270: lambda x, y: (-y, x)}
 ANGLES = {0: st.SSO_0, 90: st.SSO_90, 180: st.SSO_180, 270: st.SSO_270}
@@ -1141,10 +1143,11 @@ class SchematicEdit(Edit):
         `move`."""
         return [i for i, *_ in self._hanging([(p, [self._point(p)[0]], False) for p in pins], free=True)]
 
-    def turn(self, ref, angle, wires=True, nets=False):
-        """Turns a part about its origin, counter-clockwise by 90, 180 or 270 degrees, from how it is. What hangs on its pins alone, such as a label or a ground, turns along; to
-        other pins KiCad draws the wires anew. If any pin of it would be joined to others then, nothing is done (`nets=True`: it is all the same).
-        `wires=False` leaves all that where it is. Its texts are placed anew."""
+    def turn(self, ref, angle, wires=True, nets=False, at_origin=False):
+        """Turns a part counter-clockwise by 90, 180 or 270 degrees, from how it is, about its origin, or at most 3.81 beside it if a wire is straight then
+        (not with `at_origin=True`, nor if the person has it selected). What hangs on its pins alone, such
+        as a label or a ground, turns along; wires to other pins are drawn anew, or labels in place of one that would lead round the part. If any pin of it would be joined to
+        others then, nothing is done (`nets=True`: it is all the same). `wires=False` leaves all that where it is. Its texts are placed anew."""
         if angle % 360 not in (90, 180, 270):
             raise Problem('turn by 90, 180 or 270 degrees')
         turned = {90: lambda x, y: (y, -x), 180: lambda x, y: (-x, -y), 270: lambda x, y: (-y, x)}[angle % 360]
@@ -1152,10 +1155,10 @@ class SchematicEdit(Edit):
         def change(t):
             back = -1 if t.mirror_x != t.mirror_y else 1  # KiCad turns first, then mirrors
             t.orientation = ANGLES[({v: k for k, v in ANGLES.items()}.get(t.orientation, 0) + back * angle) % 360]
-        return self._transform(ref, change, turned, wires, nets, f'turned by {angle}')
+        return self._transform(ref, change, turned, wires, nets, at_origin, f'turned by {angle}')
 
-    def mirror(self, ref, axis, wires=True, nets=False):
-        """Mirrors a part at its origin: 'x' upside down, 'y' left to right. The rest as with `turn`."""
+    def mirror(self, ref, axis, wires=True, nets=False, at_origin=False):
+        """Mirrors a part: 'x' upside down, 'y' left to right. The rest as with `turn`."""
         if axis not in ('x', 'y'):
             raise Problem("mirror 'x' (upside down) or 'y' (left to right)")
 
@@ -1164,20 +1167,20 @@ class SchematicEdit(Edit):
                 t.mirror_x = not t.mirror_x
             else:
                 t.mirror_y = not t.mirror_y
-        return self._transform(ref, change, (lambda x, y: (x, -y)) if axis == 'x' else (lambda x, y: (-x, y)), wires, nets, 'upside down' if axis == 'x' else 'left to right')
+        return self._transform(ref, change, (lambda x, y: (x, -y)) if axis == 'x' else (lambda x, y: (-x, y)), wires, nets, at_origin, 'upside down' if axis == 'x' else 'left to right')
 
-    def _transform(self, ref, change, turned, wires, nets, told):
+    def _transform(self, ref, change, turned, wires, nets, at_origin, told):
         from .circuit import Wiring, named_pins
         part = self._part(ref)
         self._on(part.sheet)
         if self._left or self._moved:
             raise Problem(APART)
         ox, oy = part.at
+        before, dx, dy, said = part.pins, 0, 0, len(self.changes)
 
         def there(p):
             x, y = turned(p[0] - ox, p[1] - oy)
-            return round(ox + x, 4), round(oy + y, 4)
-        before = part.pins
+            return round(ox + x + dx, 4), round(oy + y + dy, 4)
         if wires:
             if not nets:
                 self._note()
@@ -1187,35 +1190,144 @@ class SchematicEdit(Edit):
             others = [q for p in self._parts.values() if sheet_key(p.sheet) == sheet_key(part.sheet) and p.item.id.value != part.item.id.value for q in p.pins]
             others += [q for i in items if isinstance(i, SheetSymbol) for q in i.pins]
             where = lambda q: q.at if isinstance(q, Pin) else mm(q.position)
-            wiring = Wiring([i for i in items if isinstance(i, SchematicLine) and i.type == st.SLT_WIRE], [where(q) for q in (*before, *others, *labels)])
-            done = set()
+            lines = [i for i in items if isinstance(i, SchematicLine) and i.type == st.SLT_WIRE]
+            wiring = Wiring(lines, [where(q) for q in (*before, *others, *labels)])
+            along, ways, done = [], {}, set()  # what turns with it; {a pin's place: (the pin, the wires up to the next branch, what to lead a wire to, where they go first)}
             for at in dict.fromkeys(p.at for p in before):
-                alone = [i for i, *_ in self._hanging([(part.ref, [at], False)], free=part)]
+                alone = [i for i, *_ in self._hanging([(part.ref, [at], False)], free=part) if i.id.value not in done]
+                done |= {i.id.value for i in alone}
                 ends = [i for i in alone if not isinstance(i, SchematicLine)]
                 if ends or alone and not any(where(q) in wiring.of and wiring.of[where(q)] == wiring.of.get(at) for q in (*others, *labels)):
-                    for i in alone:
-                        if i.id.value not in done:
-                            done.add(i.id.value)
-                            self._turned(i, there, turned)
+                    along.append((at, alone, ends))
                     continue
-                for i in alone:
-                    if i.id.value not in done:
-                        done.add(i.id.value)
-                        self.delete(i, self.scope)
                 near = sorted((q for q in (*others, *labels) if where(q) == at or wiring.of.get(where(q), -1) == wiring.of.get(at, -2)), key=lambda q: math.dist(where(q), at))
-                pin = next(p for p in before if p.at == at)
+                near = near or [p for p in before if p.at != at and wiring.of.get(p.at, -1) == wiring.of.get(at, -2)]  # two pins of its own, joined
                 if near:
-                    self._pairs.append((pin, near[0]))
-                elif len(own := [p for p in before if p.at != at and wiring.of.get(p.at, -1) == wiring.of.get(at, -2)]):  # two pins of its own, joined
-                    if (own[0], pin) not in self._pairs:
-                        self._pairs.append((pin, own[0]))
+                    to, back = at, None
+                    while math.dist(to, at) < 2 * STUB and len(on := [p for p, _ in wiring.edges.get(to, ()) if p != back]) == 1:
+                        to, back = on[0], to
+                    ways[at] = next(p for p in before if p.at == at), alone, near[0], to if to != at else where(near[0])
+            (dx, dy), behind = self._best_place(part, there, turned, ways, lines, along, at_origin or self._selected(part))
+            for at, alone, ends in along:
+                if to := self._shorter(at, alone, ends, turned):
+                    wire, end = next(i for i in alone if i is not ends[0]), ends[0]
+                    wire.start, wire.end, end.position, end.spin_style = vec(at), vec(to[0]), vec(to[0]), SPIN[to[1]]
+                for i in alone:
+                    self._turned(i, there, turned)
+            for at, (pin, alone, to, first) in ways.items():
+                p = there(at)
+                if p == at:
+                    continue
+                if straight := at not in behind and self._in_line(p, at, first, alone):  # KiCad would leave each pin its own way, with a jog
+                    alone = [straight]
+                    self.wire(p, first)
+                for i in alone:
+                    self.delete(i, self.scope)
+                if at not in behind and not straight and (to, pin) not in self._pairs:
+                    self._pairs.append((pin, to))
         change(part.item.transform)
+        if dx or dy:
+            d = vec((dx, dy))
+            part.item.position += d
+            for f in [part.item.reference_field, part.item.value_field, part.item.footprint_field, part.item.datasheet_field, part.item.description_field, *part.item.user_fields]:
+                f.text.position += d
         self.update(part.item, self.scope)
         self._pairs = [tuple(part.pin_like(q) if isinstance(q, Pin) and q.part is part else q for q in pair) for pair in self._pairs]
         self._texts.append(part.item)
         self._placed.add(part.item.id.value)
-        self.changes.append(f'{part.ref} {told}')
+        self.changes.insert(said, (f'{part.ref} moved by {dx:g},{dy:g} to {part.at[0]:g},{part.at[1]:g} for a straight wire, and ' if dx or dy else f'{part.ref} ') + told)
+        for at in behind if wires else ():
+            self._by_name(part.pin_like(ways[at][0]), ways[at][2], labels)
         return part
+
+    def _selected(self, part):
+        """Whether the person has it selected, or a text or pin of it"""
+        if self.document.session.headless:
+            return False
+        own = {part.item.id.value, *(p.id for p in part.pins)}
+        texts = [f.proto for f in (part.item.reference_field, part.item.value_field, part.item.footprint_field, *part.item.user_fields)]  # which have no id
+        return any(i.proto in texts if isinstance(i, SchematicField) else i.proto.id.value in own for i in self.document.api.get_selection())
+
+    def _best_place(self, part, there, turned, ways, lines, along, stays):
+        """((dx, dy), the places of pins whose wire would have to go round the part itself). Where a part that turns goes: it stays, or a pin that has a wire to elsewhere stays, or
+        comes to the height of its wire, if the wires get less corners by that and nothing is in the way."""
+        every = {b.id.value: b for b in self.scope.get_item_bounds()}
+        if part.item.id.value not in every:
+            return (0, 0), []
+        sides = lambda b: (b.position.x_nm / 1e6, b.position.y_nm / 1e6, (b.position.x_nm + b.size.x_nm) / 1e6, (b.position.y_nm + b.size.y_nm) / 1e6)
+        turn = lambda b: box(there(b[:2]), there(b[2:]))
+        own, hanging = turn(sides(every[part.item.id.value].body)), {i.id.value for _, alone, _ in along for i in alone}
+        going = {part.item.id.value, *hanging, *(i.id.value for _, alone, *_ in ways.values() for i in alone)}
+        symbols = {p.item.id.value for p in self._parts.values()}
+        solid = [sides(b.body) for k, b in every.items() if k in symbols and k not in going]
+        soft = [sides(f.box) for k, b in every.items() if k not in going for f in b.fields] + [sides(b.full) for k, b in every.items() if k not in going and k not in symbols]
+        taken = []
+        for at, alone, ends in along:
+            for i in alone:
+                if i.id.value in every:
+                    b = sides(every[i.id.value].full)
+                    if to := self._shorter(at, alone, ends, turned):
+                        (x, y), (wx, wy) = to
+                        long, high = max(b[2] - b[0], b[3] - b[1]), min(b[2] - b[0], b[3] - b[1])
+                        b = box((x, y), (x + wx * long - abs(wy) * high, y + wy * long - abs(wx) * high)) if i is ends[0] else box(at, (x, y))
+                    taken.append(turn(b))
+        found = []
+        for pivot in (None,) if stays else (None, *ways):
+            full = [a - b for a, b in zip(pivot, there(pivot))] if pivot else (0, 0)
+            for dx, dy in dict.fromkeys(((full[0], 0), (0, full[1]), tuple(full))):
+                if max(abs(dx), abs(dy)) > ASIDE + 1e-3:
+                    continue
+                put = lambda b: (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy)
+                body, corners, behind, left = put(own), 0, [], [i for i in lines if i.id.value not in going]
+                for at, (pin, alone, _, to) in ways.items():
+                    p, out = tuple(round(a + b, 4) for a, b in zip(there(at), (dx, dy))), turned(*pin.out)
+                    if p == at:
+                        left += alone
+                        continue
+                    v = to[0] - p[0], to[1] - p[1]
+                    ahead, aside = v[0] * out[0] + v[1] * out[1], abs(v[0] * out[1] + v[1] * out[0])
+                    side = 0 if out[1] else 1  # the axis across its way
+                    edge = max(p[side] - body[side], body[side + 2] - p[side])
+                    corners += (0 if aside < 1e-3 or ahead < 1e-3 else 1) if ahead > -1e-3 else 2 if aside > edge + GRID else 5
+                    if ahead <= -1e-3 and aside <= edge + GRID:
+                        behind.append(at)
+                less = body[0] + 0.2, body[1] + 0.2, body[2] - 0.2, body[3] - 0.2
+                if (dx or dy) and (any(meet(body, o) for o in solid) or any(meet(box(mm(i.start), mm(i.end)), less) for i in left)):
+                    continue
+                crowded = sum(meet(put(b), o) for b in (own, *taken) for o in (*solid, *soft))
+                found.append((corners + crowded + bool(dx or dy), math.hypot(dx, dy), (dx, dy), behind))
+        return min(found)[2:]
+
+    def _shorter(self, at, alone, ends, turned):
+        """(where a label is to be, its way) at a stub that is long for the text along the wire: a quarter turn would make a long upright of it"""
+        if len(alone) == 2 and len(ends) == 1 and isinstance(ends[0], (LocalLabel, GlobalLabel)) and not turned(1, 0)[0]:
+            wire, end = next(i for i in alone if i is not ends[0]), mm(ends[0].position)
+            if {mm(wire.start), mm(wire.end)} == {at, end} and (long := math.dist(at, end)) > 2 * STUB:
+                way = tuple(round((b - a) / long) for a, b in zip(at, end))
+                return (round(at[0] + way[0] * STUB, 4), round(at[1] + way[1] * STUB, 4)), way
+
+    @staticmethod
+    def _in_line(p, at, to, alone):
+        """The wire from `at` to `to`, if one from `p` can take its place"""
+        axis = 0 if at[1] == to[1] == p[1] else 1 if at[0] == to[0] == p[0] else None
+        if axis is not None and (p[axis] - to[axis]) * (at[axis] - to[axis]) > 0:
+            return next((i for i in alone if isinstance(i, SchematicLine) and {mm(i.start), mm(i.end)} == {at, to}), None)
+
+    def _by_name(self, pin, to, labels):
+        """Joins a pin to what it was joined to by labels in place of a wire, or by a power symbol"""
+        net, to = pin.net or '', pin.part.pin_like(to) if isinstance(to, Pin) and to.part is pin.part else to
+        if any(p.power and p.value == net for p in self._parts.values()):
+            self.power(net, pin, stub=STUB)
+            self.changes.append(f'  {pin}: a wire would lead round the part, so a power symbol')
+            return
+        nets = self.document.nets()
+        there = next((i for i in labels if nets.get((sheet_key(pin.sheet), i.id.value)) == net), None)
+        name = there.text.value if there else f'{pin.part.ref}_{re.sub("[^A-Za-z0-9+-]", "", pin.name) or pin.number}'
+        kind = {GlobalLabel: 'global', HierarchicalLabel: 'hierarchical'}.get(type(there), 'local')
+        self.label(name, pin, stub=STUB, kind=kind if kind == 'global' else 'local')
+        if not there:
+            self.label(name, to, stub=0)
+        self.changes.append(f'  {pin}: a wire would lead round the part, so labels {name}')
 
     def _turned(self, item, there, turned):
         """A wire, label, no-connect or power symbol that turns with a part's pin. A power symbol is drawn upright again where it can be"""

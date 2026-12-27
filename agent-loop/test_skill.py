@@ -136,8 +136,16 @@ print('BOM', p.item.proto.attributes.exclude_from_bill_of_materials, p.item.prot
 '''
 TURNS = '''
 import random
-from kicad_agent.schematic import SchematicEdit
+from kicad_agent.schematic import SchematicEdit, mm
 r, count = random.Random(1), {'turned': 0, 'refused': 0}
+for how in (90, -90):  # its wire to Q2 straight, and the label's stub short
+    with sch.edit('Upright', sheet=1) as e: e.turn('R18', how)
+    a = sch.part('R18').pin(1).at
+    print('straight', [l for l in sch.api.for_sheet(sch.sheet(1)).get_lines() if a in (mm(l.start), mm(l.end)) and l.start.y == l.end.y] != [])
+at = sch.part('R18').at
+with sch.edit('Upright', sheet=1) as e: e.turn('R18', 90, at_origin=True)
+print('stayed', sch.part('R18').at == at)
+with sch.edit('Mirror', sheet=1) as e: e.mirror('Q1', 'y')
 for _ in range(20):  # with wires, labels and grounds on them: each stays the part it is, joined to what it was, or nothing is done
     p, how, was = r.choice([p for p in sch.parts() if len(p.pins) < 4]), r.choice([90, 180, 270, 'x', 'y']), sch.circuit()
     at = {q.number: q.at for q in p.pins}
@@ -149,9 +157,9 @@ for _ in range(20):  # with wires, labels and grounds on them: each stays the pa
     else:
         count['turned'] += 1
         to = {90: lambda x, y: (y, -x), 180: lambda x, y: (-x, -y), 270: lambda x, y: (-y, x), 'x': lambda x, y: (x, -y), 'y': lambda x, y: (-x, y)}[how]
-        q, (x, y) = sch.part(p.ref), p.at
+        q, (x, y) = sch.part(p.ref), p.at  # it may have gone aside, for a straight wire
         assert q.item.id.value == p.item.id.value and all(abs(a - b) < 0.01 for n, v in at.items() for a, b in zip(
-            [c + d for c, d in zip((x, y), to(v[0] - x, v[1] - y))], q.pin(n).at)), (p, how, at, q.pins)
+            [c + d for c, d in zip(q.at, to(v[0] - x, v[1] - y))], q.pin(n).at)), (p, how, at, q.pins)
     assert not sch.compare(was), (p, how, sch.compare(was))
 print('of 20', 'enough' if count['turned'] > 14 else count)
 was, u = sch.circuit(), next(p for p in sch.parts() if p.ref in ('U2', 'U20') and p.unit == 4)
@@ -793,7 +801,7 @@ def objects(run):
 
 
 def turns(run):
-    run.says('parts that turn keep what they are joined to, wires are found by their pins', run.kc('py', stdin=TURNS), 'of 20 enough', 'D.7 (unconnected-(U', 'D-GND-Pad7))\'] True', 'forgotten True',
+    run.says('parts that turn keep what they are joined to, wires are found by their pins', run.kc('py', stdin=TURNS), 'straight True\nschematic', 'stayed True', 'Q1.2: a wire would lead round the part, so labels', 'of 20 enough', 'D.7 (unconnected-(U', 'D-GND-Pad7))\'] True', 'forgotten True',
              'nothing done, as pins would be joined otherwise than before: joined in', 'as before True', "stub 3 ['GND']", 'way True', 'parted True')
     with open(f'{run.out}/circuit.json', 'w') as f:
         f.write(run.kc('circuit'))
