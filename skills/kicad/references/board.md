@@ -52,7 +52,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
   Free means: courtyards of that side (their corners), tracks, vias, others' pads, holes, keep-outs and the edge, by the board's rules, and no via under or beside its
   solder paste. Tracks of its own nets are in nobody's way, zones neither. It is that pad of its own that is to be near that has the net of `near` (else its middle),
   straight; whether a line gets there round corners `kc route` knows. No room: it says what lies on the nearest place that courtyards leave.
-- `e.move('C12', near='U3.4')` goes to the first of these places, at the angle it has or is given, and says how far that is: 11 mm on a full board.
+- `e.move('C12', near='U3.4')` goes to the first of these places, at the angle it has or is given, and says how far that is: 11 mm on a full board, and from 3 mm on
+  which copper a nearer place would cost.
 - `track` and `via` go where told. What they come too near to is told when the block ends, by the rules that hold there (net classes, custom
   rules, holes, edge, keep-outs), and for a via the nearest place with room:
   `! via /CC2 at 110,50: touches via GND; 0.05 mm from via /D3_N (0.2 asked); room at 109.78,49.49`. No `!` means that `kc drc` finds nothing too

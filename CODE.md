@@ -178,6 +178,8 @@
     router's raster (`boardio.snapshot`, `window`) are then small. What each part is for is worked out before, with all parts there (`roles_on`, `elsewhere`).
     How far a part is from its pin along the copper: `placeio.copper_of` and `place.reached` (over `along.py`), for the board as it lies and for each routed try; what is too
     far that way costs a try too.
+    What lies on a part's own place is forgiven when places are mended, as somebody put it there; not what KiCad's check calls an error of its copper with that of others
+    (`shorts`, `leave` in the placer's text): such a part leaves whatever its lines gain. Places that no try betters are not routed again, and not drawn.
     Ground that tracks to come need (before edges of dense chips, on the way of pairs) costs parts: `placeio.dear_ground`, worked out with all of the board there.
   - `stepwise.py` (`kc place --apply N --steps`): the groups of a plan (`place.belonging`, by roles), their order, and the watch for what the person does between two of
     them. `back.json` in the plan's folder holds what takes back each step taken; what is left is worked out from it and the board (`place.rest`), nothing else is kept.

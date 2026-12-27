@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|straps|sensors|plans|person|boards|steps|window|hold|copper|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|straps|sensors|plans|person|boards|steps|window|hold|copper|shorted|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -115,7 +115,8 @@ class Project:
     def place(self, *arguments):
         """(exit code, what it told, plan.json, its directory)"""
         code, out = self.kc('place', *arguments)
-        d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
+        n = re.search(r'^plan (\d+): ', out)
+        d = n and glob.glob(f'{TMP}/kicad-place-*/{os.path.basename(self.pro)[:-10]}-*/{n[1]}')[0]
         return code, out, json.load(open(f'{d}/plan.json')) if d else None, d
 
 
@@ -229,7 +230,7 @@ def paste():
     d = tempfile.mkdtemp(dir=TMP)
     edges = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
     for drill in (False, True):
-        lines = ['placement 5', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+        lines = ['placement 6', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -1 1 -1 1 1 -1 1', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1',
                  'part 1 0 1 16 10 0 C1 1 1', 'yard 1 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', 'pad 1 1 1 -0.6 0 0.3 0.4 0 0 1', 'pad 1 0 1 0.6 0 0.3 0.4 0 0 1',
                  'copper 1 3 0.3 11.5 10 11.5 10', *(['drill 11.5 10 0.15'] if drill else []), 'term 4 1 0 0 0 0']
@@ -256,7 +257,7 @@ def slot():
     edges = [(0, 0), (40, 0), (40, 20), (0, 20), (0, 0)]
     full = [(2, 2, 24, 9.2), (2, 10.8, 24, 18), (13.8, 9.2, 24, 10.8), (2, 9.2, 8.6, 10.8)]  # no parts there: only a slot east of the chip is left, and the rest of the board
     for limit in (0, 3):
-        lines = ['placement 5', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+        lines = ['placement 6', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -0.7 1 -0.7 1 0.7 -1 0.7', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1']
         for i, name in ((1, 'C1'), (2, 'R1')):
             lines += [f'part {i} 0 1 {28 + 4 * i} 10 0 {name} {i} {i}', f'yard {i} 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', f'pad {i} 1 1 -0.6 0 0.3 0.4 0 0 1', f'pad {i} 0 1 0.6 0 0.3 0.4 0 0 1']
@@ -275,7 +276,7 @@ def straps():
     """The placer alone: a crystal and ten resistors to ground hang on one edge of a chip. They lie in the order of the pins, no line over another, the crystal near"""
     d = tempfile.mkdtemp(dir=TMP)
     box = lambda x, y: f'4 {-x} {-y} {x} {-y} {x} {y} {-x} {y}'
-    lines = ['placement 5', 'layer 0 F 1', 'layer 1 GND 0', 'layer 2 B 1', *(f'edge {a} {b} {c} {e}' for a, b, c, e in ((0, 0, 40, 0), (40, 0, 40, 40), (40, 40, 0, 40), (0, 40, 0, 0)))]
+    lines = ['placement 6', 'layer 0 F 1', 'layer 1 GND 0', 'layer 2 B 1', *(f'edge {a} {b} {c} {e}' for a, b, c, e in ((0, 0, 40, 0), (40, 0, 40, 40), (40, 40, 0, 40), (0, 40, 0, 0)))]
     lines += [*(f'net {k + 1} 0 0.15 0.15 0.5 0.3 0.25 N{k}' for k in range(12)), 'net 20 1 0.15 0.15 0.5 0.3 0.25 GND', 'part 0 0 0 20 20 0 U1 0 0', f'yard 0 0 {box(3.8, 3.8)}']
     lines += [f'pad 0 {k + 1} 1 {-2.75 + 0.5 * k} 3.4 0.12 0.4 0 0 1' for k in range(12)]
     crystal, others = (5, 6), [k for k in range(12) if k not in (5, 6)]
@@ -618,6 +619,27 @@ print(sum(math.dist(p, q) for p, q in zip(way, way[1:])))""").split('\n')[-1])
     check('no copper there: no word about its length', not code and 'C4, at U4.1' not in out, out)
 
 
+def shorted():
+    """A part that lies on copper of others is told first and leaves, though the lines gain nothing by it; where nothing can be gained the answer is short"""
+    cm5 = Project('cm5_minima')
+    cm5.kc('start', '--convert')
+    code, out, *_ = cm5.place('C503')
+    check('a part that lies well: nothing to gain, and no picture of that', not code and 'NOTHING TO GAIN' in out and 'plan.png' not in out and 'LIES ON COPPER' not in out, out)
+    was = cm5.state()['parts']
+    cm5.edit("e.move('D502', by=(0.9, -0.9))")
+    code, out, made, _ = cm5.place('D502')
+    first = out.split('\n')[0]
+    check('on tracks of others: said first, with their nets', not code and re.search(r'^plan \d+: D502 LIES ON COPPER OF OTHERS NOW .*track /IO/SCL.* The plan ends that', first), out)
+    check('and it leaves', made and [x['ref'] for x in made['parts']] == ['D502'], out)
+    check('no word of nothing to gain', 'NOTHING TO GAIN' not in out and 'AS IT LIES' not in out, out)
+    cm5.kc('place', '--apply', first.split()[1].rstrip(':'))
+    told = cm5.kc('drc')[1]
+    check('KiCad finds none of it any more', not re.search(r'(shorting_items|clearance|tracks_crossing).*D502', told), told)
+    cm5.edit(f"e.move('D502', to={was['D502'][:2]}, angle={was['D502'][2]}); e.move('J502', by=(1, 0))")
+    code, out, made, _ = cm5.place('J502')
+    check('no room for it round there: said too', not code and re.search(r'^plan \d+: J502 LIES ON COPPER .*NO FREE PLACE FOUND', out) and 'NOTHING TO GAIN' not in out, out)
+
+
 def ends():
     """What `kc place` and `kc route` start goes with them, however they end; also the KiCad that a copy is open in"""
     def below(pid):
@@ -694,7 +716,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, straps, sensors, plans, person, boards, steps, window, hold, copper, ends, bed):
+    for part in (paste, slot, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

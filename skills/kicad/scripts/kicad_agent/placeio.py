@@ -13,7 +13,7 @@ from .board import from_segment
 from .room import partner
 from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, arc_line, bare_places, flat, hull, in_board, outline_of, pasted, ratsnest, shape_lines
 
-VERSION = 5  # of the text, as router/placer.cpp has it
+VERSION = 6  # of the text, as router/placer.cpp has it
 WIDER = 8  # mm: of a board only the piece round an area counts, wider by that much
 YARD = {bt.BL_F_CrtYd: 0, bt.BL_B_CrtYd: 1}
 FAB, SILK = {bt.BL_F_Fab: 0, bt.BL_B_Fab: 1}, {bt.BL_F_SilkS: 0, bt.BL_B_SilkS: 1}
@@ -595,7 +595,7 @@ def elsewhere(terms, told, parts, others):
             {to[i]: Role(role.what, role.of, at(role.pin), role.text, at(role.asked), role.within) for i, role in told.items() if to[i] is not None})
 
 
-def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=(), joined=(), known=None, clear=(), dear=()):
+def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=(), joined=(), known=None, clear=(), dear=(), leave=()):
     """The text for the placer, the parts in its order, and {place in it: Role} of those that have one.
     free: tells for a Part whether it may move. taken: copper layers without tracks. loose: courtyards may overlap (the board's rules say
     so): then the bodies count, or of the parts that stay without one the pads. area: x0, y0, x1, y1, where the parts that move have to stay. near: {reference: pad}
@@ -603,7 +603,7 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
     turn only, to multiples of step degrees. anew: where the parts lie now says nothing. fetch: as for `roles`.
     through: groups of nets that are joined by parts not there yet: for the lines each is one. joined: nets that are whole, whatever is missing here.
     known: (terms, told, parts) of `roles_on` for the board with all that is missing here. clear: x0, y0, x1, y1 each, where none that
-    moves may be. dear: of `dear_ground`."""
+    moves may be. dear: of `dear_ground`. leave: ids of parts that lie on something they short, or too near to it: that is not forgiven them."""
     parts = listed(board)
     footprints = [p.item for p in parts]
     mobile = [bool(free(p)) for p in parts]
@@ -653,6 +653,8 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
     body = bodies(parts)
     for i, p in enumerate(parts):
         out.append(f'part {i} {p.side} {int(mobile[i])} {p.x:.4f} {p.y:.4f} {p.angle:g} {p.ref.replace(" ", "_") or "-"} {like[p.name, p.value]} {like[p.name]}')
+        if p.id in leave:
+            out.append(f'leave {i}')
         if turns and p.id in turns:
             (x, y), step = turns[p.id][:2]
             out.append(f'turn {i} {x:.6f} {y:.6f} {step:g}')

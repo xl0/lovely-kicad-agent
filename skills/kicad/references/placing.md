@@ -73,6 +73,9 @@ track, and steps of 45 routed worse than fixed ones, as the search has more to t
 
 ## Reading the answer
 
+- `LIES ON COPPER OF OTHERS NOW OR TOO NEAR TO IT` comes first: errors that are there already, by one of the parts you named. That is reason enough to move it, whatever its
+  lines gain. `NO FREE PLACE FOUND for it`: none where its lines need it; `pcb.room_for` ([board.md](board.md)) looks farther.
+- `NOTHING TO GAIN`: no try found a better place and no line stays open. There is no picture then, and the answer comes in some ten seconds.
 - `AS IT LIES IS BETTER`: leave it, or name fewer parts. `FOR THE ROUTER IT IS AS GOOD AS IT LIES`: what may still speak for the plan are the loops and
   the picture. `placed from nothing ... it came to`: a rebuild would route better, if the person wants to give up what lies there.
 - `routed as a proof`: all the copper of these nets in the end, what stays and what the router laid, beside the same as the parts lie now. `LINES STAY OPEN`:

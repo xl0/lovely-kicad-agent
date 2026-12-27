@@ -36,6 +36,7 @@ PLACER = f'{PREFIX}/bin/kicad-placer'
 ROOT = f'{tempfile.gettempdir()}/kicad-place-{os.getuid()}'
 CANDIDATES = 3  # so many are routed
 DEAR = 5  # an inner layer that zones mostly fill
+MUCH = 0.8  # with an estimate of this part of the cost of what is there, places from nothing are routed to tell of them
 SAME = 0.01  # so much more or less copper is no difference
 EARNS = 3  # mm of track that a move has to be good for, by the router's result and by how much nearer the part is to its pin
 WIDEST = 30  # mm: larger chips and plugs are shown only where the parts belong
@@ -56,6 +57,7 @@ BEYOND, FEW, WINDOW = 10, 12, 0.5  # of `needed`: mm, pads of a net that all cou
 BY_PLACE = SILK | {getattr(board_rules_pb2, f'DRCET_{x}') for x in (
     'CLEARANCE', 'COPPER_OUTSIDE_BOARD', 'CREEPAGE', 'DRILLED_HOLES_COLOCATED', 'DRILLED_HOLES_TOO_CLOSE', 'EDGE_CLEARANCE', 'HOLE_CLEARANCE', 'ALLOWED_ITEMS',
     'NPTH_IN_COURTYARD', 'PTH_IN_COURTYARD', 'OVERLAPPING_FOOTPRINTS', 'SHORTING_ITEMS', 'SOLDERMASK_BRIDGE', 'TRACKS_CROSSING', 'TEXT_ON_EDGECUTS', 'ASSERTION_FAILURE')}
+COPPER = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('CLEARANCE', 'SHORTING_ITEMS', 'TRACKS_CROSSING', 'HOLE_CLEARANCE', 'DRILLED_HOLES_TOO_CLOSE', 'DRILLED_HOLES_COLOCATED')}  # no part stays for these
 LISTED = 199  # so many of a kind KiCad tells, no more
 STAYS = ('J', 'P', 'CN', 'CON', 'H', 'MH', 'USB', 'SW', 'BT', 'BAT', 'FID', 'LOGO', 'ANT', 'KEY', 'TP')  # not taken by --area alone
 
@@ -241,7 +243,7 @@ def taken_up(board, parts, ids, may_go, nets, poured, area, anew=False):
     """Takes up on the copy what serves nothing but the pads of the parts that move: back to the next branch, pad or zone. What lies wholly outside
     the box round these parts (and `area`) stays, if it leads to anything there, and so does what holds a zone or another part.
     The zones are to be filled again after that. anew: all of the lines that lead to these parts goes there, but for poured nets: what is left would be in the way.
-    Returns ({ids that are gone}, [nets where something stays for that], {ids that would go, but are locked or in a group})"""
+    Returns ({ids that are gone}, [nets where something stays for that], None if nothing was touched, {ids that would go, but are locked or in a group})"""
     api, there = board.api, copper(board.api)
     pads = [(q.at, reach(q.item), on_layers(q.item), q.net, p.item.id.value in ids) for p in board.parts() for q in p.pads if q.net in nets]
     ours = [x for x in there.values() if x.net.name in nets]
@@ -261,6 +263,8 @@ def taken_up(board, parts, ids, may_go, nets, poured, area, anew=False):
     at = {i: (p.x, p.y, p.angle) for i, p in enumerate(parts) if p.id in ids}
     api.remove_items([there[i] for i in whole & may_go])
     gone = whole | hanging(board, ids)
+    if not gone:
+        return set(), None, set()
     far = {i for i in gone if outside(there[i])}
     stays = [(q[0], *q[1:]) for q in pads if not q[-1]]
     far = set().union(*(group for group, marks in pieces([there[i] for i in far], stays) if marks))
@@ -454,6 +458,16 @@ def fresh_errors(now, base, ours):
     return out
 
 
+def shorts(now, owner):
+    """{part's id: [KiCad's error markers]} of `judged`: what its pads touch or are too near to that is not its own. owner: {pad's id: its part's}"""
+    out = collections.defaultdict(list)
+    for (kind, severity, ids, *_), ms in now.items():
+        if kind in COPPER and severity == RuleSeverity.RS_ERROR and len({owner.get(i, i) for i in ids}) > 1:
+            for p in {owner[i] for i in ids if i in owner}:
+                out[p] += ms
+    return out
+
+
 def covered(board, ids):
     """Ids of other parts on whose reference or value one of these lies now"""
     silk = {bt.BL_F_SilkS: 0, bt.BL_B_SilkS: 1}
@@ -511,7 +525,9 @@ def plan(s, a):
             except ValueError as e:  # of boardio and placeio
                 raise Problem(f'nothing placed: {e}') from None
         told[0] = f'plan {number}: {told[0]}, {time.time() - t0:.0f} s'
-        told += [f'{d}/plan.png\n  {made.pop("picture")}', f'The open board is as it was. This plan came from: {shlex.join(["kc", *a.line])}']
+        if drawing := made.pop('picture'):
+            told.append(f'{d}/plan.png\n  {drawing}')
+        told += [f'The open board is as it was. This plan came from: {shlex.join(["kc", *a.line])}']
         if made['parts']:
             told.append('the open board is read-only, in an older format: this plan can go on it only after converting the project for good, which the person '
                         'decides: ask them' if read_only else f'`kc place --apply {number}` puts the parts there, as one undo step; then `kc route`')
@@ -576,8 +592,10 @@ def work(c, a, d):
     refill(api)
     there, base = copper(api), judged(board)
     ours = ids | {q.item.id.value for p in moving for q in p.pads}
+    owner = {q.item.id.value: p.item.id.value for p in moving for q in p.pads}
+    amiss = shorts(base, owner)
     may_go = free(api, nets)
-    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, turns, a.anew, a.at, through, joined, known, clear, lanes)
+    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, turns, a.anew, a.at, through, joined, known, clear, lanes, amiss)
     # What begins from nothing needs the lines out of its way; what is mended keeps those that others use too
     wide, wide_text = set(), None
     if a.unroute and not a.anew:
@@ -586,7 +604,8 @@ def work(c, a, d):
         wide_text = ground()[0]
         api.create_items([there[i] for i in wide])
     removed, holding, fast = taken_up(board, [Part(f) for f in api.get_footprints()], ids, may_go, nets, poured, box, a.anew)
-    refill(api)
+    if holding is not None:
+        refill(api)
     by_net = lambda items: some([f'{n} {k}' for n, k in collections.Counter(there[i].net.name for i in items).most_common()])
     if removed and not a.unroute:
         raise Problem(f'nothing placed: {len(removed)} tracks and vias lead to these parts and to nothing else: {by_net(removed)}. With --unroute the plan takes them up; '
@@ -606,6 +625,8 @@ def work(c, a, d):
         with open(f'{d}/{name}', 'w') as f:
             f.write(words)
     was = {i: (p.x, p.y, p.angle) for i, p in enumerate(parts) if p.id in ids}
+    amiss = {p: left for p, ms in amiss.items() if (left := [m for m in ms if not removed & {i.value for i in m.items}])}  # what the plan takes up shorts nothing
+    unwell = {i for i in was if parts[i].id in amiss}
     if bare := collections.Counter(p.drawn for p in parts if p.side not in p.yards and p.pads):
         notes.append(f'{sum(bare.values())} of {len(parts)} parts have no courtyard, so KiCad\'s check is blind to what lies on them. Their room was taken from their ' + ', '.join(f'{k} ({n})' for k, n in bare.most_common()))
     outline = board.outline()
@@ -623,7 +644,10 @@ def work(c, a, d):
     with concurrent.futures.ThreadPoolExecutor(2) as pool:  # some mend what lies there, some begin from nothing
         both = [pool.submit(run, d, n, max(1, min(threads, seeds) * n // seeds), a.seconds, [f'keep={keep}'], name)
                 for n, keep, name in ((mends, 1, 'board'), (seeds - mends, 0, 'bare')) if n]
-        tries = few(sorted((t for x in both for t in x.result()), key=lambda t: float(t[2]['cost'])))
+        tries = sorted((t for x in both for t in x.result()), key=lambda t: float(t[2]['cost']))
+    idle_ = lambda places: not any(shifted(was[i], to) for i, to in places.items())
+    tries = few(list({(t[2]['kept'], *((i, *(round(v, 3) for v in to[:3])) for i, to in sorted(t[1].items()))): t for t in tries[::-1]}.values())[::-1])
+    tries.sort(key=lambda t: t[2]['kept'] == '1' and idle_(t[1]))  # one that found nothing better than what is there comes last: it is routed with that
 
     for _, places, _ in tries:  # the point that stays, stays to the nanometre
         for i, (x, y, angle, *more) in places.items():
@@ -647,7 +671,7 @@ def work(c, a, d):
         """Routes these, side by side: a line in each of the lists above"""
         n, coppers = len(texts), []
         for places, bare in places_:
-            g, wrong, paste = stand(places, bare)
+            g, wrong, paste = (set(), [], []) if places is was and not texts and holding is None else stand(places, bare)  # so it stands already
             gone.append(g)
             solder.append(paste)
             fresh.append([m for m in wrong if m.error_type not in SILK])
@@ -665,8 +689,25 @@ def work(c, a, d):
                         else:
                             all_[x.net.name][1] += x.length() / MM
                 laid.append((*map(sum, zip([0, 0, 0], *all_.values())), all_))
-    judge(([] if outside else [(was, False)]) + [(t[1], t[2]['kept'] == '0') for t in tries])
-    before = 0 if outside else 1
+    def as_it_was():
+        for x in (texts, fresh, solder, gone, laid, ways):
+            x.append(x[0])
+    if unwell and unwell == set(was) and not outside and all(t[2]['lying'] != '0' for t in tries):  # no better place for any
+        tries = [(None, {i: (*was[i], '-', *x[4:]) for i, x in tries[0][1].items()}, {**tries[0][2], 'kept': '1', 'crossings': old_['crossings']})]
+    before, still = 0 if outside else 1, not outside and tries[-1][2]['kept'] == '1' and idle_(tries[-1][1])
+    others = tries[:-1] if still else tries
+    if still and not others:
+        judge([(was, False)])
+    elif still and not unwell and not any(t[2]['kept'] == '1' for t in others):
+        judge([(was, False)])
+        if not laid[0][0] and not solder[0] and all(float(t[2]['cost']) > MUCH * float(old_['cost']) for t in others):
+            tries, others = tries[-1:], []  # places from nothing would count only if lines stayed open
+        if others:
+            judge([(t[1], True) for t in others])
+    else:
+        judge([(was, False)] * before + [(t[1], t[2]['kept'] == '0') for t in others])
+    if still:
+        as_it_was()
     first = laid[0] if before else None
     # What the router can't know: lines that go on through parts not there yet, and what lies too far from its pin
     unseen = lambda places, ways: sum(tree(parts, group, places) for group in through) + LONG * sum(x[3] for x in far_along(parts, places, places, told, ways)) + (0 if first and not a.anew else STEEP * sum(over for i, _, over in too_far(parts, places, told) if places[i][3] in ('-', 'single')))
@@ -694,19 +735,27 @@ def work(c, a, d):
                     return 0  # farther from its pin: whatever the lines save, nobody wants that
                 sum_ += 2 * (far[0] - far[1])
             return sum_
-        good = {i: better(i, to) for i in to if shifted(was[i], to[i]) and i not in asked | must}  # what was asked for has nothing to prove
         lying = set(tries[k][2]['lying'].split()[1:])
+        well = must | {i for i in unwell if parts[i].ref.replace(' ', '_') not in lying}
+        good = {i: better(i, to) for i in to if shifted(was[i], to[i]) and i not in asked | well}  # what was asked for has nothing to prove, nor what lay on copper of others
         sorry = {i for i in good if good[i] < EARNS or not shifted(was[i], to[i], HAIR) or parts[i].ref.replace(' ', '_') in lying}
         if not sorry and (laid[k + 1][0], laid[k + 1][1] + VIA * laid[k + 1][2]) > (first[0], (1 + SAME) * (first[1] + VIA * first[2])):  # each good for itself, but not together
             sorry = set(sorted(good, key=good.get)[:(len(good) + 1) // 2])
         ties = tied(parts, was, to)
         together = {i: bound(ties, {i}) for i in sorry}  # one that makes room for others is worth what they gain
         sorry = {i for i in sorry if parts[i].ref.replace(' ', '_') in lying or len(together[i]) < 2 or sum(good.get(j, EARNS) for j in together[i]) < EARNS * len(together[i])}
-        sorry = {i for i in sorry if not together[i] & must}
+        sorry = {i for i in sorry if not together[i] & well}
         gone_back = bound(ties, sorry)
         if not gone_back:
             break
         back = {i: (*was[i], '-', *x[4:]) if i in gone_back else x for i, x in to.items()}
+        if idle_(back):
+            tries.append((None, back, {**tries[k][2], 'crossings': old_['crossings'], 'lying': '0'}))
+            from_, k = k, len(tries) - 1
+            as_it_was()
+            if rank(k)[:3] <= rank(from_)[:3]:
+                idle.add(from_)
+            continue
         with open(f'{d}/board', 'w') as f:  # for its figures
             f.writelines(' '.join([*w[:4], *map(str, back[int(w[1])][:3]), *w[7:]]) + '\n' if (w := line.split())[0] == 'part' and int(w[1]) in back else line for line in eased.splitlines(True))
         lying = [x for x in tries[k][2]['lying'].split()[1:] if x in {parts[i].ref.replace(' ', '_') for i, to in back.items() if shifted(was[i], to)}]
@@ -724,27 +773,30 @@ def work(c, a, d):
     best += before
     moved_ = {i for i, to in places.items() if shifted(was[i], to)}
     ids = {parts[i].id for i in moved_}
-    stand(was)
-    drawn(c, [], [], (), f'{d}/before', marked([Part(f) for f in api.get_footprints()], ids))
-    removed, _, runs = stand(places, figures['kept'] == '0')
-    letters, crowded = lettered(board, ids)
-    refill(api)
-    after = judged(board)
-    wrong = fresh_errors(after, base, ours)
-    api.save()
-    result = f'{d}/result{best}'
-    proof = lay(api, result, texts[best][1], 'Tracks as a proof')
-    open_ = ratsnest(api)
-    footprints = [Part(f) for f in api.get_footprints()]
-    drawn(c, proof, open_, nets, f'{d}/after', marked(footprints, ids))
-    for i in moved_:  # with the pins they belong to, and the chips if these are no larger than a hand's breadth on the screen
-        for j, k in ([told[i].pin or told[i].asked] if i in told and (told[i].pin or told[i].asked) else nearest(parts, i, places)):
-            x, y = pad_at(parts, j, k, places)
-            chip = on_board(next(p for p in footprints if p.id == parts[j].id), board.outline())
-            boxes += [((x, y, x, y), parts[i].id)] + [(chip, parts[i].id)] * bool(chip and max(chip[2] - chip[0], chip[3] - chip[1]) < WIDEST)
-    area, scale, beside = side_by_side([f'{d}/before.pdf', f'{d}/after.pdf'], widened(([b for b, i in boxes if i in ids] or [b for b, _ in boxes]) + [b for p in footprints if p.id in ids and (b := on_board(p, board.outline()))], ROUND), 1600, f'{d}/plan.png')
-    drawing = 'as it is {}, the plan {}, both x {:.2f}..{:.2f}, y {:.2f}..{:.2f} mm, {:.1f} pixels per mm. The parts that move are green, on the back violet, the others grey. New: '.format(
-        *(('left', 'right') if beside else ('above', 'below')), area[0], area[2], area[1], area[3], scale) + what_is_new(api, proof, any(e.net.name in nets for e in open_))
+    if moved_:
+        stand(was)
+        drawn(c, [], [], (), f'{d}/before', marked([Part(f) for f in api.get_footprints()], ids))
+        removed, _, runs = stand(places, figures['kept'] == '0')
+        letters, crowded = lettered(board, ids)
+        refill(api)
+        after = judged(board)
+        wrong = fresh_errors(after, base, ours)
+        api.save()
+        result = f'{d}/result{best}'
+        proof = lay(api, result, texts[best][1], 'Tracks as a proof')
+        open_ = ratsnest(api)
+        footprints = [Part(f) for f in api.get_footprints()]
+        drawn(c, proof, open_, nets, f'{d}/after', marked(footprints, ids))
+        for i in moved_:  # with the pins they belong to, and the chips if these are no larger than a hand's breadth on the screen
+            for j, k in ([told[i].pin or told[i].asked] if i in told and (told[i].pin or told[i].asked) else nearest(parts, i, places)):
+                x, y = pad_at(parts, j, k, places)
+                chip = on_board(next(p for p in footprints if p.id == parts[j].id), board.outline())
+                boxes += [((x, y, x, y), parts[i].id)] + [(chip, parts[i].id)] * bool(chip and max(chip[2] - chip[0], chip[3] - chip[1]) < WIDEST)
+        area, scale, beside = side_by_side([f'{d}/before.pdf', f'{d}/after.pdf'], widened(([b for b, i in boxes if i in ids] or [b for b, _ in boxes]) + [b for p in footprints if p.id in ids and (b := on_board(p, board.outline()))], ROUND), 1600, f'{d}/plan.png')
+        drawing = 'as it is {}, the plan {}, both x {:.2f}..{:.2f}, y {:.2f}..{:.2f} mm, {:.1f} pixels per mm. The parts that move are green, on the back violet, the others grey. New: '.format(
+            *(('left', 'right') if beside else ('above', 'below')), area[0], area[2], area[1], area[3], scale) + what_is_new(api, proof, any(e.net.name in nets for e in open_))
+    else:  # nothing to show or to lay
+        removed, runs, letters, crowded, wrong, after, drawing, footprints = set(), solder[best], {}, [], [], base, None, parts
     left = {n: v[0] for n, v in laid[best][3].items() if v[0]}
 
     # In words
@@ -753,8 +805,10 @@ def work(c, a, d):
     say = lambda r: f'{r[0]} open, {r[1]:.0f} mm, {r[2]} vias'
     if first:
         cost, now = (x[1] + VIA * x[2] for x in (laid[best], first))
-        if not moved_:
+        if not moved_ and not unwell:
             lines[0] = f'NOTHING TO GAIN: all parts are best where they are. {lines[0]}'
+        elif unwell:
+            pass  # that they lie on copper of others is no measure
         elif laid[best][0] > first[0] or laid[best][0] == first[0] and cost > (1 + SAME) * now:
             lines[0] = f'AS IT LIES IS BETTER by what the router says. {lines[0]}'
         elif laid[best][0] == first[0] and cost > (1 - SAME) * now:
@@ -824,6 +878,14 @@ def work(c, a, d):
     lines += each_moved(parts, places, why)
     lines += notes + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told, ways[best])
     ref_ = {p.id: p.ref for p in parts}
+    if amiss:
+        on = {i: f'{"via" if isinstance(x, Via) else "track"} {x.net.name}' for i, x in there.items()} | {q.item.id.value: f'pad {q}' for p in every for q in p.pads}
+        ended = shorts(after, owner)
+        for i in sorted(unwell, key=lambda i: natural(parts[i].ref), reverse=True):
+            p = parts[i].id
+            what = some([f'{x},' for x in sorted({on.get(x.value, 'a drawing or hole') for m in amiss[p] for x in m.items if owner.get(x.value) != p}, key=natural)], 6).rstrip(',')
+            lines.insert(0, f'{parts[i].ref} LIES ON COPPER OF OTHERS NOW OR TOO NEAR TO IT, {len(amiss[p])} error{"s" * (len(amiss[p]) > 1)} in the rule check: {what}. '
+                         + ('The plan ends that' if p not in ended else f'NO FREE PLACE FOUND for it: `pcb.room_for({parts[i].ref!r}, near=...)` looks farther, or take those tracks up'))
     if labels := sorted((ref_[i] for i in letters if i not in ids), key=natural):
         lines.append(f'the texts of {some(labels)} go aside, as a part comes to lie there')
     heads = belonging(parts, moved_, places, told)
