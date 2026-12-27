@@ -85,6 +85,8 @@
   (`Room.upset`). `agent-loop/routing/test_room.py` compares both with the DRC.
   Overlaps and `near=` of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
+  A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
+  (their link to the symbols is lost), unless `--anew` or `--by-reference`.
   `kc update` (`update.py`) asks KiCad twice: a dry run for what would change, then an edit with the parts named that do. Whose update changes nets
   the answer does not say if no pin of it moves: more dry runs, one for each library symbol, find that out (`changing_nets`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id

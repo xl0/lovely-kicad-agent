@@ -579,6 +579,13 @@ with pcb.edit('Hide all') as e:
     for p in pcb.parts(): e.text(p.ref, visible=False)
 '''
 CROWD = "with pcb.edit('Crowd R8') as e: e.move('R8', by=(0.8, 0))"  # onto a track: a clearance error, so a marker
+# a footprint whose link to its symbol is gone: another id at the end of the path
+LOSE_LINK = '''
+with pcb.edit('Link') as e:
+    part = next(p for p in pcb.parts() if p.ref == 'R5')
+    part.item.proto.symbol_path.path[-1].value = '00000000-0000-0000-0000-000000000001'
+    e.update(part.item)
+'''
 BAD_FOOTPRINT = '''
 with sch.edit('A footprint nobody has', sheet=1) as e:
     r = e.place('Device:R', at=(254, 177.8), value='1K', footprint='NoSuchLibrary:R_0603')
@@ -1466,6 +1473,11 @@ def headless(out):
         run.says('so is it when done', run.kc('sync', code=1).splitlines()[-1], 'NOT DONE', f'{ref}: ')
         run.kc('py', stdin=f"with sch.edit('Not that', sheet=1) as e: e.remove('{ref}')")
         run.check('and when it is gone, all is well', 'NOT DONE' not in (r := run.kc('sync')), r)
+        run.kc('py', stdin=LOSE_LINK)
+        r = run.kc('sync', code=1)
+        run.says('a footprint that lost its symbol is not thrown away and added anew unasked', r, 'nothing changed', 'R5', '--by-reference', '--anew')
+        run.says('by reference it is linked again', run.kc('sync', '--by-reference'), 'R5')
+        run.check('and stays so', 'LINK LOST' not in (r := run.kc('sync', '--dry')) and 'R5' not in r, r)
         run.kc('py', stdin=ORDER_NUMBER)
         r = run.kc('export', 'gerbers', 'pos', 'bom', 'pdf', '-o', f'{out}/hand')
         drill = text(f'{out}/hand/gerbers/pic_programmer-PTH.drl')

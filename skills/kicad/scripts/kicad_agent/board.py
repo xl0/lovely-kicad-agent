@@ -364,10 +364,14 @@ class Board(Document):
                 found.append(p.ref)
         return found
 
-    def sync(self, dry_run=False, by_reference=False, verbose=False):
+    def sync(self, dry_run=False, by_reference=False, verbose=False, anew=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
         footprints' references; what it could not do, one line each, or [] if it all went through). What KiCad reports of the parts
-        it adds (fields, pins, metadata) is counted in one line, unless `verbose`: what it does to parts that were there stays in full."""
+        it adds (fields, pins, metadata) is counted in one line, unless `verbose`: what it does to parts that were there stays in full.
+        Nothing is done if footprints would be deleted and added anew with the same reference and footprint, unless `anew`."""
+        unlinked = 'LINK LOST: '
+        if not (dry_run or by_reference or anew) and (first := self.sync(dry_run=True)[0][:1]) and first[0].startswith(unlinked):
+            raise Problem('nothing changed. ' + first[0])
         if not dry_run:
             self.writable()
         parts = self.parts()
@@ -406,6 +410,11 @@ class Board(Document):
             lines.append(f'WARNING: {result.copper_net_lost_count} of them have NO NET now: give them one, `e.assign(pcb.no_net(), NET)`, or remove them')
         if result.commit_id.value:
             self.session.steps.add(self, result.commit_id.value, 'Update Netlist')
+        removed = {m[1] for l in lines if (m := re.match(r'Removed? unused footprint (\S+)\.$', l))}
+        there = {(p.ref, p.lib) for p in parts}
+        if same := sorted({m[1] for l in lines if (m := re.match(r"Add(?:ed)? (\S+) \(footprint '(.*)'\)", l)) and m[1] in removed and (m[1], m[2]) in there}, key=natural):
+            if dry_run and not by_reference:
+                lines.insert(0, f'{unlinked}{" ".join(same[:20])}' + f' and {len(same) - 20} more' * (len(same) > 20) + ' would be deleted and added anew, beside the board, though reference and footprint stay the same. `kc sync --by-reference` keeps them where they are and links them again; `--anew` if they are other parts')
         failed = [f'{m[1]}: {m[2]}' for l in lines if (m := re.match(r'Cannot add (\S+) \((.*)\)\.?$', l))]
         return lines, sorted({p.ref for p in self.parts()} - before, key=natural), failed
 
