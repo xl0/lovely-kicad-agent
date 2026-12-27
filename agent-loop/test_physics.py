@@ -469,6 +469,14 @@ def review_z():
             within(f'pair of widths {w1} and {w2}', np.median([x.v for x in zs]), np.median([x.err for x in zs]), z)
         else:
             check(f'pair of widths {w1} and {w2}', False, 'not checked')
+    # a clock among pairs held to 85 Ω is pointed out; at 100 Ω, or alone, it is not
+    pair = lambda name, y: [{'net': name + end, 'layer': 'F.Cu', 'w': 0.1, 'a': [0, y + side], 'b': [4, y + side]} for end, side in (('_P', 0), ('_N', 0.25))]
+    ground = [{'net': 'GND', 'layer': 'In1.Cu', 'outline': rect(-5, -10, 20, 10), 'holes': []}]
+    for data, z, told in ((['D'], 85, True), (['D'], 100, False), ([], 85, False)):
+        d = dump([('cu', 'F.Cu', T), ('d', H, ER), ('cu', 'In1.Cu', 0.0152), ('d', 1.0, ER), ('cu', 'B.Cu', T)],
+                 [t for i, name in enumerate(['REFCLK', *data]) for t in pair(name, 2 * i)], ground)
+        said = report.text(impedance.check(d, wanted=[f'100ohm={z}d'], jobs=JOBS), d, 10, False, False, None)
+        check(f'the clock hint at {z} Ω with {len(data)} data pairs', ('REFCLK is held to' in said) == told, said[:600])
     # far-end crosstalk: the linear estimate holds while the modes drift apart less than the rise; beyond, it says so
     # (the review's simulation: 0.231 of the step at 100 mm and 150 ps, 0.50 at 300 mm and 50 ps; Kf -0.3374 ps/mm)
     x = {'fext': 0.3374 * 100, 'length': 100, 'spacing': 0.1, 'kb': 0.097, 'next': 0.097, 'at': {'at': [0, 0]}, 'layer': 'F.Cu', 'pair': None,

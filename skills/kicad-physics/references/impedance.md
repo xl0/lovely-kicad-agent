@@ -52,6 +52,8 @@ Targets, in this order: `--target` (given), a tuning profile of the net's class 
 `+`/`-`) and is walked along its positive net. Of unequal widths it is checked all the same: the differential impedance is
 that seen by a differential current (Z11 + Z22 − 2 Z12 of the modal impedance matrix), equal to 2 × Zodd when the widths
 are equal.
+A pair named like a clock (`CLK`, `CK_`) that is held to less than 95 Ω with other pairs gets a hint: it has their class's figure, and a
+PCIe reference clock, for one, is often wanted at 100 Ω. What the chip's guide says holds.
 
 ## How exact
 

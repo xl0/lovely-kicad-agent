@@ -1,4 +1,5 @@
 """What `kp impedance` says: what was assumed, then the problems worst first, each with where, wanted and actual, and the mend."""
+import re
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -376,6 +377,14 @@ def text(r, d, tol, given_stackup, show_all, picture):
     assumed.append('all other copper is AC ground, neighbours quiet; 2D cross-sections (not at bends, pads, vias)')
     assumed.append(f'a return via belongs within {REACH:g} mm of a layer change; near-end crosstalk is named above {100 * NEXT_LIMIT:g} %')
     lines.append('ASSUMED (nobody said): ' + '; '.join(assumed))
+    # a clock among data pairs: it takes their class and their figure, and a PCIe reference clock wants another
+    asked = {short(n): t[0] for n, t in tg.items() if t[1] == 'd' and t[0] and (p := pair_of(n)) and p[1]}
+    for z in sorted(set(asked.values())):
+        beside = [n for n, asks in asked.items() if asks == z]
+        clocks = sorted(re.sub(r'(_P|P|\+)$', '', n) for n in beside if re.search(r'CLK|(^|_)CK([_PN+]|\d|$)', n, re.I))
+        if z < 95 and clocks and len(clocks) < len(beside):
+            lines.append(f"Hint, no fault: {names(clocks)} {'is' if len(clocks) == 1 else 'are'} held to {z:g} Ω like the data pairs: guides "
+                         'often want 100 Ω for a clock; look into the chip\'s')
     found, off = findings(r, d, tol), off_target(r, d, tol, show_all)
     zs = defaultdict(list)
     for s in r['samples']:

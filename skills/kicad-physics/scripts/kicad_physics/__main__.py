@@ -118,7 +118,7 @@ def main():
     out = a.out or os.path.join(work, f"impedance-{d['board'].rsplit('.', 1)[0]}.png")
     text = report.text(r, d, a.tol, a.fab_stackup, a.all, out if r['targets'] else None)
     if r['targets']:
-        head = [text.splitlines()[0]] + [l for l in text.splitlines() if l.startswith(('ASSUMED', 'Target', 'On target'))]
+        head = [text.splitlines()[0]] + [l for l in text.splitlines() if l.startswith(('ASSUMED', 'Hint', 'Target', 'On target'))]
         picture.draw(r, d, a.tol, head, r['shown'], out)
     print(text)
 
