@@ -1043,11 +1043,8 @@ def anew_is_quiet(bed, run):
         between()
         return told + run.kc('start', '--window')
 
-    for editor in 'PCB', 'Schematic':  # the person quits the bed's own KiCad, which on its first run does not end on TERM
-        with contextlib.suppress(SystemExit):
-            bed.key('ctrl+q', editor)
-        time.sleep(0.3)
-    bed.wait(lambda: not os.path.exists(f'{bed.dir}/tmp/kicad/api.sock'), 'that KiCad to quit', 30)
+    # The bed's own KiCad is a child of this process, which does not ask how it ended: it stays as a zombie
+    run.says('a KiCad whose parent does not collect it has ended, too', run.kc('stop', '--asked'), 'left by a KiCad that is gone')
     run.kc('start', '--window')
     run.kc('parts', 'C6')
     run.kc('save', '--asked')

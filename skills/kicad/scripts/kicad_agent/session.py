@@ -407,6 +407,17 @@ def start(project=None, window=False):
     return session
 
 
+def ended(pid):
+    """Whether a process is gone or a zombie: that is dead and has given everything back, and only its number stays until the program that
+    started it asks how it ended, which some never do."""
+    try:
+        with open(f'/proc/{pid}/stat') as f:
+            fields = f.read().rpartition(')')[2].split()
+    except OSError:
+        return True
+    return fields[0] == 'Z' and int(fields[17]) <= 1  # its other threads may still be ending, with its locks
+
+
 STOPPED = set()  # the sockets of the KiCads that this process has told to end
 
 
@@ -432,14 +443,14 @@ def stop(project=None, discard=False, asked=False):
             session.client.get_open_documents(kind)
             session.client.close_editor(EDITOR[kind], force=discard)
     end = time.time() + 3
-    while os.path.exists(f'/proc/{pid}') and time.time() < end:
+    while not ended(pid) and time.time() < end:
         time.sleep(0.1)
-    if os.path.exists(f'/proc/{pid}'):
+    if not ended(pid):
         os.kill(pid, signal.SIGTERM)  # the project manager has no way to end it from outside
         end = time.time() + 15
-        while os.path.exists(f'/proc/{pid}') and time.time() < end:
+        while not ended(pid) and time.time() < end:
             time.sleep(0.1)
-        if os.path.exists(f'/proc/{pid}'):
+        if not ended(pid):
             raise Problem(f'KiCad (process {pid}) is still there 15 s after TERM: the person closes it')
     try:
         print(clear_locks(session.project) or 'KiCad ended')
