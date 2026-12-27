@@ -1326,6 +1326,47 @@ class BoardEdit(Edit):
             self.delete(i)
         self.changes.append(f'- {len(items)} tracks and vias of {n.name}')
 
+    def _copper(self, nets):
+        """Tracks and vias, all that have a net or those of `nets` (names, globs)"""
+        copper = [i for i in (*self._tracks, *self.document.api.get_vias()) if i.net.name]
+        if nets is None:
+            return copper
+        known, wanted = {i.net.name for i in copper}, set()
+        for w in [nets] if isinstance(nets, str) else nets:
+            wanted |= set(fnmatch.filter(known, w)) or {match_net(w, known)}
+        return [i for i in copper if i.net.name in wanted]
+
+    def remove_double(self, nets=None, area=None, dry=False):
+        """Removes tracks that lie wholly in another one of the same net and layer, and vias that lie on another of their net: what they join, that one
+        joins too. Of two alike one stays. nets, area, dry: as in `remove_loose`. Locked ones stay, and arcs"""
+        from .boardio import distance
+        self._check()
+        copper, cells, gone = self._copper(nets), collections.defaultdict(list), {}
+        both = lambda t: (mm(t.start), mm(t.end))
+        inside = lambda p: not area or min(area[0], area[2]) <= p[0] <= max(area[0], area[2]) and min(area[1], area[3]) <= p[1] <= max(area[1], area[3])
+        tracks = sorted((t for t in copper if isinstance(t, Track)), key=lambda t: (not t.locked, -t.width, -math.dist(*both(t))))
+        for t in tracks:  # the widest and longest first: what one lies in has been before it
+            (a, b), found = both(t), None
+            for o in cells[t.net.name, t.layer, round(a[0]), round(a[1])]:
+                if max(distance(p, *both(o)) for p in (a, b)) <= (o.width - t.width) / 2e6 + 1e-6:
+                    found = o
+                    break
+            if found and not t.locked and inside(a) and inside(b):
+                gone[t.id.value] = t
+                continue
+            n = max(1, math.ceil(math.dist(a, b) * 2))
+            for cell in {(round(a[0] + (b[0] - a[0]) * k / n) + i, round(a[1] + (b[1] - a[1]) * k / n) + j) for k in range(n + 1) for i in (-1, 0, 1) for j in (-1, 0, 1)}:
+                cells[t.net.name, t.layer, *cell].append(t)
+        first = {}
+        for v in sorted((v for v in copper if isinstance(v, Via)), key=lambda v: (not v.locked, -v.diameter)):
+            if first.setdefault((v.net.name, v.position.x, v.position.y, v.drill_diameter, frozenset(on_layers(v))), v) is not v and not v.locked and inside(mm(v.position)):
+                gone[v.id.value] = v
+        count = collections.Counter(i.net.name for i in gone.values())
+        self.changes.append(f'{"would remove" if dry else "-"} {len(gone)} tracks and vias that lie in others of their net' + (': ' + ', '.join(f'{n} {k}' for n, k in count.most_common(8)) if gone else ''))
+        if not dry:
+            for i in gone.values():
+                self.delete(i)
+
     def remove_loose(self, nets=None, area=None, dry=False):
         """Removes tracks and vias that lead nowhere: of all nets or `nets` (names, globs), all over or inside `area` (x1, y1, x2, y2).
         It stops at a pad, a branch, a via in use and a zone. Locked ones stay, and vias in a pad. Tried on a copy first, zones filled:
@@ -1333,13 +1374,7 @@ class BoardEdit(Edit):
         In a block of its own."""
         if self.removed or self.created or self.new:
             raise Problem('`remove_loose` goes first in a block: it is tried on a copy of the board as it was')
-        copper = [i for i in (*self._tracks, *self.document.api.get_vias()) if i.net.name]
-        if nets is not None:
-            known = {i.net.name for i in copper}
-            wanted = set()
-            for w in [nets] if isinstance(nets, str) else nets:
-                wanted |= set(fnmatch.filter(known, w)) or {match_net(w, known)}
-            copper = [i for i in copper if i.net.name in wanted]
+        copper = self._copper(nets)
         pads = [(q.at, reach(q.item), q.net, on_layers(q.item)) for p in self._every for q in p.pads if q.net]
         with self.document.fills.outlines():
             zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
@@ -1544,9 +1579,23 @@ class BoardEdit(Edit):
             self.changes.append(f'  removed with {ref}: {counted(items)} of {net}' if stubs else
                                 f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
         self._judged()
+        self._each_once()
         self._too_near()
         for part in self._flips:
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
+
+    def _each_once(self):
+        """Leaves out new tracks and vias that lie there already"""
+        from .boardio import once
+        copper = lambda i: isinstance(i, (Track, ArcTrack, Via))
+        if new := [i for _, i in self.created if copper(i)]:
+            changed = {i.id.value for _, i in (*self.updated.values(), *self.touched.values())} | set(self.removed)
+            there = [i for i in (*self.document.api.get_tracks(), *self.document.api.get_vias()) if i.id.value not in changed]
+            there += [i for _, i in (*self.updated.values(), *self.new.values()) if copper(i)]
+            kept = {id(i) for i in once(new, there)}
+            if len(kept) < len(new):
+                self.created = [(s, i) for s, i in self.created if not copper(i) or id(i) in kept]
+                self.changes.append(f'  {len(new) - len(kept)} of the new tracks and vias lie there already, as wide or wider: not laid again')
 
     def _too_near(self):
         """Tells what the new tracks and vias come too near to, and what new keep-outs, edges and places of parts do"""

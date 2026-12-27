@@ -114,6 +114,25 @@ class Rules:
                     self.unheeded.append(f'{u.rule or "a rule without a name"} ({kind.lower()}, does not allow {v:g} mm)')
 
 
+def alike(x):
+    """The same for two tracks or vias of a net that lie at one place, however wide each is"""
+    at = lambda p: (p.x, p.y)
+    return (x.net.name, *at(x.position)) if isinstance(x, Via) else (x.net.name, x.layer, *sorted((at(x.start), at(x.end))), *([at(x.mid)] if hasattr(x, 'mid') else []))
+
+
+def once(items, there=()):
+    """These tracks and vias without those that have their like, as wide or wider, among `there` or the ones before them: KiCad takes any number at
+    one place, and no rule check tells"""
+    size, widest, out = lambda x: x.diameter if isinstance(x, Via) else x.width, {}, []
+    for x in there:
+        widest[alike(x)] = max(size(x), widest.get(alike(x), 0))
+    for x in items:
+        if size(x) > widest.get(alike(x), 0):
+            widest[alike(x)] = size(x)
+            out.append(x)
+    return out
+
+
 def ratsnest(board, nets=()):
     command = board_routing_pb2.GetRatsnest(board=board.document)
     for net in nets:
@@ -204,6 +223,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     and of a net only the pieces that reach in there. as_net: {id of a pad: the number it goes by}, one of no net of the board: `kc route --swap` tells
     the router who may end there."""
     tracks, vias = ([x for x in items if x.id.value not in gone] for items in (board.get_tracks(), board.get_vias()))
+    tracks, vias = once(sorted(tracks, key=lambda t: -t.width)), once(vias)
     layers = [x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')]
     layers.sort(key=lambda x: (x == bt.BL_B_Cu, x))
     names = [bt.BoardLayer.Name(x)[3:-3] for x in layers]
@@ -827,7 +847,7 @@ def as_laid(board, names, head):
                 out[v.net.name].append(f'2 {a[0]} {a[1]} 0 {a[0]} {a[1]} {len(index) - 1}')
             else:
                 strange.add(v.net.name)
-    return [(net, x) for net, xs in out.items() if net not in strange for x in xs]
+    return [(net, x) for net, xs in out.items() if net not in strange for x in dict.fromkeys(xs)]
 
 
 def spokes(pad, joined, net, at):
@@ -864,7 +884,7 @@ def lay(board, result, names, message='Route', gone=()):
         items = [x for x in items if same(x) not in there]
         if old := [x for x in old if same(x) not in new]:
             board.remove_items(old)
-    if items:
+    if items := once(items, [x for x in (*board.get_tracks(), *board.get_vias())]):
         board.create_items(items)
     board.push_commit(commit, message)
     refill(board)

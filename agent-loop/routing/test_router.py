@@ -9,6 +9,7 @@ paste: a via's hole stays off a pad with solder paste, if there is room; if not,
 swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
 bundle: lines side by side in a given order, where the shortest way of one would close in its neighbour.
 far: a line that goes many times its straight way is left open, what else its net has stays.
+twice: what a net has, thin pieces too that its own width does not reach, is not written once more by the next runs.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
 import os
@@ -149,6 +150,25 @@ def detours():
               (not still or max(float(w[k]) for w in one for k in (4, 6)) < 20 and one and float(found[0][2]) > 40), (found, one[:3]))
 
 
+def nothing_twice():
+    """Runs one after the other, each with what the ones before have laid"""
+    # A net of 0.8 mm with a thin piece in a lane that is too narrow for more, out of which two other pads are to be reached; and one line of another net each time
+    walls = [f'obs 0 1 b 0 0.1 2 3 {y} 6.5 {y}' for y in (4.6, 5.4)] + ['obs 0 1 b 0 0.1 2 3 4.6 3 5.4']
+    top = [line.replace('class 0 0.2', 'class 0 0.8').replace('class 1 0.1', 'class 1 0.4') for line in head(20, 1)] + ['class 2 0.2 0.6 0.3', *(f'clr {a} 2 0.2 0.2 0.2 0.2' for a in range(3))]
+    have, found = [(1, 0.4, (4.03, 5.02), (5, 5))], []
+    ends = lambda p: (p[0], *sorted(p[2:]))
+    for k in range(6):
+        lines = [*top, *walls, 'net 1 0 WIDE', 'net 2 2 OTHER', *(pad(1, c, *at) for c, at in ((8, (15, 5)), (9, (15, 9))) if not k), pad(2, 1, 3 + 2 * k, 15), pad(2, 2, 3 + 2 * k, 18)]
+        for n, w, a, b in have:
+            lines += [f'obs {n} 1 b 0 {w / 2} 2 {a[0]} {a[1]} {b[0]} {b[1]}', *(f'term {n} 5 1 {x} {y} 0' for x, y in (a, b) if n == 1)]
+        code, _, result, _ = run(lines, 'seconds=1', 'tidy=0.5')
+        new = [(int(w[1]), float(w[3]), (float(w[4]), float(w[5])), (float(w[6]), float(w[7]))) for w in result if w[0] == 'track']
+        found.append((code, sum(w[0] == 'open' for w in result), len(new) - len({ends(p) for p in new}), len({ends(p) for p in new} & {ends(p) for p in have}), sum(p[0] == 1 for p in new)))
+        have += new
+    check('a net with a piece that its own width does not reach: joined, and nothing is written twice', found[0][:4] == (0, 0, 0, 0) and found[0][4] > 1, f'{found[0]}')
+    check('  nor again by the next runs, which lay other lines', all(f == (0, 0, 0, 0, 0) for f in found[1:]), f'exit code, open, alike, there already, of this net: {found[1:]}')
+
+
 def in_time():
     size, nets = 150, range(1, 25)
     lines = [*head(size, 6), *(f'net {n} 0 N{n}' for n in nets)]
@@ -174,6 +194,7 @@ swapped()
 laid_already()
 side_by_side()
 detours()
+nothing_twice()
 in_time()
 print(f'{failed} failed')
 sys.exit(bool(failed))

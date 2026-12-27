@@ -49,6 +49,36 @@ for v in pcb.api.get_vias():
     if v.id.value in ids:
         v.position = v.position + type(v.position).from_xy(round(float(by) * 1e6), 0)
         pcb.api.update_items([v])'''
+ALIKE = '''
+from kicad_agent.boardio import alike
+all_ = [alike(x) for x in (*pcb.api.get_tracks(), *pcb.api.get_vias())]
+print(len(all_) - len(set(all_)))'''
+TWICE = '''
+with pcb.edit('Twice') as e:
+    e.track((20, 45), (25, 45), net='N0', width=0.2)
+with pcb.edit('Twice') as e:
+    e.track((25, 45), (20, 45), net='N0', width=0.2)
+    e.track((25, 45), (25, 47), net='N0', width=0.2)'''
+# Three times the same, one that lies in a longer and wider one, a via on another; and one that only overlaps, which stays
+DOUBLED = '''
+from kipy.board_types import Track, Via
+from kicad_agent.boardio import ratsnest
+t = next(t for t in pcb.api.get_tracks() if t.net.name == 'N0' and t.length() > 4e6)
+def like(width, a=0, b=1):
+    x, d = Track(), t.end - t.start
+    x.net, x.layer, x.width = t.net, t.layer, width
+    x.start, x.end = (type(t.start).from_xy(round(t.start.x + d.x * k), round(t.start.y + d.y * k)) for k in (a, b))
+    return x
+v = [Via(), Via()]
+for x in v:
+    x.net, x.position, x.diameter, x.drill_diameter = t.net, t.end, 600000, 300000
+def state():
+    return sorted(e.net.name for e in ratsnest(pcb.api))
+pcb.api.create_items([like(t.width), like(t.width), like(150000, 0.2, 0.6), like(t.width + 100000, 0.5, 1), *v])
+was, n = state(), len(pcb.api.get_tracks())
+with pcb.edit('Clean') as e:
+    e.remove_double()
+print(state() == was, len(pcb.api.get_tracks()) == n - 3)'''
 LOCK = '''
 t = max((t for t in pcb.api.get_tracks() if t.net.name == sys.argv[1]), key=lambda t: t.length())
 t.locked = True
@@ -437,6 +467,28 @@ with pcb.edit('Begun') as e:
     told = re.search(r'1 pairs of lines run over one another .*: D5 on B.Cu (\d+)[\d.]* mm over D6 on In2.Cu', out)
     check('a new line along another one on the next copper layer is told, one across it is not', not code and plan and told and int(told[1]) >= 3 and "D7 on" not in out, out)
     over.kc('stop', '--discard')
+
+    # Ten plans one after the other, all with V, whose thin track lies in a lane too narrow for its 0.8 mm, and which always has a pad that is shut in
+    ring = [((47, 37), (53, 37)), ((53, 37), (53, 43)), ((53, 43), (47, 43)), ((47, 43), (47, 37))]
+    ten = Small('ten', {'V': ((30, 20), (50, 40)), **{f'N{k}': ((10 + 3 * k, 30), (10 + 3 * k, 34)) for k in range(10)}},
+                [*((x, *ends, None) for x in ('F.Cu', 'B.Cu') for ends in (*ring, ((10, 19.4), (16, 19.4)), ((10, 20.6), (16, 20.6)))), ('F.Cu', (11.03, 20.02), (14, 20), 'V')])
+    ten.kc('start', '--convert')
+    alike, open_ = [], []
+    for k in range(10):
+        code, out, plan, d = ten.route('V', f'N{k}', '--width', 'V=0.8', '--seconds', '3', checked=k == 9)
+        assert d, out
+        ten.kc('route', '--apply', os.path.basename(d))
+        alike.append(int(ten.py(ALIKE)))
+        open_.append(plan['open'])
+    check('ten plans one after the other: no piece lies there twice', alike == [0] * 10 and open_ == [1] * 10, f'{alike} {open_}\n{out}')
+    code, out, plan, d = ten.route('N1', 'N2', '--again', '--may-move', 'N3', '--seconds', '3')
+    ten.kc('route', '--apply', os.path.basename(d))
+    check('  nor after --again and --may-move', ten.py(ALIKE) == '0', out)
+    told = ten.py(TWICE)
+    check('an edit lays no track that is there already, and says so', ten.py(ALIKE) == '0' and '1 of the new tracks and vias lie there already' in told, told)
+    told = ten.py(DOUBLED)
+    check('e.remove_double: takes what lies in others, and joins the same as before', ten.py(ALIKE) == '0' and '- 4 tracks and vias that lie in others' in told and told.endswith('True True'), told)
+    ten.kc('stop', '--discard')
 
     # Three layers have a wall between the two pads, the fourth is a plane, though its type is `signal` as KiCad makes them
     plane = Small('plane', dict(A=((20, 20), (40, 20))), [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')], 2, planes={'In2.Cu': 'GND'})

@@ -145,6 +145,8 @@
     Not from the start: that costs the others vias where nothing was wrong.
     `bundle.py` (`--bundle`): lines in the same order at both ends of a bus, laid first and side by side; `sideBySide` in `router.cpp`: each line as close as it
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
+    Equal pieces: KiCad takes any number at one place and no check tells. The router writes necks and last bits to pads once, where a line ends there, and
+    nothing its input has; `boardio.once` does the same for what is read and laid, `BoardEdit._each_once` for edits.
     `--keep-off` puts real rule areas on the copy, so that router, KiCad's pairs and meanders and the rule check all go by them; the plan's edits have none.
     `fanout.py` (`kc fanout`): `plan` with other work on the copy. Pins go by numbers of their own, all at once to a ring round the part on another layer; the
     piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.

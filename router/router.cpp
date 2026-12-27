@@ -80,7 +80,8 @@ typedef uint32_t Cell;   // x + y * nx, and for a state + layer * nxy
 struct Class { double w, via, drill; int neck = -1; vector<double> wide; /* by layer */ vector<int> in; /* by place, the first is itself */
     vector<double> least, most; /* by layer, and last for vias: half the size where it's smallest and largest */
     vector<double> written; /* what is laid: by layer, via, drill. The others say what room it gets, more on borders */ };
-struct Term { int cluster; unsigned layers; double x, y; Poly poly; vector<Cell> cells; double gap = 0, angle = 0; int spokes = 0; bool necked = false; };
+struct Piece { int layer; double width, ax, ay, bx, by; };   // of a track, as it is written
+struct Term { int cluster; unsigned layers; double x, y; Poly poly; vector<Cell> cells; double gap = 0, angle = 0; int spokes = 0; bool necked = false; vector<Piece> neck; };
 struct Pour { int layer, cls, priority; Poly outline; vector<Cell> cells; };
 struct Path { vector<Cell> states; };
 struct Net
@@ -1057,7 +1058,7 @@ int main( int argc, char** argv )
         }
     }
     // Where nets are reached
-    int dead = 0, total = 0; ostringstream necks; necks.precision( 10 );
+    int dead = 0, total = 0;
     struct Copper { int net, layer, cls; double half; Poly line; };   // layer NL: a via
     vector<Copper> lies;   // what the result has, for the ends that leave the grid
     for( bool again : { false, true } ) for( auto& n : nets )   // twice, as a neck may take the place where another net was to be reached
@@ -1110,7 +1111,7 @@ int main( int argc, char** argv )
                     if( hypot( run.back().first - t.x, run.back().second - t.y ) > 1e-6 ) run.push_back( { t.x, t.y } );
                     lies.push_back( { n.id, l, classes[thin].in[place], narrowOne.wide[l] / 2, run } );
                     for( size_t i = 1; i < run.size(); i++ )
-                        necks << "track " << n.id << " " << layerName[l] << " " << narrowOne.written[l] << " " << run[i - 1].first << " " << run[i - 1].second << " " << run[i].first << " " << run[i].second << "\n";
+                        t.neck.push_back( { l, narrowOne.written[l], run[i - 1].first, run[i - 1].second, run[i].first, run[i].second } );
                     for( int c = 0; c < C; c++ ) for( int there = 0; there < PLACES; there++ )
                     {
                         const Class& other = classes[classes[c].in[there]]; const int here = classes[c].in[onLayer( there, l )];
@@ -1310,20 +1311,26 @@ int main( int argc, char** argv )
     // From here on a via and a bend cost more: in the rounds that only keeps the nets from getting out of each other's way
     P["via"] *= P["neat"]; P["bend"] *= P["calm"]; tolled = true;
     // Each net once more, now that all others are there: shorter, fewer bends
-    // A few at a time: if that cuts a zone worse than before, they go back
+    // A few at a time: if that cuts a zone worse than before, they go back. The zones are filled anew only if one of them got another way, and
+    // once in the end, for themselves: on a large board that takes seconds each time
     auto polish = [&]
     {
-        for( size_t from = 0, step = poured.empty() ? order.size() : 6; from < order.size(); from += step )
+        vector<int> those; for( int i : order ) if( nets[i].pours.empty() && nets[i].touched ) those.push_back( i );
+        const size_t step = poured.empty() ? those.size() + 1 : 6;
+        for( size_t from = 0; from < those.size() + step && now() < end; from += step )
         {
-            vector<int> some( order.begin() + from, order.begin() + min( from + step, order.size() ) );
+            const bool last = from >= those.size(); if( last && poured.empty() ) break;
+            vector<int> some( those.begin() + min( from, those.size() ), those.begin() + min( from + step, those.size() ) );
             map<int, pair<vector<Path>, int>> old; int openBefore = openNow();
             for( int i : some ) old[i] = { nets[i].paths, nets[i].open };
             for( int i : poured ) old[i] = { nets[i].paths, nets[i].open };
             for( int i : some )
             {
-                Net& n = nets[i]; if( !n.pours.empty() || !n.touched ) continue;
-                unmark( n ); route( n, 0, true ); if( n.open > old[i].second ) { n.paths = old[i].first; n.open = old[i].second; } mark( n );
+                Net& n = nets[i]; unmark( n ); route( n, 0, true ); if( n.open > old[i].second ) { n.paths = old[i].first; n.open = old[i].second; } mark( n );
             }
+            auto same = [&]( int i ) { const auto& was = old[i].first; const auto& is = nets[i].paths;
+                return was.size() == is.size() && equal( was.begin(), was.end(), is.begin(), []( const Path& a, const Path& b ) { return a.states == b.states; } ); };
+            if( !last && all_of( some.begin(), some.end(), same ) ) continue;
             anew = true; pourAgain(); anew = false;
             if( int s = starved(); openNow() <= openBefore && s <= thin ) thin = s;
             else
@@ -1410,7 +1417,7 @@ int main( int argc, char** argv )
         {
             loose = P["loose"] && lack();
             shuffle( order.begin(), order.end(), rnd ); stable_partition( order.begin(), order.end(), [&]( int i ) { return nets[i].open > 0; } );
-            long before = better;
+            const long before = better, had = tried;
             for( int k = 0; int i : order )
             {
                 if( now() > until ) break;
@@ -1419,7 +1426,7 @@ int main( int argc, char** argv )
                 if( loose ) if( int o = openNow(); o < bestOpen ) { loose = lack(); bestOpen = o; bestPaths.clear(); for( auto& n : nets ) bestPaths.push_back( { n.paths, n.open } ); }
             }
             if( talk ) cerr << "tidy: " << better << " better of " << tried << ", " << openNow() << " open, " << lengthOf( vias ) << " mm, " << vias << " vias, " << now() << " s\n";
-            if( better == before && !loose && ( openNow() == 0 || P["loose"] ) ) break;
+            if( tried == had || better == before && !loose && ( openNow() == 0 || P["loose"] ) ) break;
         }
         if( P["loose"] && openNow() > bestOpen ) { for( auto& n : nets ) unmark( n ); for( size_t k = 0; k < nets.size(); k++ ) { nets[k].paths = bestPaths[k].first; nets[k].open = bestPaths[k].second; mark( nets[k] ); } }
         stopAt = end;
@@ -1543,26 +1550,46 @@ int main( int argc, char** argv )
         const int c = classes[n.cls].in[place]; lies.push_back( { n.id, l, c, classes[c].wide[l] / 2, { at( S[i] ), at( S[j] ) } } ); i = j;
     }
     ofstream o( argv[2] ); o.precision( 10 );
-    o << crossed.str() << clashes.str() << unfit.str() << tooFar.str() << necks.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
+    o << crossed.str() << clashes.str() << unfit.str() << tooFar.str() << reasons.str(); if( unasked ) o << "unasked " << unasked << "\n";
     o << "summary connections " << total << " open " << openNow() << " rounds " << it << " seconds " << now() << "\n";
+    // Nothing is written twice, nor what the snapshot has of the net at this place, as wide or wider
+    map<array<long long, 6>, double> there; int twice = 0;
+    auto place = []( int net, int l, pair<double, double> a, pair<double, double> b )
+    {
+        auto at = []( pair<double, double> p ) { return pair<long long, long long>{ llround( p.first * 1e4 ), llround( p.second * 1e4 ) }; };
+        auto p = at( a ), q = at( b ); if( q < p ) swap( p, q ); return array<long long, 6>{ net, l, p.first, p.second, q.first, q.second };
+    };
+    for( auto& b : obs ) if( b.net && b.kind != 'v' && b.p.size() == 2 ) for( int l = 0; l < NL; l++ ) if( b.mask >> l & 1 ) { double& r = there[place( b.net, l, b.p[0], b.p[1] )]; r = max( r, b.r ); }
+    auto piece = [&]( const Net& n, const Piece& p )
+    {
+        if( hypot( p.ax - p.bx, p.ay - p.by ) < 1e-6 ) return;
+        double& r = there[place( n.id, p.layer, { p.ax, p.ay }, { p.bx, p.by } )]; if( r > p.width / 2 - 1e-4 ) { twice++; return; }
+        r = p.width / 2; o << "track " << n.id << " " << layerName[p.layer] << " " << p.width << " " << p.ax << " " << p.ay << " " << p.bx << " " << p.by << "\n";
+    };
     for( int i : order )
     {
         Net& n = nets[i]; const Class& c = classes[n.cls]; if( n.open ) { o << "open " << n.id << " " << n.open << ( n.late ? " no-time" : n.hopeless ? " no-way" : " no-room" ); for( Cell s : n.stuck ) o << " " << cx( s % NXY % NX ) << " " << cy( s % NXY / NX ); o << "\n"; }
         set<Cell> vs; map<Cell, pair<double, double>> pin;
         for( auto& t : n.terms ) for( Cell s : t.cells ) pin[s] = { t.x, t.y };
+        // A neck only where a line comes to its end, or that of another piece: every end of copper that is there has one, once for each piece that ends in it.
+        // Written for nothing, they would be there twice as often for the next plan
+        map<Cell, int> met; for( auto& t : n.terms ) if( t.necked ) { auto [f, isNew] = met.insert( { t.cells[0], t.cluster } ); if( f->second != t.cluster ) f->second = -1; }
+        for( auto& p : n.paths ) for( Cell s : p.states ) if( auto f = met.find( s ); f != met.end() ) f->second = -1;
+        for( auto& t : n.terms ) if( t.necked && met[t.cells[0]] == -1 ) for( auto& p : t.neck ) piece( n, p );
+        set<Cell> tailed;
         for( auto& p : n.paths )
         {
             size_t i0 = 0; auto& S = p.states;
             vector<Cell> corners;
             for( size_t j = 0; j < S.size(); j++ ) if( !j || j + 1 == S.size() || (int64_t) S[j + 1] - S[j] != (int64_t) S[j] - S[j - 1] ) corners.push_back( S[j] );
             o << "laid " << n.id << " " << corners.size(); for( Cell s : corners ) o << " " << s % NXY % NX << " " << s % NXY / NX << " " << s / NXY; o << "\n";
-            auto seg = [&]( double ax, double ay, double bx, double by, int l, int place ) { if( hypot( ax - bx, ay - by ) > 1e-6 ) o << "track " << n.id << " " << layerName[l] << " " << classes[c.in[place]].written[l] << " " << ax << " " << ay << " " << bx << " " << by << "\n"; };
+            auto seg = [&]( double ax, double ay, double bx, double by, int l, int place ) { piece( n, { l, classes[c.in[place]].written[l], ax, ay, bx, by } ); };
             // On to the center of the pad, unless that is too close to something: the pad is reached all the same
-            for( Cell e : { S.front(), S.back() } ) if( pin.count( e ) )
+            for( Cell e : { S.front(), S.back() } ) if( pin.count( e ) && !tailed.count( e ) )
                 if( const int place = trackPlace( n.cls, e / NXY, e % NXY ); fits( n, e / NXY, place, pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ) ) )
                 {
                     const int c0 = c.in[place]; lies.push_back( { n.id, (int) ( e / NXY ), c0, classes[c0].wide[e / NXY] / 2, { pin[e], { cx( e % NXY % NX ), cy( e % NXY / NX ) } } } );
-                    seg( pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ), e / NXY, place );
+                    seg( pin[e].first, pin[e].second, cx( e % NXY % NX ), cy( e % NXY / NX ), e / NXY, place ); tailed.insert( e );
                 }
             // The place of a step: that of its ends, or if one is on a border that of the other
             auto placeOf = [&]( size_t j ) { const int l = S[j] / NXY, a = trackPlace( n.cls, l, S[j - 1] % NXY ), b = trackPlace( n.cls, l, S[j] % NXY ); return a == BORDER ? b : a; };
@@ -1576,4 +1603,5 @@ int main( int argc, char** argv )
             }
         }
     }
+    if( twice && talk ) cerr << twice << " pieces not written, as they are there already\n";
 }

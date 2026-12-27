@@ -15,7 +15,7 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 
 from .advice import fills
 from .board import layer_name
-from .boardio import FILLED, MM, PAD, TRACK, Rules, distance, inside, ratsnest, refill, snapshot
+from .boardio import FILLED, MM, PAD, TRACK, Rules, distance, inside, once, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .room import New, Room
 from .route import BETTER, PASTE, SEEDS, VIA, box_of, copper, judged, keep_off, matching, other_of_pair, picture, power_layers, router, wishes, wrong_in
@@ -371,7 +371,7 @@ def fan(c, a, d):
         else:
             laid[p.id] = [f.track(p.net, f.own, max(size(p).opt, size(p).min) / MM, p.at, q.at)]
     if laid:
-        api.create_items([x for items in laid.values() for x in items])
+        api.create_items(once([x for items in laid.values() for x in items], copper(api).values()))
     refill(api)
     if vias:
         moved, lost = f.put_again(vias)

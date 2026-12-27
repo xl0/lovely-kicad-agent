@@ -39,7 +39,7 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
 from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlignment  # noqa: E402
 
 from .board import crossing, layer_name, on_layers, within as in_zone  # noqa: E402
-from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, ratsnest, refill, simple, snapshot  # noqa: E402
+from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, once as each_once, ratsnest, refill, simple, snapshot  # noqa: E402
 from . import advice, bundle  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
@@ -613,7 +613,7 @@ def lay_open(c, a, d):
     gone, laid = loosen(names | of_pairs, within) if a.again else set(), []
     if exchange:
         laid = exchange.paths
-        api.create_items(exchange.items())
+        api.create_items(each_once(exchange.items(), copper(api).values()))
         refill(api)
     if give:
         may = loosen(give)

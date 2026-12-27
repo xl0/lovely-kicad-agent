@@ -21,6 +21,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
                                                     # in_paste=True: under the paste too, for a small QFN with no room between its windows; told: how much of the solder the holes can take
         e.return_vias('CLK*', 'USB_*')              # vias between the planes where these change layers and have none within=1 mm; '*': all but supplies
         e.unroute('SCL')                            # its tracks and vias
+        e.remove_double()                          # tracks that lie wholly in another of their net, vias on vias: no rule check tells of them; nets, area=, dry=
         e.remove_loose(dry=True)                    # alone in its block: tracks and vias that lead nowhere; nets ('USB*'), area=. No pad is parted
         e.remove('TP3', stubs=True)
         e.assign(pcb.no_net(), 'SCL')               # tracks, vias, zones: here those without a net
