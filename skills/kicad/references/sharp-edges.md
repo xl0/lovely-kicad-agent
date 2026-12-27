@@ -31,3 +31,18 @@ An object that one block has used is refused by the next: it doesn't show what i
 
 **A project in an older format (read-only)**
 - Also one from an earlier development build. KiCad refuses to change or save it until it is converted.
+
+## Files changed on disk
+
+By git, a script or another program, while the project is open. `kc reload` brings all of it; what comes without:
+
+| Changed | KiCad with a window | without a window |
+|---|---|---|
+| board, sheets, also new and removed ones | by itself in 1-2 s, view and selection stay | no |
+| `.kicad_pro` (net classes, settings), library tables | by itself in 1-2 s | no |
+| `.kicad_dru` | with the next check | with the next check |
+| a symbol or footprint, new or changed, in a library that was there | at once, for what is placed or updated from then on | the same |
+
+With a window KiCad waits while there are unsaved edits in that file (it asks the person which to keep), something is begun, a dialog or
+the simulator is open; and it loads nothing by itself if the person turned that off. `kc reload` refuses if anything is unsaved.
+Parts that are placed keep their symbol and footprint until `kc update`.

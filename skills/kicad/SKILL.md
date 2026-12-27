@@ -57,6 +57,9 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 `kc start --window` opens a KiCad on the person's screen: only if they asked for that (it waits for one that is just closing its
 editors). `kc stop` ends one without a window.
 
+`kc reload` after files of the project were changed on disk (git, a script): it waits until KiCad holds what is there, or says what it
+waits for. What is read without it: [references/sharp-edges.md](references/sharp-edges.md), "Files changed on disk".
+
 "KiCad is busy": the person has something begun that an edit would disturb (a track, an outline, a move, a value being typed, a
 dialog). An edit waits 10 s, then says what it is and how they end it; KiCad tells them that you wait. `kc --wait 300 COMMAND` waits
 longer. Reading goes on, and a tool that is only switched on is in nobody's way. While KiCad loads, fills zones or checks, all waits.

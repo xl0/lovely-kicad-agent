@@ -63,6 +63,9 @@
   is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
   as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
+  `kc reload` (`session.reload`): with a window it waits for `LIVE_FILES` and has the project's own libraries read again (KiCad sees
+  a library's new content by itself, but not a second write within the same second); without one it ends
+  that KiCad and starts it again, as nothing less brings the project file and the library tables.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/undo-*.json`, a list for each agent; what one `kc` process did is undone together.
   An agent's name (`session.me`: `--as`, `$KC_AGENT`, else the session's) is part of the client name in KiCad, whose list of changes thus says
   who did what. Agents of one session without names share theirs. A sign of that, an edit while another command of the same name runs, is

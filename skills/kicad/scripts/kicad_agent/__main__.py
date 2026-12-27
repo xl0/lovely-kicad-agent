@@ -46,6 +46,7 @@ command('start', 'connect to the KiCad that has the project, opening its editors
         ('--convert', {**FLAG, 'help': "the person said yes: save a project of an older format in this KiCad's, for good"}))
 command('stop', 'end a KiCad without a window; the person\'s, with one, only with --asked', ('--discard', {**FLAG, 'help': 'even with unsaved edits'}),
         ('--asked', {**FLAG, 'help': "the person said to end their KiCad: its editors are closed, then it is ended"}))
+command('reload', "after files of the project were changed on disk (git, a script): wait until KiCad has read them, and have it read the project's libraries; without a window it is started anew")
 command('selection', 'what the person has selected and highlighted, and what they see')
 command('show', 'zoom to things in the person\'s editors, select parts and highlight nets',
         ('targets', {'nargs': '+', 'help': 'U1, U1.3, /SCL'}), ('--no-zoom', FLAG))
@@ -167,6 +168,10 @@ def run(a):
         return 0
     if a.command == 'stop':
         sessions.stop(a.project, a.discard, a.asked)
+        return 0
+    if a.command == 'reload':
+        bindings_for([sessions.connect(a.project).socket])
+        print('\n'.join(sessions.reload(a.project)))
         return 0
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
     bindings_for([s.socket])

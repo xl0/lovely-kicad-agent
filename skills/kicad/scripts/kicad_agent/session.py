@@ -557,6 +557,48 @@ def stop(project=None, discard=False, asked=False):
         print(f'KiCad ended, but its lock stays. {e}')
 
 
+def reload(project=None):
+    """Has the project's KiCad hold what is on disk now: documents, project file, rules, library tables, the project's own libraries. One with
+    a window reads nearly all of that by itself, keeping view and selection: this waits for it, and has it read the libraries. One without
+    reads nothing by itself, and all of it only when it starts: it is ended and started again. Refuses if anything is unsaved. In words."""
+    session = connect(project)
+    if session.headless:
+        path = workers_file(session.project)
+        if os.path.exists(path):
+            with open(path) as f:
+                others = {named(name): c for name, agent in json.load(f).items() for pid, c in agent['running'].items() if pid != str(os.getpid()) and alive(pid)}
+            if others:
+                raise Problem('nothing reloaded: this KiCad would be ended and started again, and there works ' + ', '.join(f'{who} (`kc {c}`)' for who, c in others.items()))
+        kinds = [d.name for d in session.opened()]
+        stop(session.project)
+        started = start(session.project)
+        return [f'this KiCad without a window was ended and started again: {" and ".join(d.name for d in started.opened()) or " and ".join(kinds)}, project file, rules and libraries are as on disk']
+    told = []
+    for document, mark in [(d, d.api.get_changes_since('').now) for d in session.opened()]:
+        state = lambda: document._ask(editor_commands_pb2.GetDocumentModifiedState(), editor_commands_pb2.GetDocumentModifiedStateResponse).state
+        end, clean = time.time() + 20, 0
+        while clean < 8 and time.time() < end:  # KiCad looks at the files every second or so, and at none that is still being written
+            clean = clean + 1 if (now := state()) == editor_commands_pb2.DMS_UNMODIFIED else 0
+            if now in (editor_commands_pb2.DMS_MODIFIED, editor_commands_pb2.DMS_CONFLICT) and time.time() > end - 15:  # not saved by itself
+                raise Problem(f'nothing reloaded: unsaved edits in the {document.name}: {document.unsaved()}. ' + ('And its file has changed on disk: KiCad asks the person which to keep'
+                              if now == editor_commands_pb2.DMS_CONFLICT else 'Saving is for the person to say: `kc save --asked` once they agreed'))
+            time.sleep(0.4)
+        if not clean:
+            tool = in_the_middle_of(session.client)
+            begun = getattr(document.api.get_view(), 'busy_with', '')
+            raise Problem(f'the {document.name} has changed on disk, and KiCad has not read it anew: {begun or "a dialog or the simulator is open there, or the person has turned that off and chooses in the editor"}{tool}. Ask them')
+        told.append(f'the {document.name}: ' + ('as on disk' if document.api.get_changes_since(mark).complete else 'read anew from its files') +
+                    (', with the project file and the library tables' if not told else ''))
+    for kind, word in (LibraryType.LT_SYMBOL, 'symbol'), (LibraryType.LT_FOOTPRINT, 'footprint'):
+        own = [row.nickname for row in session.client.get_library_table(kind, LibraryTableScope.LTS_PROJECT, substituted=True).rows
+               if not row.disabled and os.path.realpath(row.uri).startswith(os.path.realpath(os.path.dirname(session.project)) + os.sep)]
+        if own:
+            session.client.reload_library(kind, LibraryTableScope.LTS_PROJECT, own)
+            session.client.wait_for_libraries(kind, scope=LibraryTableScope.LTS_PROJECT)
+            told.append(f"the project's own {word} libraries read anew: {', '.join(own)}")
+    return told or ['no editor of the project is open: what they open is as on disk']
+
+
 class Session:
     """One project in one KiCad. `sch` and `pcb` are its documents; `headless`: no window, nothing to select or zoom."""
 

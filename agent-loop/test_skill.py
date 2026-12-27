@@ -1041,6 +1041,7 @@ def gui(out, film):
     run.env, run.project = bed.env(), bed.project
     try:
         several_agents(bed, run)
+        reloaded(run)
         anew_is_quiet(bed, run)
     finally:
         bed.down()
@@ -1099,6 +1100,42 @@ def several_agents(bed, run):
     run.env = env
     run.check('all as it was again', before == places())
     run.kc('save', '--asked')
+
+
+def outside(run, clearance):
+    """What a git checkout or a script may do to the files of a project: a clearance of the net class, a new symbol in its library"""
+    project, library = run.project, f'{os.path.dirname(run.project)}/pic_programmer.kicad_sym'
+    settings = json.loads(text(project))
+    settings['net_settings']['classes'][0]['clearance'] = clearance
+    symbol = re.search(r'\n(\s*)\(symbol "([^"]+)".*?\n\1\)', text(library), re.S)
+    more = text(library)[:symbol.end()] + symbol[0].replace(f'"{symbol[2]}', '"PROBE') + text(library)[symbol.end():]
+    for path, content in (project, json.dumps(settings, indent=2) + '\n'), (library, more):
+        with open(path, 'w') as f:
+            f.write(content)
+
+
+CLASSES = "print('clearance', [c.clearance for c in pcb.api.get_project().get_net_classes() if c.name == 'Default'])\n"
+
+
+def reloaded(run):
+    """Files changed outside, under a window: KiCad reads them, `kc reload` waits for that and says so."""
+    run.kc('py', stdin="with pcb.edit('Move R8') as e: e.move('R8', by=(0, 1))")
+    run.says('not while something is unsaved', run.kc('reload', code=1), 'nothing reloaded: unsaved edits in the board', "'Move R8'")
+    run.kc('undo')
+    run.kc('save', '--asked')
+    run.kc('show', 'R8')
+    view = lambda: re.findall(r'Visible area: .*?Zoom: [\d.]+', run.kc('status'))
+    before = view()
+    outside(run, 0.123)
+    with open(run.files[1], 'a') as f:
+        f.write('\n')
+    r = run.kc('reload')
+    run.says('files changed outside are read', r, 'the board: read anew from its files', 'the schematic: as on disk', "the project's own symbol libraries read anew: pic_programmer",
+             "the project's own footprint libraries read anew: footprints")
+    run.check('the view stays', before == (after := view()), f'{before}\n{after}')
+    run.says('the net class is as in the file', run.kc('py', stdin=CLASSES), 'clearance [123000]')
+    run.says('and the new symbol is there', run.kc('lib', 'pic_programmer:PROBE'), 'pic_programmer:PROBE')
+    run.says('nothing changed, nothing read', run.kc('reload'), 'the board: as on disk')
 
 
 def anew_is_quiet(bed, run):
@@ -1657,6 +1694,13 @@ def headless(out):
         run.says('the board turned over: every pad where it should be, on the other side', r, 'wrong 0')
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
+        run.says('not reloaded with unsaved edits', run.kc('reload', code=1), 'unsaved edits in')
+        run.kc('save')
+        outside(run, 0.123)
+        run.check('without a window a KiCad reads nothing by itself', 'clearance [123000]' not in (r := run.kc('py', stdin=CLASSES)), r)
+        run.says('it is started again for that', run.kc('reload'), 'ended and started again: schematic and board')
+        run.says('and has the file\'s net class', run.kc('py', stdin=CLASSES), 'clearance [123000]')
+        run.says('and the library\'s symbol', run.kc('lib', 'pic_programmer:PROBE'), 'pic_programmer:PROBE')
     finally:
         run.kc('stop', '--discard', code=None)
         shutil.rmtree(directory)
