@@ -26,6 +26,7 @@ OTHERWISE = 'length)', 'skew)', 'uncoupled)', 'count)', 'path)', 'ratio)', 'dept
 BEYOND = "beyond the board's edge or too near to it"
 PART = 'part'  # beside TRACK, VIA and PAD what a keep-out can forbid
 THE_HOLE, HOLES, ITS_HOLE = 'the hole of ', 'hole to hole of ', 'its hole to '
+Reason = collections.namedtuple('Reason', 'kind names text')  # against an edit. kind: near, keep-out, edge, size, or board.py's own; names: of what is in the way, by which it can be allowed
 Hit = collections.namedtuple('Hit', 'short thing gap asked at how')  # short: how much is missing; how: what was measured, if not copper to copper
 # A place for a part. angle: to move it to, before it is flipped if it is to go to the other side; gap: from the middle of its pad to the point it is to be near;
 # far: from its own middle; straight: whether a track fits from there to the pad; over: names of the copper that it would lie on
@@ -227,9 +228,11 @@ class Room:
         self.rules = Rules(board, self.copper)
         settings = board.get_design_rules().rules.proto
         self.ignored, self.opening = {x.rule_type for x in settings.severities if x.severity == RuleSeverity.RS_IGNORE}, max(0, settings.solder_mask_paste.mask_expansion.value_nm)
+        self.excluded = [{i.value for i in x.marker.items} for x in settings.exclusions]  # what the person said is meant so
         self.reach = self.rules.farthest() + 0.01
         self.made = {id(x) for x in made}
         self.footprints, self.flipped, self.other_side = footprints, set(flipped), dict(zip(self.copper, self.copper[::-1]))
+        self.own = {id(i): f for f in footprints for i in f.definition.items}
         self.entries, self.edges, self.known, self.filled = [], [], {}, {}  # an entry: [box, its things or None as long as nobody has asked, item]
         tracks = [x for x in (*board.get_tracks(), *board.get_vias()) if x.id.value not in gone]
         self.lean = [x for x in tracks if isinstance(x, Via) and x.padstack.proto.unconnected_layer_removal > bt.ULR_KEEP]
@@ -422,13 +425,14 @@ class Room:
                     worst = [b if a is None else a if b is None else max(a, b) for a, b in zip(worst, row)]
         return worst
 
-    def needs(self, new, thing, places, any_of=False):
-        """[(how far its middle has to be from the thing, what the rules ask, what is measured)]. any_of: in the most lenient of the places"""
+    def needs(self, new, thing, places, any_of=False, ties=True):
+        """[(how far its middle has to be from the thing, what the rules ask, what is measured)]. any_of: in the most lenient of the places;
+        ties: whether the nets that a net tie joins to the thing may touch it"""
         if thing.rule is None:
             return []
         if isinstance(thing.rule, set):
             return [(new.r, 0, '')] if new.kind in thing.rule and new.layers & thing.layers else []
-        if new.net in self.rules.tied.get(thing.item.id.value, ()):
+        if ties and new.net in self.rules.tied.get(thing.item.id.value, ()):
             return []
         if thing.places is None:
             thing.places = self.places(thing.core, thing.r) if self.rules.regions and thing.rule[0] in (TRACK, VIA) else (None,)
@@ -445,25 +449,34 @@ class Room:
         """[Hit]: what it is too near to by the rules that hold where it is, one for each item, the worst first. among: of these Things only"""
         out, places = {}, self.places(new.line, new.r)
         for t in self.near(self.reaches(new)) if among is None else among:
-            if t.item is not new.item and (needs := self.needs(new, t, places)):
+            tie = isinstance(t.item, Pad) and new.net != t.net and new.net in self.rules.tied.get(t.item.id.value, ())
+            if t.item is not new.item and (needs := self.needs(new, t, places, ties=not tie)):
                 d, at = apart(new.line, t.core)
+                if tie and self._on_pad_of(self.owner(t.item), new.net, at):  # a net tie excuses only what lies on its own pad of that net
+                    continue
                 for need, asked, how in needs:
                     short = need + t.r - d
                     if short > EPSILON and self.asked_of(t, how) not in self.ignored and (id(t.item) not in out or short > out[id(t.item)].short):
                         out[id(t.item)] = Hit(short, t, asked - short, asked, at, how)
         return sorted(out.values(), key=lambda h: -h.short)
 
-    def upset(self, parts):
+    def _on_pad_of(self, f, net, at):
+        entries = [e for e in self._pads_of(f) if e[2].net and e[2].net.name == net]
+        self.read([e[0] for e in entries])
+        return any(apart([at], t.core)[0] <= t.r + EPSILON for e in entries for t in e[1] if not t.hole)
+
+    def upset(self, parts, placed=(), reasons=None):
         """{what is new: {what does not go with it: [where]}}, in words. New are keep-outs and edges that were made or changed, and all of a part
         that was moved. Against these: the tracks, vias, pads and parts that were there; and a moved part against all keep-outs and edges.
-        A part beyond the edge is told only if it was not there before.
-        parts: [(footprint, its layer, what gives the corners round it)]. Not looked at: pad to pad, and zones, which are filled anew round all of it."""
-        turned = {i for f in self.footprints if (was := self.was.get(i := f.id.value)) and (f.position != was.position or f.orientation != was.orientation)} | self.flipped
-        own = {id(i): f for f in self.footprints for i in f.definition.items}
-        owner = lambda item: self.part.get(item.id.value) if isinstance(item, Pad) else own.get(id(item))
+        Pads of others count too, but for zones, which are filled anew round all of it. A part beyond the edge is told only if it was not there before.
+        placed: ids of parts that count as moved though they stand where they did; reasons: a list that gets a Reason for each.
+        parts: [(footprint, its layer, what gives the corners round it)]."""
+        turned = {i for f in self.footprints if (was := self.was.get(i := f.id.value)) and (f.position != was.position or f.orientation != was.orientation)} | self.flipped | set(placed)
+        owner = self.owner
         moved = lambda item: bool(f := owner(item)) and f.id.value in turned
         edge, area = lambda t: isinstance(t.rule, tuple) and t.rule[0] == EDGE, lambda t: isinstance(t.rule, set) or edge(t)
-        self.read([box for box, _, item in self.entries if isinstance(item, Pad) and moved(item)])
+        wide = lambda box: (box[0] - self.reach, box[1] - self.reach, box[2] + self.reach, box[3] + self.reach)
+        self.read([wide(box) for box, _, item in self.entries if isinstance(item, Pad) and moved(item)])
         there = [(box, t) for box, things, _ in self.entries for t in things or ()]
         fresh = [(box, t) for box, t in there if moved(t.item) or area(t) and id(t.item) in self.made]
         if not fresh:
@@ -480,36 +493,62 @@ class Room:
             return out
         new, all_areas, new_areas = grid(fresh), grid(x for x in there if area(x[1])), grid(x for x in fresh if area(x[1]))
         by = lambda where, box: list({id(t): t for c in cells(box) for b, t in where.get(c, ()) if meet(b, box)}.values())
-        wide = lambda box: (box[0] - self.reach, box[1] - self.reach, box[2] + self.reach, box[3] + self.reach)
         out = collections.defaultdict(lambda: collections.defaultdict(list))
 
-        def judge(what, thing, among, beyond=False):
+        def judge(what, thing, among, item, beyond=False):
             """Tells what one of those that were there comes too near to"""
             hits = self.hits(thing, among)
-            for h in hits:
-                out[f'in {h.thing.name}' if isinstance(h.thing.rule, set) else BEYOND if edge(h.thing) else f'too near to {reference(owner(h.thing.item))} where it is now'][what].append(h.at)
-            if beyond and not hits:
-                out[BEYOND][what].append(thing.line[0])
+            told = [(f'in {h.thing.name}' if isinstance(h.thing.rule, set) else BEYOND if edge(h.thing) else f'too near to {reference(owner(h.thing.item))} where it is now', h.at, h.thing) for h in hits]
+            for cause, at, by_ in told or [(BEYOND, thing.line[0], None)] * beyond:
+                out[cause][what].append(at)
+                if reasons is not None:
+                    names = [self.names(x) for x in (item, by_ and by_.item) if x is not None and not (x.id.value in turned if hasattr(x, 'reference_field') else moved(x))]
+                    reasons.append(Reason(self.kind(by_) if by_ else 'edge', set().union(*names), f'{cause}: {what} at {number(at[0])},{number(at[1])}'))
         for box, _, item in self.entries:
             if isinstance(item, (Track, ArcTrack, Via)) and id(item) not in self.made:
                 among, beyond = by(new, wide(box)), off(line_of(item)[0], item)
                 if among or beyond:
-                    judge(called(item), New(item, self.copper), among, beyond)
+                    judge(called(item), New(item, self.copper), among, item, beyond)
         pads = [(e, among, beyond) for e in self.entries if isinstance(e[2], Pad) for among in [[t for t in by(all_areas if moved(e[2]) else new_areas, wide(e[0])) if owner(t.item) is not owner(e[2])]]
                 for beyond in [off(((e[0][0] + e[0][2]) / 2, (e[0][1] + e[0][3]) / 2), e[2])] if among or beyond]
         self.read([e[0] for e, *_ in pads])
         for (_, things, item), among, beyond in pads:
             for t in [t for t in things if not t.hole] or things[:1]:
-                judge(t.name, solid(PAD, t.net, t.layers, t.core, t.r), [x for x in among if not edge(x)])
+                judge(t.name, solid(PAD, t.net, t.layers, t.core, t.r), [x for x in among if not edge(x)], item)
                 if item.proto.fab_property != bt.PFP_CASTELLATED and item.proto.type not in (bt.PT_EDGE_CONNECTOR, bt.PT_NPTH):  # how near a pad may come to the edge the table does not say: as a track
-                    judge(t.name, solid(TRACK, t.net, t.layers, t.core, t.r), [x for x in among if edge(x)], beyond)
+                    judge(t.name, solid(TRACK, t.net, t.layers, t.core, t.r), [x for x in among if edge(x)], item, beyond)
+        firm = lambda t: not isinstance(t.item, (Track, ArcTrack, Via)) and isinstance(t.rule, tuple) and not edge(t)  # pads, and what is drawn or written on copper
+        others, done = grid(x for x in there if firm(x[1])), set()
+        for box, m in [x for x in fresh if firm(x[1])]:
+            for t in by(others, wide(box)):
+                f = owner(m.item)
+                if owner(t.item) is f or moved(t.item) and (id(t), id(m)) in done or not (m.layers & t.layers or m.hole and t.hole):
+                    continue
+                done.add((id(m), id(t)))
+                line = [*m.core, m.core[0]] if len(m.core) > 2 else list(m.core)
+                if (need := self.from_pad(m, t)) is not None and need - (found := apart(line, t.core))[0] > 3 * EPSILON:  # `solid` is wider by two of them
+                    out[cause := f'too near to {reference(f)} where it is now'][t.name].append(found[1])
+                    if reasons is not None:
+                        reasons.append(Reason('near', self.names(t.item), f'{cause}: {t.name} at {number(found[1][0])},{number(found[1][1])}'))
         for f, layer, corners in parts if any(isinstance(t.rule, set) and PART in t.rule for _, t in there) else ():
             if not any(getattr(i, 'layer', None) in (bt.BL_F_CrtYd, bt.BL_B_CrtYd) for i in f.definition.items):  # KiCad goes by that alone
                 continue
             line = corners()
             among = [t for t in by(all_areas if f.id.value in turned else new_areas, around(line)) if not edge(t) and owner(t.item) is not f]
-            judge(reference(f), solid(PART, '', [layer], line), among)
+            judge(reference(f), solid(PART, '', [layer], line), among, f)
         return out
+
+    def owner(self, item):
+        """The part that a pad, drawing or area belongs to, or None"""
+        return self.part.get(item.id.value) if isinstance(item, Pad) else self.own.get(id(item))
+
+    def names(self, item):
+        """What it is called when somebody says that it may be near: its net, its part, U1.3; a keep-out's name"""
+        f, net = item if hasattr(item, 'reference_field') else self.owner(item), getattr(item, 'net', None)
+        return {n for n in (net and net.name, f and reference(f), f and isinstance(item, Pad) and f'{reference(f)}.{item.number}', isinstance(item, Zone) and item.name) if n}
+
+    def kind(self, thing):
+        return 'keep-out' if isinstance(thing.rule, set) else 'edge' if thing.rule[0] == EDGE else 'near'
 
     def asked_of(self, thing, how):
         """KiCad's kind of error for it"""
@@ -551,16 +590,20 @@ class Room:
 
     def objections(self, new, but=()):
         """What speaks against it, in words, the worst first. [] if it fits. but: id() of items not to look at"""
-        out = ['outside the board'] * self.outside(new) + [x for p in self.places(new.line, new.r) for x in self.limits(new, p)]
+        return [r.text for r in self.reasons(new, but)]
+
+    def reasons(self, new, but=()):
+        """The same as a Reason each"""
+        out = [Reason('edge', set(), 'outside the board')] * self.outside(new) + [Reason('size', set(), x) for p in self.places(new.line, new.r) for x in self.limits(new, p)]
         for h in self.hits(new):
             if id(h.thing.item) in but:
                 continue
             layers = '' if new.kind == TRACK or len(h.thing.layers) > 1 else f' on {bt.BoardLayer.Name(*h.thing.layers)[3:].replace("_", ".")}'
             where = f' at {number(h.at[0])},{number(h.at[1])}' if new.kind == TRACK else ''
             line = len(h.thing.core) == 2 and new.kind == TRACK and h.short - h.asked >= new.r + h.thing.r - 1e-9
-            out.append((f'in {h.thing.name}' if isinstance(h.thing.rule, set) else f'crosses {h.thing.name}{layers}' if line else
-                        f'touches {h.how}{h.thing.name}{layers}' if h.gap <= 0 else f'{number(h.gap)} mm from {h.how}{h.thing.name}{layers} ({number(h.asked)} asked)') + where)
-        return list(dict.fromkeys(out))
+            out.append(Reason(self.kind(h.thing), self.names(h.thing.item), (f'in {h.thing.name}' if isinstance(h.thing.rule, set) else f'crosses {h.thing.name}{layers}' if line else
+                              f'touches {h.how}{h.thing.name}{layers}' if h.gap <= 0 else f'{number(h.gap)} mm from {h.how}{h.thing.name}{layers} ({number(h.asked)} asked)') + where))
+        return list({r.text: r for r in out[::-1]}.values())[::-1]
 
     def beside_paste(self, new):
         """[(how far its hole is from the pad, the pad's name)] of a via beside pads with solder paste, nearer than PASTE. Not of one in a pad: that is meant"""
@@ -631,6 +674,24 @@ class Room:
             e[:2] = around(self._moved(f, self.boxes[id(e[2])])), None
         return True
 
+    def from_pad(self, m, t):
+        """How far the middle line of a pad's copper or hole has to be from that of the copper, hole or edge of something else that is no track or via: judged as a
+        track would be, or a via's hole. None if that doesn't matter"""
+        as_track = lambda x: solid(TRACK, x.net or ' ', x.layers, x.core, x.r)  # what has no net is no friend of another without
+        if m.hole and not t.hole:  # to the copper of others
+            return None if t.rule[0] == EDGE else max([need + m.r for need, _, how in self.needs(as_track(t), m, (None,)) if self.asked_of(m, how) not in self.ignored], default=None)
+        if m.hole:
+            hole = solid(VIA, m.net, m.layers, m.core)
+            hole.drill = m.r
+            return max([need + t.r for need, _, how in self.needs(hole, t, (None,)) if how == HOLES and self.asked_of(t, how) not in self.ignored], default=None) if HOLES in m.hole else None
+        ties = not (isinstance(m.item, Pad) and isinstance(t.item, Pad))  # a net tie joins the pads of its own part, no others
+        asked = lambda new, thing: max([need + thing.r for need, _, how in self.needs(as_track(new), thing, (None,), ties=ties)
+                                       if self.asked_of(thing, how) not in self.ignored], default=None)
+        if m.rule[2] is None or t.rule[0] == EDGE:
+            return asked(m, t)
+        found = [x for x in (asked(t, m), asked(m, t) if t.rule[2] is not None else None) if x is not None]  # a clearance of its own holds, of two the larger
+        return max(found, default=None)
+
     def _pads_of(self, f):
         return [e for e in self.entries if isinstance(e[2], Pad) and self.part[e[2].id.value].id.value == f.id.value]
 
@@ -683,14 +744,7 @@ class Room:
                 if new.kind == VIA and self.pasted(m) and new.layers & m.layers:
                     needs += [new.r + self.bare(m) + m.r, new.drill + PASTE + m.r]
                 return max(needs, default=None)
-            as_track = lambda x: solid(TRACK, x.net or ' ', x.layers, x.core, x.r)  # what has no net is no friend of another without
-            if m.hole and not t.hole:  # to the copper of others
-                return None if t.rule[0] == EDGE else max([need + m.r for need, _, how in self.needs(as_track(t), m, (None,)) if self.asked_of(m, how) not in self.ignored], default=None)
-            if m.hole:
-                hole = solid(VIA, m.net, m.layers, m.core)
-                hole.drill = m.r
-                return max([need + t.r for need, _, how in self.needs(hole, t, (None,)) if how == HOLES and self.asked_of(t, how) not in self.ignored], default=None) if HOLES in m.hole else None
-            return max([need + t.r for need, _, how in self.needs(as_track(m), t, (None,)) if self.asked_of(t, how) not in self.ignored], default=None)
+            return self.from_pad(m, t)
 
         @functools.cache
         def by_cell(way):

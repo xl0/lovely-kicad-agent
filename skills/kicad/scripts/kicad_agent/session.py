@@ -1263,6 +1263,7 @@ def seen(project):
 
 
 def note(path, noted):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(f'{path}.{os.getpid()}', 'w') as f:
         json.dump(noted, f)
     os.replace(f.name, path)

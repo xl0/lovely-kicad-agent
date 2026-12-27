@@ -13,12 +13,13 @@ import time
 import uuid
 
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.board_types import (ArcTrack, BoardLayer, ViaType, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, FootprintInstance, Net, Pad, Track, Via, Zone,
+from kipy.board_types import (ArcTrack, BoardCircle, BoardLayer, ViaType, BoardRectangle, BoardSegment, BoardShape, BoardText, Field, FootprintInstance, Net, Pad, Track, Via, Zone,
                               to_concrete_board_shape, unwrap)
 from kipy.errors import ApiError
 from kipy.common_types import Text
 from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
+from kipy.proto.board.board_rules_pb2 import DRCET_OVERLAPPING_FOOTPRINTS
 from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import GetItemsResponse, ItemStatusCode
 from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
@@ -30,6 +31,7 @@ from .boardio import flat, hull
 from .boardsetup import Setup
 from .children import end_with_us, how, start, tidied, unbroken
 from .fills import LONG, Fills
+from .room import Reason
 from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key, text_targets, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
 
@@ -96,13 +98,16 @@ class Footprint:
                       key=lambda p: natural(p.number))
 
     def corners(self):
-        """The corners of the courtyard's shapes' boxes on the board, or of boxes around its pads if it has no courtyard; its place if no pads."""
+        """The corners of the courtyard's shapes' boxes on the board, of a circle 32 points, or of boxes around its pads if it has no courtyard; its place if no pads."""
         yard = (BoardLayer.BL_F_CrtYd, BoardLayer.BL_B_CrtYd)
         points = []
         for i in self.item.definition.items:
             if getattr(i, 'layer', None) in yard and hasattr(i, 'attributes'):
                 shape = to_concrete_board_shape(i)
-                if shape and hasattr(shape, 'bounding_box'):
+                if isinstance(shape, BoardCircle):
+                    (x, y), r = mm(shape.center), math.dist(mm(shape.center), mm(shape.radius_point))
+                    points += [in_board(self.item, vec((x + r * math.cos(k * math.pi / 16), y + r * math.sin(k * math.pi / 16)))) for k in range(32)]
+                elif shape and hasattr(shape, 'bounding_box'):
                     b = shape.bounding_box()
                     (x1, y1), (x2, y2) = mm(b.pos), mm(b.pos + b.size)
                     points += [in_board(self.item, vec(c)) for c in ((x1, y1), (x2, y1), (x1, y2), (x2, y2))]
@@ -353,9 +358,40 @@ class Board(Setup, Document):
         spots = room.spots(part.item, [(p.item, F_CU if p.side == 'front' else B_CU, p.hull) for p in parts], point, within, angles, flips, {q.id for q in pads}, lead, **more)
         return [Place(*s.at, s.angle, OTHER[part.side] if s.flip else part.side, s, part.ref, near) for s in spots]
 
-    def edit(self, message):
-        """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit."""
-        return BoardEdit(self, message)
+    def edit(self, message, clean=False, allow=()):
+        """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit. `clean`: nothing at all is done if anything speaks against what the block
+        moves or makes: what it tells with a `!`, or that parts overlap. `allow`: what may all the same: names of what may be that near ('GND', 'U5', 'U5.3',
+        a keep-out's), with * and ?, or kinds of reasons: overlap, paste, edge, keep-out, size, layer, net."""
+        return BoardEdit(self, message, clean, allow)
+
+    def first(self, message, *options, allow=()):
+        """for e, at in pcb.first('Place C9', (100, 80), (100, 90)): e.move('C9', to=at). The block is judged with each option in turn as with `clean=True`:
+        the first that nothing speaks against is made, and the loop ends. If there is none, nothing is done."""
+        if not options:
+            raise Problem(f'{message!r}: no options to try')
+        refused = []
+        for k, option in enumerate(options, 1):
+            e = BoardEdit(self, message, True, allow)
+            with contextlib.suppress(Unclean):
+                with e:
+                    judged = False
+                    try:
+                        yield e, option
+                        judged = True
+                    finally:
+                        if not judged:  # by `break`, or a mistake in the block
+                            print(f'{self.name}: {message}: the loop was left at option {k} of {len(options)}: NOTHING DONE. It ends by itself after the first clean one')
+                    e.changes[:0] = [f'option {k} of {len(options)}: {in_short(option)}', *(f'  not {o}: {some_of(why, 1)}' for o, why in refused)]
+                return
+            refused.append((in_short(option), e.against))
+        self._refused(message, f'none of {len(options)} options is clean', [f'{o}: {some_of(why, 3)}' for o, why in sorted(refused, key=lambda r: len(r[1]))])
+
+    def _refused(self, message, why, lines):
+        made = self.session.made
+        raise Unclean('\n  '.join([f'NOTHING DONE for {message!r}, {why}:', *lines[:FEW], *[f'and {len(lines) - FEW} more'] * (len(lines) > FEW)]) +
+                      "\nWhat is meant to be so, by the person's design or yours: allow=['U5', 'GND', 'overlap'], what may be that near or the kind of reason (kc's board.md)" +
+                      (f'\nStill on the board, from before it in this script: {", ".join(map(repr, made[-3:]))}' + f' and {len(made) - 3} more' * (len(made) > 3) +
+                       ('' if self.session.headless else ', `kc undo` takes that back') if made else ''))
 
     def outdated(self):
         """Whether filling the zones would change the copper. KiCad does not know: its marks miss a fill that was cancelled and a
@@ -606,8 +642,14 @@ class Board(Setup, Document):
 class BoardEdit(Edit):
     """What can be done inside `with pcb.edit(...) as e`. A point is `'U2.1'` (a pad) or (x, y) in mm."""
 
-    def __init__(self, document, message):
+    def __init__(self, document, message, clean=False, allow=()):
         super().__init__(document, message)
+        if allow and not clean:
+            raise Problem('`allow=` goes with `clean=True`: without that nothing is refused')
+        self._clean, self._allow = clean, [allow] if isinstance(allow, str) else list(allow)
+        self.against = []  # a Reason (room.py) for each thing that speaks against the block
+        self._over = []  # (a part that it moves, one that this overlaps)
+        self._placed, self._named = set(), set()  # ids of the parts that it puts somewhere, also where they are; of the pads that it names
         self._every = document.parts()  # some have no reference, or one twice
         self._parts = {p.ref: p for p in self._every}
         self._flips = []
@@ -683,6 +725,7 @@ class BoardEdit(Edit):
         for p in self._part(ref).pads:
             if p.number == number:
                 self.relies_on(p)
+                self._named.add(p.id)
                 return p
         raise Problem(f'{ref} has no pad {number!r}')
 
@@ -731,6 +774,7 @@ class BoardEdit(Edit):
                 raise Problem('several parts move together `by=(dx, dy)`: not `to`, `near` or `pad`')
             return [self.move(r, by=by, angle=angle, stubs=stubs) for r in ref]
         part = self._part(ref)
+        self._placed.add(part.item.id.value)
         self._leave(part, stubs)
         joined = self._ends_at(part)
         pad = self._pad(f'{part.ref}.{pad}') if pad is not None else None
@@ -986,6 +1030,7 @@ class BoardEdit(Edit):
         """Puts a part on the other side, where it is, mirrored left to right. The last thing in a block for that part."""
         self._check()
         self._flips.append(self._part(ref))
+        self._placed.add(self._flips[-1].item.id.value)
 
     def update(self, item, scope=None):
         if any(p.item is item for p in self._flips):
@@ -1032,6 +1077,7 @@ class BoardEdit(Edit):
             self.create(t, say=False)
         self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) + ', in place of the one laid before' * again)
         self.changes += warned
+        self.against += [Reason('layer', {p}, f'{p} is on {" ".join(c)}, the track on {layer}') for p, c in pads if layer not in c]
 
     def via(self, at=None, net=None, diameter=None, drill=None, near=None, within=5):
         """A via `at` a point, or at the free place nearest to `near`, at most `within` mm away: legal by the board's rules and in no pad for
@@ -1554,7 +1600,9 @@ class BoardEdit(Edit):
 
         def over(part):
             _, side, line, box = stand[id(part)]
-            return ', '.join(p.ref for p, its, corners, b in stand.values() if p is not part and its == side and meet(box, b) and crossing(line, corners))
+            others = [p for p, its, corners, b in stand.values() if p is not part and its == side and meet(box, b) and crossing(line, corners)]
+            self._over += [(part, p) for p in others]
+            return ', '.join(p.ref for p in others)
         for i, c in enumerate(self.changes):
             if isinstance(c, Footprint):
                 if last[id(c)] == i and (others := over(c)):
@@ -1583,6 +1631,8 @@ class BoardEdit(Edit):
         self._judged()
         self._each_once()
         self._too_near()
+        if self._clean:
+            self._refuse()
         for part in self._flips:
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
 
@@ -1606,12 +1656,14 @@ class BoardEdit(Edit):
         areas = [i for _, i in (*self.new.values(), *self.created, *self.touched.values(), *self.updated.values()) if isinstance(i, Zone) and i.is_rule_area() or getattr(i, 'layer', None) == BoardLayer.BL_Edge_Cuts]
         moved = any(p.at != mm(was.position) or p.angle != round(was.orientation.degrees, 3) for _, i in (*self.touched.values(), *self.updated.values()) if isinstance(i, FootprintInstance)
                     for p, was in [(Footprint(i), self.document.api._item_from_message(i._as_read))])
-        if not self._drawn and not areas and not moved and not self._flips:
+        if not self._drawn and not areas and not moved and not self._placed:
             return
         try:
             room = self._room()
-            upset = room.upset([(p.item, F_CU if self._stands(p)[0] == 'front' else B_CU, lambda p=p: self._stands(p)[1]) for p in self._every if p.item.id.value not in self._gone])
+            upset = room.upset([(p.item, F_CU if self._stands(p)[0] == 'front' else B_CU, lambda p=p: self._stands(p)[1]) for p in self._every if p.item.id.value not in self._gone],
+                               self._placed, self.against)
         except ApiError as e:
+            self.against.append(Reason('unjudged', set(), f'what the new comes near to could not be looked at: {e}'))
             self.changes.append(f'! what the new comes near to was not looked at: {e}')
             return
         for cause, found in upset.items():
@@ -1625,22 +1677,75 @@ class BoardEdit(Edit):
         told, judged, sizes, news = [], set(), collections.defaultdict(list), [New(i, room.copper) for i in self._drawn]
         room.read([room.reaches(new) for new in news])
         for i, new in zip(self._drawn, news):
-            wrong = room.objections(new, judged)
+            reasons = room.reasons(new, judged)
             judged.add(id(i))
             size = set(room.limits(new, None))  # that of its class, most often: told once for all
             for x in size:
                 sizes[x].append(i)
-            wrong = [x for x in wrong if x not in size] + [f'its hole {d:.2g} mm from {pad}: solder paste runs into it ({PASTE} at least)' for d, pad in (room.beside_paste(new) if new.drill else ())]
+            reasons += [Reason('paste', {pad.split()[1], pad.split()[1].rpartition('.')[0]}, f'its hole {d:.2g} mm from {pad}: solder paste runs into it ({PASTE} at least)')
+                        for d, pad in (room.beside_paste(new) if new.drill else ())]
+            wrong, hint = [r.text for r in reasons if r.text not in size], ''
+            if wrong and new.drill and len(told) < FEW:
+                at = room.free(new, new.line[0], 2)
+                hint = f'room at {at[0]:g},{at[1]:g}' if at else 'no room within 2 mm'
+            self.against += [r._replace(text=f'{drawn(i)}: {r.text}' + f'; {hint}' * bool(hint and k == 0)) for k, r in enumerate(reasons)]
             if wrong:
                 words = wrong[:3] + [f'and {len(wrong) - 3} more'] * (len(wrong) > 3)
-                if new.drill and len(told) < FEW:
-                    at = room.free(new, new.line[0], 2)
-                    words.append(f'room at {at[0]:g},{at[1]:g}' if at else 'no room within 2 mm')
-                told.append(f'! {drawn(i)}: ' + '; '.join(words))
+                told.append(f'! {drawn(i)}: ' + '; '.join(words + [hint] * bool(hint)))
         self.changes += [f'! {x}: ' + (drawn(which[0]) if len(which) == 1 else counted(which)) for x, which in sizes.items()]
         self.changes += told[:FEW] + [f'! and {len(told) - FEW} more that are too near to something'] * (len(told) > FEW)
         if unseen := room.unseen():
             self.changes.append(f'not looked at, `kc drc` does: {", ".join(unseen)}')
+
+    def _refuse(self):
+        """With `clean`: raises Unclean if anything that is not allowed speaks against the block"""
+        room = self._around and self._around[0]
+        if room:
+            self.against += self._adrift(room)
+            self.changes += [f'! already so before this, and not cured by it: {x}' for x in self._there_already(room)]
+            if DRCET_OVERLAPPING_FOOTPRINTS not in room.ignored:
+                self.against += [Reason('overlap', {o.ref}, f'{p.ref} overlaps {o.ref}') for p, o in self._over if not any({p.item.id.value, o.item.id.value} <= pair for pair in room.excluded)]
+        self.against = [r for r in dict.fromkeys(map(lambda r: r._replace(names=frozenset(r.names)), self.against)) if not any(fnmatch.fnmatchcase(n, a) for a in self._allow for n in (r.kind, *r.names))]
+        if self.against:
+            everywhere = [f'({x} is taken to hold everywhere, as KiCad cannot say where)' for x in dict.fromkeys(room.rules.everywhere)] if room else []
+            self.document._refused(self.message, f'{len(self.against)} reason{"s" * (len(self.against) > 1)}', [r.text for r in self.against] + everywhere)
+
+    def _adrift(self, room):
+        """New tracks and vias that join nothing of their net and lie in a zone of another: KiCad would give them that one's net, and no check says so"""
+        out, todo, new = [], list(self._drawn), {id(i) for i in self._drawn}
+        there = [e[2] for e in room.entries if isinstance(e[2], (Track, ArcTrack, Via)) and id(e[2]) not in new]
+        pads = [(p.at, reach(p.item), p.net, on_layers(p.item)) for part in self._every if part.item.id.value not in self._gone for p in part.pads if p.net]
+        while todo:
+            group, more = [], [todo.pop()]
+            while more:
+                group.append(i := more.pop())
+                joined = [o for o in todo if o.net.name == i.net.name and touching(i, o)]
+                more += joined
+                todo = [o for o in todo if not any(o is j for j in joined)]
+            net = group[0].net.name
+            if any(places_served(i, [o for o in there if o.net.name == net], [p for p in pads if p[2] == net], ()) for i in group):
+                continue
+            spots = [(mm(p), l) for i in group for p in ([i.position] if isinstance(i, Via) else [i.start, i.end]) for l in (room.copper if isinstance(i, Via) else [i.layer])]
+            zones = [z for z in room.zones if z.net and any(l in z.layers and within(p, z) for p, l in spots)]
+            if zones and not any(z.net.name == net for z in zones):
+                out.append(Reason('net', {zones[0].net.name}, f'{drawn(group[0])} joins no pad of {net}: it would get the net of the zone it lies in, {zones[0].net.name}. Join it in the same block'))
+        return out
+
+    def _there_already(self, room):
+        """What the pads that the block names, of parts that it does not move, were too near to before it, in words"""
+        from .room import TRACK, solid
+        out, made = [], {id(i) for _, i in (*self.new.values(), *self.created)}
+        entries = [e for e in room.entries if isinstance(e[2], Pad) and e[2].id.value in self._named and (f := room.owner(e[2])) and f.id.value not in self._placed]
+        room.read([e[0] for e in entries])
+        for _, things, pad in entries:
+            for t in things:
+                if t.hole:
+                    continue
+                for h in room.hits(solid(TRACK, t.net, t.layers, t.core, t.r)):  # judged as a track would be
+                    if h.short > 0.002 and id(h.thing.item) not in made and room.owner(h.thing.item) is not room.owner(pad):
+                        out.append(f'{t.name} is ' + (f'in {h.thing.name}' if isinstance(h.thing.rule, set) else f'on {h.thing.name}' if h.gap <= 0 else f'{h.gap:.3f} mm from {h.thing.name} ({h.asked:g} asked)') +
+                                   f' at {h.at[0]:g},{h.at[1]:g}')
+        return list(dict.fromkeys(out))[:FEW]
 
     def report(self):
         if self._drawn:  # one that hangs on nothing of its net takes that of the copper it lies on, and no rule check says so
@@ -1655,6 +1760,18 @@ class BoardEdit(Edit):
         if result.status.code == ItemStatusCode.ISC_OK:
             part.item = self.document.api._item_from_message(result.item)
             self.changes.append(f'{part.ref} to the {part.side}, now {part.angle:g}°')
+
+
+class Unclean(Problem):
+    """Refused by `clean=True`"""
+
+
+def in_short(option):
+    return f'{option[0]:g},{option[1]:g}' if type(option) is tuple and len(option) == 2 and all(isinstance(x, (int, float)) for x in option) else str(option) if len(str(option)) < 80 else str(option)[:77] + '...'
+
+
+def some_of(reasons, few):
+    return '; '.join(r.text for r in reasons[:few]) + f'; and {len(reasons) - few} more' * (len(reasons) > few)
 
 
 def drawn(item):

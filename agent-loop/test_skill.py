@@ -1643,6 +1643,42 @@ with pcb.edit('Near') as e:
 print('near', [round(math.dist(pcb.pad(f'{c}.1').at, (95, 80)), 1) for c in ('C101', 'C102')])
 pcb.room_for('U1', near='C101.1', within=0.2)
 '''
+CLEAN = '''
+def standing(): return pcb.part('C503').at, len(pcb.api.get_tracks()), len(pcb.api.get_vias())
+was = standing()
+def refused(what, does, **more):
+    try:
+        with pcb.edit(what, clean=True, **more) as e: does(e)
+    except Problem as p: print(f'{what}: {p}')
+    print(what, 'left all as it was', standing() == was)
+x, y = was[0]
+over = pcb.pad('J502.2').at
+refused('Onto tracks', lambda e: e.move('C503', by=(-3, 0)))
+refused('Alone in a zone', lambda e: e.via((112.6, 45.3), net='/CC1'))
+refused('Half allowed', lambda e: e.move('C503', by=(-3, 0)), allow=['+3V3_PI', 'U1', 'R1*'])
+for e, at in pcb.first('One of three', (x - 3, y), (x, y + 0.1), (x, y + 0.2)):
+    e.move('C503', to=at)
+print('the second', pcb.part('C503').at == (x, round(y + 0.1, 6)))
+with pcb.edit('Onto tracks, as is meant', clean=True, allow=['+3V3_PI', 'GND', 'U1', 'R107']) as e:
+    e.move('C503', by=(-3, 0))
+there = pcb.part('C503').at
+print('there', there == (x - 3, round(y + 0.1, 6)))
+try:
+    with pcb.edit('Stays where it is', clean=True) as e: e.move('C503', to=there)
+except Problem as p: print(p)
+for e, at in pcb.first('Left', (x, y)):
+    e.move('C503', to=at)
+    break
+print('still there', pcb.part('C503').at == there)
+with pcb.edit('Back') as e: e.move('C503', to=(x, y))
+print('as before', standing() == was)
+'''
+CLEAN_NONE = '''
+with pcb.edit('A first block') as e: e.note('x', (120, 60))
+for e, at in pcb.first('Nowhere', (81.71, 74.47), (82.2, 74.47)):
+    e.move('C503', to=at)
+print('never reached')
+'''
 VIA_NARROWER = '''
 x1, y1, x2, y2 = pcb.outline()
 with pcb.edit('A narrower board') as e: e.outline((x1, y1), (x2 - 1.5, y2), replace=True)
@@ -1658,6 +1694,13 @@ def six_layers(out):
     try:
         run.kc('start')
         errors = run.kc('py', stdin=VIA_ERRORS)
+        r = run.kc('py', stdin=CLEAN)
+        run.says('an edit that is to be clean and is not: nothing is done, each reason is named', r, "Onto tracks: NOTHING DONE for 'Onto tracks', ", 'C503 overlaps ', 'too near to C503 where it is now: track +3V3_PI B.Cu at ',
+                 'Onto tracks left all as it was True', ' joins no pad of /CC1: it would get the net of the zone it lies in, ', 'Alone in a zone left all as it was True')
+        run.says('what is allowed is no reason, all else is', r, "Half allowed: NOTHING DONE for 'Half allowed', 1 reason:\n  too near to C503 where it is now: via GND at ", 'Half allowed left all as it was True')
+        run.says('the first clean one of several places', r, 'option 2 of 3: ', 'the second True')
+        run.says('a part that is put where it stands is judged, too', r, 'there True', "NOTHING DONE for 'Stays where it is', ")
+        run.says('a loop that was left does nothing and says so', r, 'the loop was left at option 1 of 1: NOTHING DONE', 'still there True', 'as before True')
         r = run.kc('py', stdin=VIA_GROUND)
         run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.23,73.93 (the net of C503.2), 0.62 mm from C503.2; on the zone of', '+ track GND B.Cu', ', in place of the one laid before', '\n1 track from C503.2')
         run.check('and nothing to warn of', '!' not in r, r)
@@ -1687,6 +1730,9 @@ def six_layers(out):
         run.says('its own track is no obstacle', run.kc('py', stdin=VIA_ON_OWN), '+ via /CC2 at 112.75,67.55, 0.00 mm')
         run.says('a new keep-out names what lies in it', run.kc('py', stdin=VIA_KEPT_OUT), "! in a keep-out 'antenna': ", 'track /IO/SCL F.Cu at ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
+        r = run.kc('py', code=1, stdin=CLEAN_NONE)
+        run.says('no place is clean: the script ends, and what it did before is named', r, "NOTHING DONE for 'Nowhere', none of 2 options is clean:", "Still on the board, from before it in this script: 'A first block'")
+        run.check('nothing after it runs', 'never reached' not in r, r)
         run.says('a part moved onto copper of others', run.kc('py', stdin=VIA_PUSHED), '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         r = run.kc('py', stdin=VIA_PUSHED_ITSELF)
         run.says('the same if the script has read the part itself, or changes it without `move`', r.partition('And there again')[2], '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ')

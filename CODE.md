@@ -113,6 +113,10 @@
   may have given them another net. It goes by `boardio.Rules`, tells what KiCad's DRC would (its slack, its way with slots too) and finds places for vias by quartering squares, as
   a place that lacks x mm rules out all within x. New keep-outs and edges and moved parts are held against what was there the same way
   (`Room.upset`). `agent-loop/routing/test_room.py` compares both with the DRC.
+  `pcb.edit(clean=True)` and `pcb.first`: what speaks against a block is collected as `Reason`s (kind, names of what is in the way, text) beside the words, and the block
+  is refused at the end of `BoardEdit.finish`, before anything is sent: so nothing has to be taken back, with or without a window. A part that `move` or `flip` names counts
+  as moved even where it stood (`_placed`), else a bad place that it has already would pass. `allow` goes by names and kinds. Pads are judged as tracks (`Room.from_pad`):
+  KiCad's table has no rows from pad to pad. `test_clean.py` holds it against the DRC.
   Places for parts (`Board.room_for`, `e.move(near=)`) come from the same search (`room.nearest`): `Room.spots` turns each pair of a pad and a thing there into a polygon
   that the part's origin has to keep from (`shadows`), pads that are near only once the squares are small. Parts that move in a block are followed (`Room.shift`), not read anew.
   A block judges its own objects of parts (`BoardEdit._every`): one that the script read itself takes the place of the block's (`BoardEdit._part`).

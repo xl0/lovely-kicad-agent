@@ -81,10 +81,10 @@ longer. Reading goes on, and a tool that is only switched on is in nobody's way.
 
 Python on standard input. `sch` and `pcb` are the open documents. One `with` block is one undo step: it is sent whole when
 the block ends, or not at all if anything in it fails. It prints what changed, for the schematic every pin whose net is
-another than before: read that, it shows shorts and lost connections. A line with `!` says what a thing you placed lies on.
+another than before: read that, it shows shorts and lost connections. `!`: what a thing you placed lies on.
 "R3 was changed in the editor since it was read (what: old -> new)": the person was at it meanwhile and nothing was done. Read
-again and decide anew. That is noticed for what the block changes and for the parts whose pins or pads it names. If it was thought
-out for other things too, read earlier in the same script (`u = sch.part('U7')`), name them: `e.relies_on(u)`. A part object is good for
+again and decide anew. That is noticed for what the block changes and the parts whose pins or pads it names; for others that it was
+thought out for (`u = sch.part('U7')`): `e.relies_on(u)`. A part object is good for
 one block; for the next one read it again or give its reference.
 
     kc py <<'EOF'
@@ -103,8 +103,10 @@ one block; for the next one read it again or give its reference.
     kc sync --dry            # what "Update PCB from Schematic" would do; without --dry: does it, lists what is to be placed
     kc update                # parts that are not as in their libraries any more, and what an update would change; `kc update U1 'C*'`, `--all`: does it
     kc py <<'EOF'
-    with pcb.edit('Place C5 at U2.1') as e:             # tracks do not follow a part on the board
+    with pcb.edit('Place C5 at U2.1', clean=True) as e: # clean: nothing is done if it would be too near to anything
         e.move('C5', near='U2.1', angle=90)
+    for e, at in pcb.first('J4', (90, 70), (90, 75)):   # the first clean one of these
+        e.move('J4', to=at)
     EOF
     kc undo                  # takes back what your last command did, in both editors; again: the one before. `kc redo`
                              # `--block`: of a script with several blocks only the last one
@@ -122,15 +124,14 @@ A script ends after 30 minutes, between two blocks and not counting what it wait
 - [references/sharp-edges.md](references/sharp-edges.md): read before you use `sch.api` / `pcb.api` directly, or when KiCad
   does something odd
 
-After an edit: `kc look` at it, and take it back if it came out badly. A drawing can be right electrically and unreadable.
-`kc undo` refuses when the person has changed something since: ask them.
+After an edit `kc look` at it: it can be right and unreadable. `kc undo` refuses if the person changed something since: ask.
 `kc log --since 8h` tells what your calls took, by command or `--by agent`, from a log that stays on this machine (`KC_LOG=0`: none).
 
 ## Check and hand over
 
     kc erc                   # after schematic edits
     kc overlaps --mine       # texts on a sheet that sit on each other or on a line, of what you made or changed; without --mine: all
-    kc drc --parity          # after board edits, and whether board and schematic agree
+    kc drc --parity          # when the board is done, and whether board and schematic agree
     kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.

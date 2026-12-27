@@ -186,7 +186,7 @@ def upsets(board, bed, a):
         after = seen()
         for m in set(after) - (set(before) if what != 'edge' else {m for m in before if m[0] not in AREAS}):  # what was beyond the old edge may be beyond the new one
             on_area = m[0] in AREAS
-            theirs |= {names[i]: kind_name(m[0]) for i in m[1:] if i in names and (on_area or names[i][:4] in ('trac', 'via ') and mine & set(m[1:]))}
+            theirs |= {names[i]: kind_name(m[0]) for i in m[1:] if i in names and (on_area or i not in mine and mine & set(m[1:]))}
         if new:
             board.remove_items(new)
         if gone:
@@ -195,7 +195,12 @@ def upsets(board, bed, a):
             f.position, f.orientation = was
             board.update_items(moved)
         full = max(collections.Counter(m[0] for m in after).values(), default=0) >= LIMIT  # KiCad has not told all then
-        missed, false = set(theirs) - set(ours), set() if full else set(ours) - set(theirs)
+        missed, false = set(theirs) - set(ours), set() if full else {n for n in set(ours) - set(theirs) if not n.startswith(('a text', 'a drawing'))}  # those have no name in `names`
+        if what == 'part' and not board.get_design_rules().rules.proto.constraints.hole_clearance.value_nm:  # KiCad says nothing of a pad in another's hole then; it is none the better
+            bare = {reference(p) for p in parts if any(isinstance(i, Pad) and i.proto.type == bt.PT_NPTH for i in p.definition.items)}
+            untold = {n for n in false if n[:4] == 'pad ' and reference(f) in bare or n.startswith('a hole of ')}
+            false -= untold
+            count['part: in a hole, KiCad silent'] += len(untold)
         count.update({f'{what}s': 1, f'{what}: both': len(set(ours) & set(theirs)), f'{what}: missed': len(missed), f'{what}: false': len(false)})
         if a.show and (missed or false):
             lines.append(f'    {told}: MISSED {[(n, theirs[n]) for n in sorted(missed)][:4]} FALSE {[(n, ours[n]) for n in sorted(false)][:4]}')

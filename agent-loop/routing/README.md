@@ -26,6 +26,8 @@ built on it; here it is measured, on whole boards and with rules made for that. 
                                                            # random places of the demos: after every change to room.py or `Rules`. 20 s a board, vme-wren minutes
                                                            # --upset 15: also new keep-outs, outlines and moved parts against what was there
                                                            # --places 40: parts put where `pcb.room_for` finds a place, and a little nearer
+    $P test_clean.py [--boards BOARD ...] [--edits 40] [--rules F.kicad_dru ...]   # random `pcb.edit(clean=True)`, then the whole DRC: errors in what was kept,
+                                                           # false alarms in what was refused; 1 to 5 minutes a board. After every change to what `!` tells
     $P test_pairs.py [--source KICAD_TREE] [PROJECT ...]   # differential pairs and the rest from nothing, what the way back gains
     $P lab.py strip BOARD.kicad_pro OUT                    # OUT/original, and OUT/bare without tracks
     $P lab.py batch OUT/bare OUT/B --costs In1:4,In2:3 seconds=60 tidy=15 threads=6
