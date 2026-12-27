@@ -140,17 +140,20 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 
 
 class Small(Project):
-    """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer"""
-    def __init__(self, name, pads, tracks, inner=0, side='F.Cu'):
+    """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer;
+    planes: {layer: net} of zones over all of the board"""
+    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}):
         self.dir, self.errors = f'{TMP}/{name}', collections.Counter()
         self.pro = f'{self.dir}/{name}.kicad_pro'
         os.makedirs(self.dir)
-        number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3])]))}
+        number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3]), *planes.values()]))}
         parts = [f'(footprint "x:P" (layer "{side}") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) '
                  f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
         corner = [(5, 5), (60, 5), (60, 50), (5, 50)]
         lines = [f'(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.2) (layer "{layer}") (net {number.get(n, 0)}))' for layer, (a, b), (c, d), n in tracks]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
+        edge += [f'(zone (net {number[n]}) (net_name "{n}") (layer "{layer}") (hatch edge 0.5) (connect_pads (clearance 0.2)) (min_thickness 0.2) (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3)) '
+                 f'(polygon (pts {" ".join(f"(xy {x} {y})" for x, y in corner)})))' for layer, n in planes.items()]
         copper = ' '.join(f'({k + 1} "In{k + 1}.Cu" signal)' for k in range(inner))
         with open(f'{self.dir}/{name}.kicad_pcb', 'w') as f:
             f.write(f'(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) {copper} (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
@@ -344,7 +347,7 @@ zones = {z.net.name for z in pcb.api.get_zones() if z.net}
 print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name not in zones and not t.net.name.endswith(('+', '-', 'P', 'N')))[1])""")
     air.py(UNROUTE, net)
     code, out, plan, _ = air.route(net)
-    check('planes: no tracks there, and says so', not code and plan and re.search(r'no tracks on In1\.Cu, In2\.Cu', out) and not re.search(r'by layer:.*In\d', out), out)
+    check('planes: no tracks there, and says so', not code and plan and re.search(r'no tracks on In1\.Cu \(declared a power plane\), In2\.Cu', out) and 'LEFT ALONE' not in out and not re.search(r'by layer:.*In\d', out), out)
     code, out, plan, _ = air.route(net, '--planes', 'none', '--cost', 'F.Cu=9', 'B.Cu=9')
     check('--planes none allows them', not code and plan and re.search(r'by layer:.*In\d', out), out)
     air.kc('stop', '--discard')
@@ -431,6 +434,17 @@ with pcb.edit('Begun') as e:
     told = re.search(r'1 pairs of lines run over one another .*: D5 on B.Cu (\d+)[\d.]* mm over D6 on In2.Cu', out)
     check('a new line along another one on the next copper layer is told, one across it is not', not code and plan and told and int(told[1]) >= 3 and "D7 on" not in out, out)
     over.kc('stop', '--discard')
+
+    # Three layers have a wall between the two pads, the fourth is a plane, though its type is `signal` as KiCad makes them
+    plane = Small('plane', dict(A=((20, 20), (40, 20))), [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')], 2, planes={'In2.Cu': 'GND'})
+    plane.kc('start', '--convert')
+    code, out, plan, _ = plane.route('A')
+    check('no track goes into a plane by itself, whatever its type; told that lines stay open for it', not code and plan and plan['open'] == 1 and not plan['new'] and
+          'no tracks on In2.Cu (a plane of GND): LEFT ALONE, THOUGH 1 LINE STAYS OPEN. --cost In2.Cu=3 opens' in out, out)
+    for named in ('--cost', 'In2.Cu=3'), ('--planes', 'none'), ('--planes', 'In1.Cu'):
+        code, out, plan, _ = plane.route('A', *named)
+        check(f'  {" ".join(named)}: it does', not code and plan and not plan['open'] and re.search(r'In2.Cu \d+ mm', out) and 'LEFT ALONE' not in out, out)
+    plane.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')

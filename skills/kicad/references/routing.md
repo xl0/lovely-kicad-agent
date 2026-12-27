@@ -42,8 +42,9 @@ or assertions: the answer names those rules, and the rule check on the copy find
     --planes In1.Cu,In2.Cu                # no tracks there; `none`: tracks everywhere
 
 On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole: about half the tracks there, some more vias.
-Without `--planes` the inner layers that the board declares as power planes get no tracks, and those that zones mostly fill are dear.
-The answer says which, and how much went there all the same.
+Without `--planes` planes get no tracks: inner layers that the board declares as such, or that zones fill for more than half of the board, whatever their type.
+The answer names them, also if lines stay open for it. A track in a plane cuts the way back of what runs over it: open one only if the person wants it,
+`--cost In2.Cu=3` for that one, `--planes none` for all.
 
 ## A bus from one row of pads to another: `--bundle`
 

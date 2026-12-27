@@ -51,7 +51,7 @@ STEPS, CELLS = (0.05, 0.1), 3e6  # mm, the router's grid: the finer one, which s
 VIA = 4  # what the router takes a via for, in mm of track
 LONG_OVER, THIN = 3, 0.5  # mm: along the track of another net on the next copper layer; laminate that is thin enough for that to matter (0.48: what KiCad takes for four layers if nobody has set it)
 FAR = 10  # times the straight way, and 30 mm more than it: such a line is left open
-FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that is that dear
+FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that gets no tracks; an outer one that is declared a power plane is that dear
 WAY = 3  # mm: so near to a pad a free place for its via is looked for
 MANY, NEAR = 500, 5  # open lines of nets with a zone: of more only those are heeded that end so near to a new line, mm
 ROOM = 1.0  # mm between nets that are to be of one length: meanders need it
@@ -246,27 +246,32 @@ def wishes(a, board, rules_planes):
         dear = [x for x in dear if x not in cost]
     else:
         planes, dear = [layer(x, '--planes') for x in a.planes.split(',') if x and x != 'none'], []
+    why = {x: planes[x] for x in planes if x not in cost} if a.planes is None else {}
     planes = [x for x in planes if x not in cost]  # who gives it a price wants tracks there
     if not set(copper) - set(planes):
         raise Problem('no layer is left for tracks')
     cost.update(dict.fromkeys(dear, DEAR))
-    return planes, {x: (cost.get(x, 1), prefer.get(x, '-')) for x in copper}, via, (planes if a.planes is None else [], dear)
+    return planes, {x: (cost.get(x, 1), prefer.get(x, '-')) for x in copper}, via, (why, dear)
 
 
 def power_layers(pcb, board):
-    """([inner layers that the board declares as power planes], [an outer one so declared, which has the parts' pads, and inner layers that
-    zones mostly fill])"""
+    """({inner layer that is a plane: why it is taken for one}, [outer ones that the board declares as power planes: the parts' pads are there]).
+    A plane is what the board declares so, or what zones fill for the most part: KiCad calls each new layer `signal`, and few change that"""
+    from .placeio import outline_area  # it needs this module
     with open(pcb) as f:  # the API does not tell a layer's type. The file is our own copy
         head = f.read(20000)
     power = [m[1].removesuffix('.Cu') for m in re.finditer(r'\(\d+ "([\w.]+\.Cu)" power\b', head)]
-    x1, y1, x2, y2 = board.outline() or (0, 0, 0, 0)
-    filled = collections.Counter()
+    filled = collections.defaultdict(collections.Counter)
     for z in board.api.get_zones():
         if z.proto.type == bt.ZT_COPPER:
             for layer, polygons in z.filled_polygons.items():
-                filled[layer_name(layer).removesuffix('.Cu')] += sum(area(flat(p.proto.outline)) - sum(area(flat(h)) for h in p.proto.holes) for p in polygons)
-    full = [x for x, v in filled.items() if x.startswith('In') and v > FULL * (x2 - x1) * (y2 - y1) > 0]
-    return [x for x in power if x.startswith('In')], sorted({x for x in power + full if not (x in power and x.startswith('In'))})
+                filled[layer_name(layer).removesuffix('.Cu')][short(z.net.name) if z.net and z.net.name else 'no net'] += sum(area(flat(p.proto.outline)) - sum(area(flat(h)) for h in p.proto.holes) for p in polygons)
+    whole = outline_area(board.api, board.api.get_footprints()) if board.outline() else math.inf
+    planes = {x: 'declared a power plane' for x in power if x.startswith('In')}
+    for x, nets in filled.items():
+        if x.startswith('In') and x not in planes and sum(nets.values()) > FULL * whole:
+            planes[x] = f'a plane of {" and ".join(n for n, v in nets.most_common(2) if v > 0.1 * whole)}'
+    return planes, sorted(x for x in power if not x.startswith('In'))
 
 
 def area(p):
@@ -981,9 +986,10 @@ def lay_open(c, a, d):
             [f'{n} {"/".join(f"{w:g}" for w in sorted({t.width / MM for t in ts}))} mm for {sum(t.length() for t in ts) / MM:.1f} of {sum(t.length() for t in tracks if t.net.name == n) / MM:.1f} mm'
              for n, ts in sorted(thin.items())], 8))
     if of_power:
-        lines.append(f'no tracks on {", ".join(x + ".Cu" for x in of_power)}: declared as power planes. --planes none allows them')
+        lines.append(f'no tracks on {", ".join(f"{x}.Cu ({why})" for x, why in of_power.items())}: ' + (f'LEFT ALONE, THOUGH {lines_left} LINE{"S STAY" if lines_left > 1 else " STAYS"} OPEN. ' if lines_left else '') +
+                     f'--cost {next(reversed(of_power))}.Cu=3 opens one to tracks, which cut it; --planes none opens all')
     if dear:
-        lines.append(f'tracks avoid {", ".join(x + ".Cu" for x in dear)}, which zones fill or the board declares as power planes: {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
+        lines.append(f'tracks avoid {", ".join(x + ".Cu" for x in dear)}, which the board declares as power planes: {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
     thin_between = {k: mm for k, mm in laminates(api).items() if mm <= THIN}
     if over := [x for x in upon(tracks, after.values(), thin_between, poured) if x[0] >= LONG_OVER]:
         lines.append(f'{len(over)} pairs of lines run over one another on neighbouring copper layers, with nothing but laminate between, for {LONG_OVER} mm and more: ' +

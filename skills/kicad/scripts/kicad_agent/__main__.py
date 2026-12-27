@@ -113,7 +113,7 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--fix', {'nargs': '+', 'default': [], 'metavar': 'NET|PAD', 'help': 'with --swap: nets that keep their pads, pads that keep their nets'}),
         ('--plug', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': "with --swap: nets whose pads there get a via each before all else; default: those with a zone on another layer"}),
         ('--series', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': "with --swap: 'R6*', parts of two pads between such a pad and its line, which the plan puts beside the part"}),
-        ('--planes', {'help': "In1.Cu,In2.Cu: layers without tracks; 'none'. Default: those that the board declares as power planes, and inner ones that zones fill are dear"}),
+        ('--planes', {'help': "In1.Cu,In2.Cu: layers without tracks; 'none'. Default: inner layers that zones fill for the most part, or that the board declares as power planes"}),
         ('--cost', {'nargs': '+', 'default': [], 'metavar': 'WHAT=TIMES', 'help': 'In2.Cu=3 via=2: how much dearer than usual'}),
         ('--prefer', {'nargs': '+', 'default': [], 'metavar': 'LAYER=h|v', 'help': 'F.Cu=h B.Cu=v: direction of most tracks on a layer'}),
         ('--seconds', {'type': int, 'default': 90, 'help': 'for the search, at most; reading a large board and the checks come on top'}),
