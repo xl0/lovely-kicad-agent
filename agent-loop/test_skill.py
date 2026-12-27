@@ -1694,6 +1694,17 @@ def headless(out):
         run.says('the board turned over: every pad where it should be, on the other side', r, 'wrong 0')
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
+        made = f'{os.path.dirname(run.project)}/second/second'
+        run.says('a new project', run.kc('start', '--new', made), f'{made}: a KiCad without a window')
+        second = Run(run.env, made + '.kicad_pro', out)
+        run.says('its schematic takes edits', second.kc('py', stdin="with sch.edit('First') as e: e.place('Device:R', at=(101.6, 101.6), value='1K')\n" + CLASSES), 'R1', 'clearance [')
+        second.kc('save')
+        run.check('all is on disk', 'Device:R' in text(made + '.kicad_sch') and all(os.path.getsize(made + s) for s in ('.kicad_pcb', '.kicad_pro')))
+        run.says('not over one that is there', run.kc('start', '--new', made, code=1), 'nothing made: ', 'there already')
+        run.says('nor beside one', run.kc('start', '--new', made[:-6] + 'third', code=1), 'nothing made: ', 'needs one of its own')
+        run.says('nor without a name', run.kc('start', '--new', os.path.dirname(made), code=1), 'give the name of the project too')
+        second.kc('stop')
+        run.failed += second.failed
         run.says('not reloaded with unsaved edits', run.kc('reload', code=1), 'unsaved edits in')
         run.kc('save')
         outside(run, 0.123)

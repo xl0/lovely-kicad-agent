@@ -43,6 +43,7 @@ FLAG = {'action': 'store_true'}
 command('status', 'which projects are open where, whose changes are unsaved, and what the person sees')
 command('start', 'connect to the KiCad that has the project, opening its editors; if none has, start one without a window',
         ('--window', {**FLAG, 'help': "start it with a window, on the person's display"}),
+        ('--new', {'metavar': 'DIR/NAME', 'help': 'make this project first, with an empty schematic and board; with --window in a KiCad of its own, beside those that are open'}),
         ('--convert', {**FLAG, 'help': "the person said yes: save a project of an older format in this KiCad's, for good"}))
 command('stop', 'end a KiCad without a window; the person\'s, with one, only with --asked', ('--discard', {**FLAG, 'help': 'even with unsaved edits'}),
         ('--asked', {**FLAG, 'help': "the person said to end their KiCad: its editors are closed, then it is ended"}))
@@ -173,6 +174,10 @@ def run(a):
         bindings_for([sessions.connect(a.project).socket])
         print('\n'.join(sessions.reload(a.project)))
         return 0
+    if a.command == 'start' and a.new:
+        a.project = sessions.create(a.new).project
+        if a.window:  # one with a window can't make it
+            sessions.stop(a.project)
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
     bindings_for([s.socket])
     sessions.at_work(s.project, a.command)

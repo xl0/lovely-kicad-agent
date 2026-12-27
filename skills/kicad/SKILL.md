@@ -55,7 +55,7 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
     kc start         # connect to the KiCad that has the project; if none has, start one without a window
 
 `kc start --window` opens a KiCad on the person's screen: only if they asked for that (it waits for one that is just closing its
-editors). `kc stop` ends one without a window.
+editors). `kc stop` ends one without a window. `kc start --new DIR/NAME` makes a new project first.
 
 `kc reload` after files of the project were changed on disk (git, a script): it waits until KiCad holds what is there, or says what it
 waits for. What is read without it: [references/sharp-edges.md](references/sharp-edges.md), "Files changed on disk".

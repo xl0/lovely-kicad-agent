@@ -152,18 +152,10 @@ The sheet's side of it is a pin on the symbol (add it in the root sheet's block,
 
 ## A new project
 
-In a KiCad without a window (a person's KiCad: ask them). Save what is open first; the new project's directory is made too.
+    kc start --new /work/second/second            # makes the directory, an empty schematic and board, and leaves them open without a window
+    kc start --new /work/second/second --window   # in a window of its own on the person's screen, beside the others: only if they want that
 
-    from google.protobuf.empty_pb2 import Empty
-    from kipy.proto.common.commands.project_commands_pb2 import CloseAllDocuments
-    from kipy.proto.common.types.base_types_pb2 import DocumentType as D
-    c = session.client
-    c._client.send(CloseAllDocuments(), Empty)                  # another project's documents are in the way: refused otherwise
-    c.create_document('/work/second/second.kicad_sch', D.DOCTYPE_SCHEMATIC)
-    c.create_document('/work/second/second.kicad_pcb', D.DOCTYPE_PCB)
-    c.get_schematic().save(); c.get_board().save()              # now the files and `second.kicad_pro` are there
-
-`sch` and `pcb` of that script are the old project's and gone: go on in a new `kc` in `/work/second` (`kc start`, then as always). A project has
+It needs a directory of its own. Then go on there (`cd /work/second`, or `kc -p /work/second`). A project has
 libraries of its own: those of `mine` are not in the new one (add their rows again, copy `mine.pretty` and `mine.kicad_sym`).
 
 ## Reading

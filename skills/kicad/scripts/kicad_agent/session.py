@@ -461,16 +461,32 @@ def configuration():
     return dict(os.environ, KICAD_CONFIG_HOME=own)
 
 
-def start(project=None, window=False):
+def create(path):
+    """A new project DIRECTORY/NAME, with an empty schematic and an empty board, in a KiCad without a window of its own"""
+    project = os.path.abspath(path.removesuffix('.kicad_pro'))
+    if os.path.isdir(project) or path.endswith(os.sep):
+        raise Problem(f'{path} is a directory: give the name of the project too, as {os.path.join(path, os.path.basename(project))}')
+    if there := [project + suffix for suffix in ('.kicad_pro', *SUFFIX.values()) if os.path.exists(project + suffix)]:
+        raise Problem(f'nothing made: {" and ".join(there)} {"is" if len(there) == 1 else "are"} there already')
+    if near := glob.glob(f'{glob.escape(os.path.dirname(project))}/*.kicad_pro'):
+        raise Problem(f'nothing made: {near[0]} has that directory, and a project needs one of its own')
+    session = start(project, new=True)
+    for document in session.client.get_schematic(), session.client.get_board():  # no files yet, so none of ours
+        document.save()
+    return session
+
+
+def start(project=None, window=False, new=False):
     """The Session of the KiCad that has the project, with both editors open; else a new one:
-    without a window, or with one on $DISPLAY. A new one keeps running until `stop` (or the person closes it)."""
-    project = find_project(project)
-    if project is None:
-        return connect().open()
-    try:
-        return connect(project).open()
-    except Problem:
-        pass
+    without a window, or with one on $DISPLAY. A new one keeps running until `stop` (or the person closes it). `new`: see `create`."""
+    if not new:
+        project = find_project(project)
+        if project is None:
+            return connect().open()
+        try:
+            return connect(project).open()
+        except Problem:
+            pass
     if told := clear_locks(project):
         print(told)
     binary = f'{PREFIX}/bin/{"kicad" if window else "kicad-cli"}'
@@ -500,8 +516,10 @@ def start(project=None, window=False):
     if window:
         session.to_front = True
         return session.open()
-    for kind in (PCB, SCH):
-        if os.path.exists(project + SUFFIX[kind]):
+    for kind in (SCH, PCB) if new else (PCB, SCH):
+        if new:
+            session.client.create_document(project + SUFFIX[kind], kind)
+        elif os.path.exists(project + SUFFIX[kind]):
             session.client.open_document(project + SUFFIX[kind], kind)
     return session
 
