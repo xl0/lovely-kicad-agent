@@ -450,6 +450,28 @@ rule = NetClassPatternAssignment()
 rule.pattern, rule.netclass = 'PATTERN', 'CLASS'
 sch.api.get_project().set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
 '''
+# many texts of parts at once, and texts of their own by their words and place, on both sides
+MANY_TEXTS = '''
+def hidden():
+    return sum(not p.item.value_field.visible for p in pcb.parts() if p.ref.startswith('R'))
+resistors = sum(p.ref.startswith('R') for p in pcb.parts())
+was = hidden()
+with pcb.edit('Values away') as e: e.text('R*', field='value', visible=False)
+print('hidden', hidden() == resistors)
+with pcb.edit('Again') as e: e.text('R*', field='value', visible=False)
+with pcb.edit('A note') as e: e.note('rev A', (100, 60))
+with pcb.edit('Changed') as e: e.text('rev*', words='rev B', size=1.5, by=(2, 0))
+with pcb.edit('Turned') as e: e.text((102, 60), angle=90)
+with pcb.edit('Gone') as e: e.text('rev B', remove=True)
+print('left', [t.value for t in pcb.api.get_text() if t.value.startswith('rev')])
+with sch.edit('Values away') as e: e.text('R*', 'value', visible=False)
+with sch.edit('Again') as e: e.text('R*', 'value', visible=False)
+print('sheet', all(not p.item.value_field.visible for p in sch.parts() if p.ref.startswith('R')))
+words = sch.api.get_text()[0].value
+with sch.edit('A free text') as e: e.text(words, words='other words', size=2, by=(2.54, 0))
+with sch.edit('Gone') as e: e.text('other words', remove=True)
+print('sheet texts', 'other words' in [t.value for t in sch.api.get_text()])
+'''
 RULES = '''
 from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
 project = pcb.api.get_project()
@@ -1726,6 +1748,10 @@ def headless(out):
         run.kc('rename', 'OTHER', 'DATA-RB7')
         run.kc('py', stdin=BY_NAME.replace('PATTERN', '/DATA-*').replace('CLASS', ''))
         run.kc('py', stdin=UNLOOSE)
+        r = run.kc('py', stdin=MANY_TEXTS)
+        run.says('many texts at once, and only what differs', r, 'hidden True', 'texts: nothing to change')
+        run.says('a text of its own is found by words and place, changed and removed', r, "text 'rev B' at 102,60", "- text 'rev B' at 102,60", 'left []')
+        run.says('on a sheet too', r, 'sheet True', "text 'other words' at", "- text 'other words'", 'sheet texts False')
         steps(run, lambda name, editor, function: function())
         run.kc('py', stdin=MOVE)
         run.says('stop keeps unsaved work', run.kc('stop', code=1), 'unsaved')

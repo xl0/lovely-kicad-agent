@@ -24,7 +24,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .boardio import flat
 from .children import end_with_us, start
-from .schematic import match_net, meet, mm, natural, net_classes_left, vec
+from .schematic import match_net, meet, mm, natural, net_classes_left, text_targets, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
@@ -433,6 +433,7 @@ class BoardEdit(Edit):
         self._tracks = document.api.get_tracks()
         self._gone = set()  # ids of what is deleted
         self._around = None  # (the Room, of what state), see _room
+        self._texts = None  # the texts of their own, once `text` has read them
 
     def _part(self, ref):
         if isinstance(ref, Footprint):
@@ -517,31 +518,84 @@ class BoardEdit(Edit):
             self.changes.append(f'  {len(loose)} track ends that were on its pads are not any more')
         return part
 
-    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference', free=False):
-        """The text of a part's 'reference' or 'value': moves it `to` a point or `by` (dx, dy), turns it, shows or hides it. `free`: to the first
-        place round the part where it covers no pad, courtyard or other text (told if there is none: it stays). Parts moved in the same block
-        count where they were."""
-        part, name = self._part(ref), field.lower()
-        if name not in ('reference', 'value'):
+    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference', free=False, words=None, size=None, remove=False):
+        """Texts. `ref`: parts, by reference, 'R*' or a list: their 'reference' or 'value' (`field`). Or texts of their own: by their
+        words ('rev*'), by the place (x, y) of one, or as read from `pcb.api`. `to` a point (one text) or `by` (dx, dy), `angle`, `visible`,
+        `size` mm high. `free`: a part's text to the first place round the part where it covers no pad, courtyard or other text (told if
+        there is none: it stays; parts moved in the same block count where they were). Texts of their own also: `words`, `remove`."""
+        def own():
+            if self._texts is None:
+                self._texts = [(t.value, mm(t.top_left if hasattr(t, 'top_left') else t.position), t) for t in self.document.api.get_text()]
+            return self._texts
+        found, texts = text_targets(ref, lambda: self._every, own)
+        name = field.lower()
+        if found and name not in ('reference', 'value'):
             raise Problem(f"only the texts 'reference' and 'value' can be moved, not {field!r}")
-        field = part.item.reference_field if name == 'reference' else part.item.value_field
-        if free:
-            to = self._free_text(part, field)
-            if to is None:
-                self.changes.append(f'{part.ref}: no room for its {name}, left where it is')
-                return
-        if by is not None:
+        if to is not None and len(found) + len(texts) > 1:
+            raise Problem(f'`to` is for one text, these are {len(found) + len(texts)}: `by`')
+        if found and (words is not None or remove):
+            raise Problem("the words of a part's text are the schematic's (`e.set`, `kc sync`); `visible=False` hides one")
+        if texts and (visible is not None or free):
+            raise Problem('a text of its own cannot be hidden (`remove=True`), and `free` is for the texts of parts')
+        same, changes = 0, len(self.changes)
+        for part in found:
+            field = part.item.reference_field if name == 'reference' else part.item.value_field
+
+            def state():
+                attributes = field.text.attributes
+                return in_board(part.item, field.text.position), attributes.angle, attributes.size.x, field.visible
+            before, target = state(), to
+            if free:
+                target = self._free_text(part, field)
+                if target is None:
+                    self.changes.append(f'{part.ref}: no room for its {name}, left where it is')
+                    continue
+            if by is not None:
+                target = before[0][0] + by[0], before[0][1] + by[1]
+            if target is not None:
+                field.text.position = from_board(part.item, self._point(target))
+            if angle is not None:
+                field.text.attributes.angle = angle
+            if size is not None:
+                field.text.attributes.size = vec((size, size))
+                field.text.attributes.stroke_width = round(size * 0.15 * 1e6)
+            if visible is not None:
+                field.visible = visible
+            if state() == before:
+                same += 1
+                continue
+            self.update(part.item)  # never the field alone: KiCad would read its position in another frame
             x, y = in_board(part.item, field.text.position)
-            to = x + by[0], y + by[1]
-        if to is not None:
-            field.text.position = from_board(part.item, self._point(to))
-        if angle is not None:
-            field.text.attributes.angle = angle
-        if visible is not None:
-            field.visible = visible
-        self.update(part.item)  # never the field alone: KiCad would read its position in another frame
-        x, y = in_board(part.item, field.text.position)
-        self.changes.append(f'{name} {part.ref} at {x:g},{y:g}' + ('' if field.visible else ', hidden'))
+            self.changes.append(f'{name} {part.ref} at {x:g},{y:g}' + ('' if field.visible else ', hidden'))
+        for had, at, item in texts:
+            if remove:
+                self.delete(item)
+                self.changes.append(f'- text {had!r} at {at[0]:g},{at[1]:g}')
+                continue
+            box = hasattr(item, 'top_left')
+            attributes = item.attributes
+            state = lambda: (mm(item.top_left if box else item.position), attributes.angle, attributes.size.x, item.value)
+            before = state()
+            if words is not None:
+                item.value = words
+            if size is not None:
+                attributes.size = vec((size, size))
+                attributes.stroke_width = round(size * 0.15 * 1e6)
+            if angle is not None:
+                attributes.angle = angle
+            if by is not None or to is not None:
+                dx, dy = by if by is not None else (self._point(to)[0] - at[0], self._point(to)[1] - at[1])
+                for corner in ('top_left', 'bottom_right') if box else ('position',):
+                    x, y = mm(getattr(item, corner))
+                    setattr(item, corner, vec((x + dx, y + dy)))
+            if state() == before:
+                same += 1
+                continue
+            self.update(item)
+            x, y = state()[0]
+            self.changes.append(f'text {item.value!r} at {x:g},{y:g}')
+        if same:
+            self.changes.append(f'texts: {"nothing to change, " if len(self.changes) == changes else ""}{same} {"is" if same == 1 else "are"} so already')
 
     def _free_text(self, part, field):
         """The nearest place round the part (a point, the text's middle) where a text meets no pad, courtyard or other text; None if no.

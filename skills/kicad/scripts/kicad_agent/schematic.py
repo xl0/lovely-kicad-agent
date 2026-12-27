@@ -1,6 +1,7 @@
 """The open schematic: parts, pins and nets, and small edits. Millimetres on the sheet, y down, as KiCad shows them."""
 import collections
 import contextlib
+import fnmatch
 import itertools
 import math
 import re
@@ -441,6 +442,30 @@ def net_classes_along(project, renamed):
     return lines
 
 
+def text_targets(what, parts, free):
+    """What `e.text` is told to change: ([parts], [texts of their own]). `parts`, `free`: functions that read them; a text of its own
+    is (words, (x, y), item, ...). A string is a reference or a glob of them, and only if no part fits, a text's words."""
+    if isinstance(what, list):
+        found = [text_targets(w, parts, free) for w in what]
+        return [p for f, _ in found for p in f], [t for _, f in found for t in f]
+    if hasattr(what, 'ref'):
+        return [what], []
+    if isinstance(what, str):
+        if found := [p for p in parts() if fnmatch.fnmatchcase(p.ref, what)]:
+            return found, []
+        if texts := [t for t in free() if t[0] == what] or [t for t in free() if fnmatch.fnmatchcase(t[0], what)]:
+            return [], texts
+        raise Problem(f'no part {what!r} and no text with these words')
+    if isinstance(what, tuple):
+        if texts := [t for t in free() if math.dist(t[1], what) < 1]:
+            return [], texts
+        raise Problem(f'no text within 1 mm of {what[0]:g},{what[1]:g}; there are: ' +
+                      (', '.join(f'{t[0]!r} at {t[1][0]:g},{t[1][1]:g}' for t in free()[:8]) or 'none'))
+    if texts := [t for t in free() if t[2].id.value == what.id.value]:
+        return [], texts
+    raise Problem(f'{what!r} is no text of its own')
+
+
 def match_net(name, names):
     if name in names:
         return name
@@ -479,6 +504,7 @@ class SchematicEdit(Edit):
         self._joined = set()  # where the pins are that get a wire, label, power symbol or another part's pin
         self._placed = set()  # ids of parts and labels that are placed, or whose texts are: `report` says what they lie on
         self._texted = set()  # those of them with a text that `text` has put somewhere
+        self._own_texts = None  # the texts of their own, once `text` has read them
         self._drawn = []  # wires drawn by places: [(a, b)]
         self.renamed = {}  # net: its new name
 
@@ -836,31 +862,97 @@ class SchematicEdit(Edit):
         self.changes.append(told if variant else '; design variant '.join([told, *part.variants()]))
         return part
 
-    def text(self, ref, field='value', to=None, by=None, angle=None, visible=None):
-        """Moves the text of a part's field ('reference', 'value', 'LCSC'...) `to` a point or `by` (dx, dy), off the grid if need be;
-        `angle` as it is to read: 0 or 90."""
-        part = self._part(ref)
-        self._on(part.sheet)
-        own = {'reference': part.item.reference_field, 'value': part.item.value_field, 'footprint': part.item.footprint_field}
-        users = list(part.item.user_fields)
-        f = own.get(field.lower()) or next((u for u in users if u.name == field), None)
-        if f is None:
-            raise Problem(f'{part.ref} has no field {field!r}: ' + ', '.join([*own, *(u.name for u in users)]))
-        if by is not None:
-            to = mm(f.text.position)[0] + by[0], mm(f.text.position)[1] + by[1]
-        if to is not None:
-            f.text.position = vec(to)
-        if angle is not None:  # KiCad turns it with the symbol
-            f.text.proto.attributes.angle.value_degrees = (angle + (90 if part.angle in (90, 270) else 0)) % 180
-        if visible is not None:
-            f.visible = visible
-        if field.lower() not in own:
-            part.item.user_fields = users
-        self.update(part.item, self.scope)
-        self._placed.add(part.item.id.value)
-        self._texted.add(part.item.id.value)
-        x, y = mm(f.text.position)
-        self.changes.append(f'{part.ref} {field} at {x:g},{y:g}' + ('' if f.visible else ', hidden'))
+    def text(self, ref, field='value', to=None, by=None, angle=None, visible=None, words=None, size=None, remove=False):
+        """Texts. `ref`: parts, by reference, 'R*' or a list: the text of their `field` ('reference', 'value', 'LCSC'...). Or texts of their
+        own: by their words ('rev*'), by the place (x, y) of one, or as read from `sch.api`; on the block's sheet, without one on all.
+        `to` a point (one text) or `by` (dx, dy), off the grid if need be; `angle` as it is to read: 0 or 90; `visible`; `size` mm high.
+        Texts of their own also: `words`, `remove`."""
+        def free():
+            if self._own_texts is None:
+                sheets = [self.sheet] if self.sheet else [s[3] for s in self.document.sheets()]
+                self._own_texts = list({i.id.value: (i.value, mm(i.top_left if hasattr(i, 'top_left') else i.position), i, s)
+                                   for s in sheets for i in self.document.api.for_sheet(s).get_text()}.values())
+            return self._own_texts
+
+        def parts():
+            return self.document.parts(sheet=self.sheet) if self.sheet else self.document.parts()
+        # one reference alone: as for other methods, the part's first unit
+        found, texts = ([self._part(ref)], []) if isinstance(ref, Part) or isinstance(ref, str) and any(r == ref for r, _ in self._parts) else \
+            text_targets(ref, parts, free)
+        if to is not None and len(found) + len(texts) > 1:
+            raise Problem(f'`to` is for one text, these are {len(found) + len(texts)}: `by`')
+        if found and (words is not None or remove):
+            raise Problem("the words of a part's text are `e.set`; `visible=False` hides one")
+        if texts and visible is not None:
+            raise Problem('a text of its own cannot be hidden: `remove=True`')
+        sheets = {sheet_key(s): s for s in (*(p.sheet for p in found), *(t[3] for t in texts))}
+        if len(sheets) == 1:
+            self._on(*sheets.values())
+        scope = lambda sheet: self.scope if len(sheets) == 1 else self.document.api.for_sheet(sheet)
+
+        def state(text, shown):
+            return mm(text.position), text.attributes.angle, text.attributes.size.x, text.value, shown
+        lines, same, without = [], 0, []
+        for part in found:
+            own = {'reference': part.item.reference_field, 'value': part.item.value_field, 'footprint': part.item.footprint_field}
+            users = list(part.item.user_fields)
+            f = own.get(field.lower()) or next((u for u in users if u.name == field), None)
+            if f is None:
+                if len(found) == 1:
+                    raise Problem(f'{part.ref} has no field {field!r}: ' + ', '.join([*own, *(u.name for u in users)]))
+                without.append(part.ref)
+                continue
+            before = state(f.text, f.visible)
+            if by is not None or to is not None:
+                f.text.position = vec(to if by is None else (before[0][0] + by[0], before[0][1] + by[1]))
+            if angle is not None:  # KiCad turns it with the symbol
+                f.text.proto.attributes.angle.value_degrees = (angle + (90 if part.angle in (90, 270) else 0)) % 180
+            if size is not None:
+                f.text.attributes.size = vec((size, size))
+            if visible is not None:
+                f.visible = visible
+            if state(f.text, f.visible) == before:
+                same += 1
+                continue
+            if field.lower() not in own:
+                part.item.user_fields = users
+            self.update(part.item, scope(part.sheet))
+            if len(sheets) == 1 and f.visible:  # what overlaps is looked for on one sheet; a hidden text covers nothing
+                self._placed.add(part.item.id.value)
+                self._texted.add(part.item.id.value)
+            x, y = mm(f.text.position)
+            lines.append(f'{part.ref} {field} at {x:g},{y:g}' + ('' if f.visible else ', hidden'))
+        for had, at, item, sheet in texts:
+            if remove:
+                self.delete(item, scope(sheet))
+                lines.append(f'- text {had!r} at {at[0]:g},{at[1]:g}')
+                continue
+            box = hasattr(item, 'top_left')
+            attributes = item.textbox.attributes if box else item.text.attributes
+            state_of = lambda: (mm(item.top_left if box else item.position), attributes.angle, attributes.size.x, item.value)
+            before = state_of()
+            if words is not None:
+                item.value = words
+            if size is not None:
+                attributes.size = vec((size, size))
+            if angle is not None:
+                attributes.angle = angle
+            if by is not None or to is not None:
+                dx, dy = by if by is not None else (to[0] - at[0], to[1] - at[1])
+                for corner in ('top_left', 'bottom_right') if box else ('position',):
+                    x, y = mm(getattr(item, corner))
+                    setattr(item, corner, vec((x + dx, y + dy)))
+            if state_of() == before:
+                same += 1
+                continue
+            self.update(item, scope(sheet))
+            x, y = state_of()[0]
+            lines.append(f'text {item.value!r} at {x:g},{y:g}')
+        self.changes += lines if len(lines) <= 5 else [f'{len(lines)} texts changed, the first: {"; ".join(lines[:3])}']
+        if without:
+            self.changes.append(f'no field {field!r} on: {" ".join(without[:8])}' + ' ...' * (len(without) > 8))
+        if same:
+            self.changes.append(f'texts: {"nothing to change, " if not lines else ""}{same} {"is" if same == 1 else "are"} so already')
 
     def rename_net(self, old, new):
         """Gives a net another name: every label and sheet pin that spells the old one, on all sheets. A sheet used twice has its

@@ -7,6 +7,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.move(['C5', 'C6'], by=(1, 0))             # several together: overlaps are judged when the block ends, with all of them moved
         e.move('J1', to='U2.7', pad='3', angle=0)   # pad='3': it is that pad that goes there (or by); angle alone: turns about it
         e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=
+        e.text('R*', field='value', visible=False)  # many at once: 'R*' or a list; size= mm; only what differs is changed
+        e.text('rev*', words='rev B', size=1.5)     # a text of its own, by its words, its place (x, y) or as read: also to=, by=, angle=, remove=True
         e.text('C5', free=True)                     # to the first place round the part that covers no pad, courtyard or text (their real boxes, from KiCad); told if none
         e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
         e.track('C5.1', (118, 80), (116, 78), 'U2.1')   # from pad to pad, through points
@@ -27,7 +29,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.zone(None, ['F.Cu', 'B.Cu'], [(100, 80), (110, 80), (110, 90), (100, 90)], keepout='copper vias')    # a keep-out: no net; also tracks, pads, footprints
         e.outline((100, 80), (140, 110))            # Edge.Cuts: two corners a rectangle, more a closed loop; layer=, width=. One there already: refused,
                                                     # `replace=True` takes the old away. `kc route` refuses on an outline that is not closed
-        e.note('rev A', (120, 112), layer='B.SilkS', size=1.5)    # a text of its own (`e.text` is a part's)
+        e.note('rev A', (120, 112), layer='B.SilkS', size=1.5)    # a new text of its own
 
 - Anything else made with `e.create(item)` (kicad-python's objects) is named in the report too, as `+ shape Edge.Cuts ...`. Its net:
   `e.assign([zone], 'GND')` takes a name; `pcb.net('GND')` only completes one to its full name (a string, not a `Net`).
@@ -76,6 +78,8 @@ board is not up to date then, and that part is not on it.
 
 A placed symbol or footprint is a copy: when its library changes, it stays as it was, and `kc erc` says `lib_symbol_mismatch`, `kc drc`
 `lib_footprint_mismatch`. `kc update` is KiCad's "Update Symbols / Footprints from Library", for the documents as they are open:
+A net tie that was moved or changed gets that warning too, "Net tie pad groups differ": KiCad writes its group `1,2` back as `1, 2`. The tie
+works as before; `kc update REF` mends the spelling.
 
     kc update                        # which parts differ, and what an update would change in each. Changes nothing
     kc update U1 'C*' --dry          # the same for these
