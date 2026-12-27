@@ -1076,8 +1076,8 @@ def anew_is_quiet(bed, run):
     run.says('a board changed in between is to be read again, the schematic not', r, 'the board was opened again', 'READ AGAIN',
              'the schematic was opened anew: it is as you last saw it')
     width(0.34)  # under the running KiCad: what was seen there is not in the file, unless KiCad reads it, which is told
-    run.kc('parts', 'C6')
-    run.says('so is one changed under the running KiCad', anew(), 'the board was opened again', 'READ AGAIN')
+    # it watches its files: whether `parts` finds the board read again already is a matter of time, and then it is the one to tell
+    run.says('so is one changed under the running KiCad', run.kc('parts', 'C6') + anew(), 'the board was opened again', 'READ AGAIN')
     r = anew(lambda: change(sheet, r'(\(property "Value" "[^"]*)', r'\1x'))
     run.says('and a sheet below the root', r, 'the schematic was opened again', 'the board was opened anew: it is as you last saw it')
     run.kc('show', 'C6')
