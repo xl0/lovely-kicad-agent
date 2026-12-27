@@ -48,8 +48,8 @@ def short(net):
 def targets(d, wanted, nets_pattern):
     """({net: (ohms or None, 'd'|'s', where it comes from, given)}, notes) for the nets to check. Given by the person (`wanted`:
     whole-name glob of class or net = ohms with d or s), else a tuning profile of the net's class, else a number in the class's
-    name (to confirm). notes: skipped (class: nets of a differential target that are no pair), unmatched (targets and net
-    patterns that match nothing), left (routed pairs not checked), se_pairs (nets of a pair given a single-ended target)."""
+    name (to confirm): 90ohm, or for a pair a usual value alone, as USB_90. notes: skipped (class: nets of a differential target
+    that are no pair), unmatched (targets and net patterns that match nothing), left (routed pairs not checked), se_pairs (nets of a pair given a single-ended target)."""
     routed = {t['net'] for t in d['tracks']}
     profiles = {p['profile_name']: p for p in d['profiles']}
     paired = lambda net: (p := pair_of(net)) and p[0] in routed
@@ -68,13 +68,15 @@ def targets(d, wanted, nets_pattern):
         found = None
         for spec in wanted:
             pat, v = spec.rsplit('=', 1)
-            if fnmatch.fnmatch(cls, pat) or any(fnmatch.fnmatch(x, pat) for x in names_of(net)):
+            if any(fnmatch.fnmatch(x, pat) for x in [cls, *cls.split('+'), *names_of(net)]):
                 hit[spec] += 1
                 found = (float(v.rstrip('ds')), v[-1] if v[-1] in 'ds' else mode, f'given: {spec}', True)
         if not found and (p := profiles.get(info['profile'] or '')):
             found = (p['target_impedance'], 'd' if p['type'] == 1 else 's', f"tuning profile '{p['profile_name']}' of class {cls}", True)
         if not found and (m := re.search(r'(\d+(?:\.\d+)?)\s*(?:ohms?|r)(?![a-z])', cls, re.I)):
             found = (float(m.group(1)), 'd' if cls in pairs_in or 'diff' in cls.lower() else 's', f'the name of class {cls}', False)
+        if not found and mode == 'd' and (m := re.search(r'(?<![\d.])(80|85|90|95|100|110|120)(?![\d.]|\s*[a-z])', cls, re.I)):   # USB_90
+            found = (float(m.group(1)), 'd', f'the name of class {cls}', False)
         if found and found[1] == 'd' and mode == 's':      # a differential target for a net that is no pair
             notes['skipped'][cls].append(net)
             found = None

@@ -38,7 +38,7 @@ connector, TX/RX of a PHY); or by the class the pair is in. The answer names pai
 
 kp names everything nobody told it in its `ASSUMED` line. Pass that line on, and ask about what is in it:
 
-- **Targets.** A class named `100ohm` or `zse_50r` gives a target "from the name: confirm". Ask: "class 100ohm: 100 Ω
+- **Targets.** A class named `100ohm` or `zse_50r`, or `USB_90` with pairs in it, gives a target "from the name: confirm". Ask: "class 100ohm: 100 Ω
   differential ±10 %?" Then give their answer with `--target CLASS=100d` (d differential, s single-ended), and `--tol`.
   Nets of a differential class that are no pair are named and left out. A single-ended target on two nets that are a pair
   is done as asked, and their differential value told beside it.

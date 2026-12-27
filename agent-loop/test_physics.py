@@ -449,6 +449,14 @@ def within(name, value, err, expected, extra=''):
 
 
 def review_z():
+    # what a class's name says of an impedance: a usual value alone counts for pairs only; of several classes each can be named
+    for cls, p, s in (('90ohm', 90, 90), ('USB_90', 90, None), ('PCIE_CLK_100+FAST', 100, None), ('ETH_100M', None, None), ('RATE_480', None, None)):
+        d = dump([('cu', 'F.Cu', 0.035)], [{'net': n, 'layer': 'F.Cu', 'w': 0.1, 'a': [0, 0], 'b': [1, 0]} for n in ('D_P', 'D_N')], cls=cls)
+        one = dump([('cu', 'F.Cu', 0.035)], [{'net': 'EN1', 'layer': 'F.Cu', 'w': 0.1, 'a': [0, 0], 'b': [1, 0]}], cls=cls)
+        got = [next((v[0] for v in impedance.targets(x, [], [])[0].values()), None) for x in (d, one)]
+        check(f'class {cls}: its impedance', got == [p, s], f'pair {got[0]}, single {got[1]}; expected {p}, {s}')
+    got = impedance.targets(dump([('cu', 'F.Cu', 0.035)], d['tracks'], cls='A+B'), ['B=85d'], [])[0]
+    check('--target names one of several classes', {v[0] for v in got.values()} == {85}, str(got))
     # a microstrip on a two-layer 1.6 mm board: the walls and lid of the cut must not count (it read 54.5 for 71)
     for w, z in ((1.5, 71.29), (2.9, 50.50)):
         d = dump([('cu', 'F.Cu', 0.035), ('d', 1.6, 4.5), ('cu', 'B.Cu', 0.035)], [{'net': 'S', 'layer': 'F.Cu', 'w': w, 'a': [0, 0], 'b': [12, 0]}],

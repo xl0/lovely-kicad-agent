@@ -83,6 +83,7 @@ project = b.get_project()
 pro = os.path.join(project.path, project.name + '.kicad_pro')
 profiles = json.load(open(pro)).get('tuning_profiles', {}).get('tuning_profiles_impedance_geometric', []) if os.path.exists(pro) else []
 json.dump({'board': b.name, 'project': pro, 'stackup': stack, 'profiles': profiles,
-           'nets': {n: {'class': c.name, 'profile': c.proto.board.tuning_profile or None}
+           # KiCad merges a net's classes into one "Effective for net: ...": the names of those it is made of
+           'nets': {n: {'class': '+'.join(x for x in c.proto.constituents if x != 'Default') or 'Default', 'profile': c.proto.board.tuning_profile or None}
                     for n, c in classes.items()},
            'sizes': sizes, 'tracks': tracks, 'vias': vias, 'pads': pad_list, 'zones': zones, 'edges': edges}, open(sys.argv[1], 'w'))

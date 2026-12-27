@@ -48,7 +48,8 @@ the plane is the mend. Each width the net has on the layer is told with its leng
 can't, and why (at the widest that fits it is still so much; no plane spans under it; the plane so far below; the gap).
 
 Targets, in this order: `--target` (given), a tuning profile of the net's class (target impedance and type), a number with
-`ohm` or `r` in the class name (assumed: to confirm). A pair is two routed nets named as KiCad names pairs (`_P`/`_N`, `P`/`N`,
+`ohm` or `r` in the class name, or for pairs a usual value alone (80 to 120: `USB_90`) (assumed: to confirm). A net in several
+classes has them all, as `ETH_100+FAST`; `--target` may name any one. A pair is two routed nets named as KiCad names pairs (`_P`/`_N`, `P`/`N`,
 `+`/`-`) and is walked along its positive net. Of unequal widths it is checked all the same: the differential impedance is
 that seen by a differential current (Z11 + Z22 − 2 Z12 of the modal impedance matrix), equal to 2 × Zodd when the widths
 are equal.
