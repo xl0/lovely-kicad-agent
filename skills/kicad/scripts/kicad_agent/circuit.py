@@ -83,3 +83,11 @@ class Wiring:
 def touches(p, a, b):
     return abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-3 and \
         min(a[0], b[0]) - 1e-4 <= p[0] <= max(a[0], b[0]) + 1e-4 and min(a[1], b[1]) - 1e-4 <= p[1] <= max(a[1], b[1]) + 1e-4
+
+
+def off_end(wires, at, way):
+    """The way off the end of a wire, if just one ends at the point, else `way`"""
+    ends = [q for a, b in wires for p, q in ((a, b), (b, a)) if p == at]
+    if len(ends) != 1 or (ends[0][0] == at[0]) == (ends[0][1] == at[1]):
+        return way
+    return tuple((v > w) - (v < w) for v, w in zip(at, ends[0]))

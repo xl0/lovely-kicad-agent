@@ -13,6 +13,7 @@ from changes import MM, BoardChanges, SheetChanges, contents, new_sheet, shifted
 from race import Race, intact
 from windows import BOARD_SETUP, PAGE, PCB, SCH, ZOOM, window
 from kipy.board_types import Field, Group, Track, Zone
+from kipy.common_types import SheetPath
 from kipy.geometry import Vector2
 from kipy.schematic_types import SchematicText, SheetSymbol
 
@@ -616,5 +617,38 @@ def window_fill(project):
         ok('  a full fill changes nothing more', not other(now, fills(b)), other(now, fills(b)))
 
 
+def window_regrouped(project):
+    """Parts, wires and labels go to another sheet and to a new one with their ids, in one transaction: one undo step for all sheets,
+    whichever of them the person sees"""
+    with window(project, SCH) as w:
+        s = w.kicad.get_schematic()
+        s.save()
+        root, below = (s.for_sheet(i) for i in s.iter_sheets())
+        box = next(iter(root.get_sheet_symbols()))
+        items = [*root.get_symbols(), *root.get_lines(), *root.get_labels(), *root.get_junctions(), *root.get_no_connects(), *root.get_text()]
+        there = [*below.get_symbols()][:5]
+        sheet = SheetSymbol()
+        sheet.proto.CopyFrom(box.proto)
+        sheet.proto.id.CopyFrom(new_id())
+        del sheet.proto.pins[:]
+        sheet.proto.page_number = '9'
+        sheet.filename_field.text.value, sheet.name_field.text.value = 'new.kicad_sch', 'New'
+        path = SheetPath(root._doc.sheet_path)
+        path.proto.path.add().CopyFrom(sheet.proto.id)
+        new = root.for_sheet(path)
+        for shown in root, below:
+            shown.focus_on_items(shown.get_symbols()[:1])
+            base = raw(s)
+            answer = root.apply_edits([root.remove_command([i.id for i in items]), below.remove_command([i.id for i in there]), root.create_command([sheet]),
+                                       new.create_command(items), root.create_command(there)], 'Regroup',
+                                      as_read=[root.as_read(items), below.as_read(there)])
+            ok('made', answer.status == OK and answer.changed, f'{status(answer.status)} {answer.message}')
+            after = raw(s)
+            ok('  with their ids', len(new.get_items_by_id([i.id for i in items])) == len(items) and len(root.get_items_by_id([i.id for i in there])) == len(there))
+            for what, redo, wanted in ('undone', False, base), ('done again', True, after), ('undone', False, base):
+                w.undo(SHEET, redo=redo)
+                same(f'  {what}', wanted, raw(s))
+
+
 CHECKS = {f.__name__: f for f in (window_undo, window_unchanged, window_busy, window_selection, window_points, window_revision, window_meanwhile, window_schematic_selection,
-                                  window_chance, window_autosave, window_made_again, window_fill)}
+                                  window_chance, window_autosave, window_made_again, window_fill, window_regrouped)}

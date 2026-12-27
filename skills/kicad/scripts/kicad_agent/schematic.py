@@ -13,7 +13,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType, Page
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
-                                  SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetSymbol)
+                                  SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetPin, SheetSymbol)
 
 from .session import Busy, Document, Edit, Problem, describe
 
@@ -25,6 +25,7 @@ PAGES = {getattr(PageSize, f'PS_{name}'): size for name, size in dict(  # landsc
     A5=(210, 148), A4=(297, 210), A3=(420, 297), A2=(594, 420), A1=(841, 594), A0=(1189, 841), GERBER=(812.8, 812.8),
     ANSI_A=(279.4, 215.9), ANSI_B=(431.8, 279.4), ANSI_C=(558.8, 431.8), ANSI_D=(863.6, 558.8), ANSI_E=(1117.6, 863.6),
     US_LETTER=(279.4, 215.9), US_LEGAL=(355.6, 215.9), US_LEDGER=(431.8, 279.4)).items()}
+EDGES = {st.SHS_LEFT: (-1, 0), st.SHS_RIGHT: (1, 0), st.SHS_TOP: (0, -1), st.SHS_BOTTOM: (0, 1)}  # the way a wire leaves a sheet's pin
 SPIN = {(-1, 0): st.SLSS_LEFT, (1, 0): st.SLSS_RIGHT, (0, -1): st.SLSS_UP, (0, 1): st.SLSS_BOTTOM}
 
 APART = 'move and remove in blocks of their own; `kc undo` takes back both, if one `kc py` made them'  # what hangs loose is found before a move
@@ -246,14 +247,7 @@ class Schematic(Document):
         for b in scope.get_item_bounds(scope.get_items()):  # of all, it has the markers of a check too
             p, s = b.full.position, b.full.size
             taken.append((p.x_nm / 1e6 - GRID, p.y_nm / 1e6 - GRID, (p.x_nm + s.x_nm) / 1e6 + GRID, (p.y_nm + s.y_nm) / 1e6 + GRID))
-        step = 2 * GRID
-        places = [(i * step, j * step, i * step + width, j * step + height)
-                  for i in range(5, int((w - 12 - width) / step) + 1) for j in range(5, int((h - 12 - height) / step) + 1)]
-        places.sort(key=lambda p: math.dist((x, y), (min(max(x, p[0]), p[2]), min(max(y, p[1]), p[3]))))
-        for p in places:
-            if not any(meet(p, t) for t in taken):
-                return tuple(round(v, 2) for v in p)
-        raise Problem(f'no free place of {width:g} x {height:g} mm on that sheet')
+        return nearest_free(taken, width, height, (w, h), (x, y))
 
     def annotate(self, *sheets, by_use=0, dry=False):
         """Numbers for all that has none (`R?`), in every use of its sheet, on all sheets or on these; what has one keeps it. The next free ones,
@@ -373,6 +367,19 @@ class Schematic(Document):
         markers = self.api.run_erc()
         self.left_markers(bool(markers))
         return markers
+
+
+def nearest_free(taken, width, height, page, near, corner=False):
+    """(x1, y1, x2, y2) on the grid of 2.54 mm, clear of the boxes `taken`, inside the frame of a page of that size: the nearest to the point, by its nearest
+    side or by its upper left `corner`"""
+    step, (x, y), (w, h) = 2 * GRID, near, page
+    places = [(i * step, j * step, i * step + width, j * step + height)
+              for i in range(5, int((w - 12 - width) / step) + 1) for j in range(5, int((h - 12 - height) / step) + 1)]
+    places.sort(key=lambda p: math.dist((x, y), p[:2] if corner else (min(max(x, p[0]), p[2]), min(max(y, p[1]), p[3]))))
+    for p in places:
+        if not any(meet(p, t) for t in taken):
+            return tuple(round(v, 2) for v in p)
+    raise Problem(f'no free place of {width:g} x {height:g} mm on that sheet')
 
 
 def spans(refs):
@@ -520,6 +527,12 @@ class SchematicEdit(Edit):
         self._own_texts = None  # the texts of their own, once `text` has read them
         self._drawn = []  # wires drawn by places: [(a, b)]
         self.renamed = {}  # net: its new name
+        # Of the calls that span sheets (sheets.py)
+        self.new_sheets, self.drawn = {}, {}  # {name: SheetInstance}, {sheet_key: sheets.Drawn}
+        self.published = {}  # {net: name of the global labels that hold it together, where `to_sheet` cut it}
+        self.nets_of = {i: n for (_, i), n in document.nets().items()}  # {id: net} before the block, and of what `to_sheet` adds
+        self.placed_on = {}  # {sheet_key: ids of labels made}
+        self._promised = set()  # references given to symbols that are not in `_parts`
 
     def _note(self):
         """What `_taken_back` needs without a window, where there is no undo"""
@@ -541,6 +554,15 @@ class SchematicEdit(Edit):
     def at_sheet(self, sheet):
         """`sch.api` of a sheet: one object for each, as a block's items go by it"""
         return self._scopes.setdefault(sheet_key(sheet), self.document.api.for_sheet(sheet))
+
+    def relies_on(self, *what):
+        for w in what:
+            if isinstance(w, SheetPin):  # KiCad gives them with their sheet's box only
+                box = next((b for b in self.scope.get_sheet_symbols() for p in b.pins if p.id.value == w.id.value and p.position == w.position), None)
+                if box is None:
+                    raise Problem(f'the sheet pin {w.text.value!r} was moved or deleted in the editor since it was read: nothing done, read again')
+                w = box
+            super().relies_on(w)
 
     def _where(self, item):
         """The scope of an item that none was named with: a symbol and a sheet's box know their sheet; else the block's, or without one the sheet in the editor"""
@@ -569,9 +591,18 @@ class SchematicEdit(Edit):
         if isinstance(item, SheetSymbol) and not item.page_number:  # KiCad counts before any of the block's sheets is there: all would get one number
             taken = {n for n, *_ in self.document.sheets()} | {i.page_number for _, i in (*self.created, *self.new.values()) if isinstance(i, SheetSymbol)}
             item.page_number = next(n for n in map(str, itertools.count(1)) if n not in taken)
+        self._faced(item)
         return super().create(item, scope or (self.scope if self.sheet is not None else None), say)
 
+    @staticmethod
+    def _faced(item):
+        """The names of a sheet's pins run into its box, whatever they were copied from"""
+        for p in item.pins if isinstance(item, SheetSymbol) else ():
+            if p.side in EDGES:
+                p.spin_style = SPIN[tuple(-v for v in EDGES[p.side])]
+
     def update(self, item, scope=None):
+        self._faced(item)
         return super().update(item, scope or self._where(item))
 
     def delete(self, item, scope=None):
@@ -611,7 +642,7 @@ class SchematicEdit(Edit):
             return pin.at, pin.out
         if hasattr(p, 'position'):  # a label, or a sheet's pin
             self.relies_on(p)
-            return mm(p.position), None
+            return mm(p.position), EDGES.get(p.side) if isinstance(p, SheetPin) else None
         if any(abs(v / GRID - round(v / GRID)) > 1e-3 for v in p):
             near = sorted(itertools.product(*({math.floor(v / GRID + 1e-3), math.ceil(v / GRID - 1e-3)} for v in p)),
                           key=lambda q: math.dist(p, (q[0] * GRID, q[1] * GRID)))
@@ -660,13 +691,48 @@ class SchematicEdit(Edit):
         self._placed.add(p.id.value)
         self._joined |= {q.at for q in part.pins}
         self.changes.append(f'+ {part.ref} {part.value} ({part.lib}) at {part.at[0]:g},{part.at[1]:g}')
+        self._footprint_known(footprint)
         return part
 
     def _free(self, prefix):
         prefix = prefix.rstrip('?0123456789') or 'U'
-        taken = {int(r[len(prefix):]) for r, _ in self._parts if r.startswith(prefix) and r[len(prefix):].isdigit()}
+        taken = {int(r[len(prefix):]) for r in {r for r, _ in self._parts} | self._promised if r.startswith(prefix) and r[len(prefix):].isdigit()}
         n = next(i for i in range(1, 100000) if i not in taken)
         return f'{prefix}{n:0{4 if prefix.startswith("#") else 1}d}'
+
+    def _footprint_known(self, name):
+        """Says if a footprint's library is in no table: KiCad takes it, and only the board's update would fail"""
+        nickname = (name or '').partition(':')[0]
+        with contextlib.suppress(Problem):  # no tables at all
+            if nickname and nickname not in self.document.session.libraries('footprint'):
+                self.changes.append(f'! the footprint library {nickname!r} is not in the tables of this KiCad: `kc sync` could not put {name} on the board')
+
+    def next_power(self):
+        self._promised.add(ref := self._free('#PWR'))
+        return ref
+
+    def new_sheet(self, name, at, size=(25.4, 12.7), file=None, inside=None):
+        """A new sheet, its box about at `at` on the block's sheet, or on the one named `inside`. `sheet_pins` makes it as large as its pins need, and
+        moves it to the nearest place that is free then."""
+        from . import sheets
+        self._check()
+        return sheets.new_sheet(self, name, at, size, file, inside)
+
+    def to_sheet(self, what, sheet, wires=True, at=None):
+        """Takes to `sheet` (also a new one of the block) all that is drawn in an area (x1, y1, x2, y2) of the block's sheet; or parts, by reference or a
+        list, with the wires, labels and power symbols among them, or without. They keep their ids, references and fields, so the board
+        keeps its footprints. A wire to what stays is cut: a global label at both ends, or the supply's symbol. `at`: its upper left corner there."""
+        from . import sheets
+        self._check()
+        sheets.to_sheet(self, what, sheet, wires, at)
+
+    def sheet_pins(self, *names, sheets=None, wires=2):
+        """Leads nets from sheet to sheet by sheet pins and hierarchical labels, in place of their global labels: all nets that have such, but for supplies,
+        or those named ('SPI_*' too). `sheets`: join the nets of these names on these sheets, whatever labels they have there. On the sheet
+        above: a wire where up to `wires` ends face each other on new sheets, else a label at each pin; `wires=0`: labels only."""
+        from . import sheets as module
+        self._check()
+        module.sheet_pins(self, names, sheets, wires)
 
     @staticmethod
     def _attributes(own, dnp, in_bom):
@@ -819,6 +885,9 @@ class SchematicEdit(Edit):
     def label(self, net, at, stub=2.54, kind='local'):
         """A label on a point, or at the end of a stub out of a pin. kind: 'local' (this sheet), 'global', 'hierarchical'."""
         p, out = self._stub(at, stub)
+        if not out:  # a point: off the end of the wire that ends there
+            from .circuit import off_end
+            out = off_end([*((mm(i.start), mm(i.end)) for i in self.scope.get_lines() if i.type in (st.SLT_WIRE, st.SLT_BUS)), *self._drawn], p, None)
         item = {'local': LocalLabel, 'global': GlobalLabel, 'hierarchical': HierarchicalLabel}[kind]()
         item.proto.id.value = str(uuid.uuid4())
         item.position = vec(p)
@@ -872,6 +941,7 @@ class SchematicEdit(Edit):
                 self._fields(p, fields)
             self._attributes(own, dnp, in_bom)
             self.update(s, self.scope if sheet_key(p.sheet) == sheet_key(self.sheet) else self.document.api.for_sheet(p.sheet))
+        self._footprint_known(footprint)
         self.changes.append(told if variant else '; design variant '.join([told, *part.variants()]))
         return part
 
@@ -1014,22 +1084,29 @@ class SchematicEdit(Edit):
         to put a part into a wire. `wires=False` leaves the wires where they are."""
         from kipy.proto.schematic.schematic_editing_pb2 import MS_NETS_WOULD_CHANGE, MoveItemsResponse  # not in every KiCad's bindings
         things = [self._part(r) if isinstance(r, (str, Part, SchematicSymbolInstance)) else r for r in (refs if isinstance(refs, (list, tuple)) else [refs])]
+        told_of = list(things)
+        for box in [t for t in things if isinstance(t, SheetSymbol)] if wires else ():  # with its pins' own wires and labels, which else would be drawn out
+            there = {t.id.value for t in things if not isinstance(t, Part)}
+            things += [i for i in self.hanging(*box.pins) if i.id.value not in there]
         parts = [p for p in things if isinstance(p, Part)]
         for p in parts:
             self._on(p.sheet)
         if self._left:
             raise Problem(APART)
-        (x, y), _ = self._point(by or to)
         scope, items = self.scope, [getattr(p, 'item', p) for p in things]
         first = mm(getattr(items[0], 'position', None) or items[0].start)
-        dx, dy = (x, y) if by else (x - first[0], y - first[1])
+        if by and all(abs(v / GRID - round(v / GRID)) < 1e-3 for v in (first[0] + by[0], first[1] + by[1])):  # also one that brings it back on the grid
+            dx, dy = by
+        else:
+            (x, y), _ = self._point(by or to)
+            dx, dy = (x, y) if by else (x - first[0], y - first[1])
         d = vec((dx, dy))
 
         def told(response):
             result = MoveItemsResponse.FromString(response.value)
             if result.status == MS_NETS_WOULD_CHANGE:
-                raise Problem('nothing done: the move would change what is connected: ' + '; '.join(
-                    f'{c.description}: {c.old_net or "no net"} -> {c.new_net or "no net"}' for c in result.net_changes) +
+                changes = [f'{c.description}: {c.old_net or "no net"} -> {c.new_net or "no net"}' for c in result.net_changes]
+                raise Problem('nothing done: the move would change what is connected: ' + '; '.join(changes[:12]) + f' and {len(changes) - 12} more' * (len(changes) > 12) +
                     '. Another place, or `nets=True` if that is meant')
 
         self.then(scope.move_command(items, d, drag=wires, allow_net_changes=nets), items, scope, told)
@@ -1039,8 +1116,8 @@ class SchematicEdit(Edit):
             s.position += d
             for f in [s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field, *s.user_fields]:
                 f.text.position += d
-        self.changes += [f'{p.ref} to {p.at[0]:g},{p.at[1]:g}' if isinstance(p, Part) else f'{describe(p)}, moved by {dx:g},{dy:g}' for p in things]
-        return things[0]
+        self.changes += [f'{p.ref} to {p.at[0]:g},{p.at[1]:g}' if isinstance(p, Part) else f'{describe(p)}, moved by {dx:g},{dy:g}' for p in told_of]
+        return told_of[0]
 
     def wires(self, a, b=None):
         """The wires that end at a pin, a label or a point; or, with `b`, those of the way from one to the other. For `remove` and `move`."""
@@ -1232,6 +1309,9 @@ class SchematicEdit(Edit):
         return found
 
     def finish(self):
+        if self.drawn:
+            from . import sheets
+            sheets.finish(self)
         told = {}
         for item, ref, stubs in self._hanging(self._left.values()) if self._left else ():
             if stubs:
@@ -1258,6 +1338,16 @@ class SchematicEdit(Edit):
             why = '; '.join(self.document.compare(self._circuit))
             raise Problem(f'{self._taken_back()}, as pins would be joined otherwise than before: {why}' + ('. A part that turns needs room: move it first, or `nets=True` if that is meant' if self._kept else ''))
         lost_classes = net_classes_left(self.document.api.get_project(), self._before, after)
+        if self.drawn:
+            from . import sheets
+            sheets.pages(self)
+            other = {n: circuit[pins] for pins, n in self._circuit.items() if circuit.get(pins, n) != n}
+            self.renamed.update(other)
+            if other:
+                self.changes.append(f'{len(other)} net{"s have" * (len(other) > 1) or " has"} another name: ' + ', '.join(f'{a} -> {b}' for a, b in sorted(other.items(), key=lambda i: natural(i[0]))[:12]) +
+                                    ' ...' * (len(other) > 12))
+            if circuit.keys() == self._circuit.keys():
+                self.changes.append('the same circuit: every net joins the pins it did')
         self._before = {p: self.renamed.get(n, n) for p, n in self._before.items()}
         for pin in sorted(after, key=natural):
             if after[pin] != self._before.get(pin) and not (after[pin] or '').startswith('unconnected-'):
@@ -1277,12 +1367,15 @@ class SchematicEdit(Edit):
         if made and (lines := self.document.number_pages(dry=True)):
             self.changes.append(f'! {len(lines)} sheets have no page number, or that of another: `kc annotate --pages` gives each its own')
         if self._placed or self._drawn:
-            self.changes += self._lying()
+            self.changes += self._lying(self._scope, self._placed)
+        for key, labels in self.placed_on.items():
+            d = self.drawn[key]
+            self.changes += [f'{line} (sheet {d.sheet.name!r})' for line in self._lying(d.scope, labels)]
 
-    def _lying(self):
+    def _lying(self, scope, placed_ids):
         """A line for each part, label or drawn wire of this block that lies on something, or whose texts do."""
-        items = {i.id.value: i for i in self._scope.get_items()}
-        every = self._scope.get_item_bounds()  # has the markers of a check too
+        items = {i.id.value: i for i in scope.get_items()}
+        every = scope.get_item_bounds()  # has the markers of a check too
         bounds = {b.id.value: b for b in every if isinstance(items.get(b.id.value), (SchematicSymbolInstance, SheetSymbol))}
         wires = [(mm(i.start), mm(i.end)) for i in items.values() if isinstance(i, SchematicLine) and i.type == st.SLT_WIRE]
         found = {}  # name: {which text of it, '' for itself: {what it lies on: None}}
@@ -1319,8 +1412,8 @@ class SchematicEdit(Edit):
         def told(wire):
             return 'wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in wire)
 
-        placed = [k for k in items if k in self._placed]
-        width, height = page_size(self._scope)
+        placed = [k for k in items if k in placed_ids]
+        width, height = page_size(scope)
         for b in every:
             p, s = b.full.position, b.full.size
             if b.id.value in placed and (min(p.x_nm, p.y_nm) < 0 or p.x_nm + s.x_nm > width * 1e6 or p.y_nm + s.y_nm > height * 1e6):
@@ -1347,7 +1440,7 @@ class SchematicEdit(Edit):
             for k in bounds:
                 if k not in placed and through(w, k):
                     on(told(w), name(k))
-        for o in self._scope.get_text_overlaps([items[k] for k in placed]) if placed else ():
+        for o in scope.get_text_overlaps([items[k] for k in placed]) if placed else ():
             own, other = o.item.value, o.other_item.value
             if own == other:  # some symbols are made so: only what this block did
                 if own in self._texted:

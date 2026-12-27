@@ -1764,7 +1764,7 @@ def headless(out):
         run.says('by a dry sync too', run.kc('sync', '--dry'), lost)
         r = run.kc('sync')
         run.says('and by the sync', r, lost)
-        run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net', 'Reconnected 35 tracks')
+        run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net', '1 net has another name, pads and copper with it: /DATA-RB7 -> /SERIAL')
         run.check('none lost its net', 'NO NET' not in r and run.kc('py', stdin='print(len(pcb.no_net()))') == '0', r)
         run.kc('py', stdin=BY_NAME.replace('PATTERN', '/SERIAL').replace('CLASS', 'POWER'))
         r = run.kc('rename', 'SERIAL', 'DATA-RB7')

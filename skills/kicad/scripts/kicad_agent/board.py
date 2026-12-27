@@ -25,7 +25,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .boardio import flat
 from .children import end_with_us, start
-from .schematic import match_net, meet, mm, natural, net_classes_left, text_targets, vec
+from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key, text_targets, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
@@ -366,6 +366,31 @@ class Board(Document):
                 found.append(p.ref)
         return found
 
+    def _relink(self, dry_run):
+        """The footprints whose symbol was taken to another sheet: it kept its id, but a footprint knows it by the ids of its sheets, too, and KiCad's update
+        would take it for another part. They get the new path. KiCad knows a part of several units by those on the sheet with the lowest
+        page number that has any. Returns the references."""
+        where, first, moved = {}, {}, {}
+        for p in sorted(self.session.sch.parts(), key=lambda p: natural(p.sheet.page_number)):
+            where.setdefault(p.item.id.value, []).append(p)
+            path = sheet_key(p.sheet)[1:]
+            if first.setdefault(p.ref, (path, []))[0] == path:
+                first[p.ref][1].append(p.item.id.value)
+        for f in self.parts():
+            path = tuple(i.value for i in f.item.proto.symbol_path.path)
+            if path and len(now := where.get(path[-1], [])) == 1 and now[0].ref == f.ref and not f.item.attributes.not_in_schematic:
+                sheet, units = first[f.ref]
+                if path[:-1] != sheet or path[-1] not in units:
+                    moved[f.ref] = f, (*sheet, path[-1] if path[-1] in units else units[0])
+        if moved and not dry_run:
+            with self.edit('Follow symbols to their sheets') as e:
+                for f, path in moved.values():
+                    del f.item.proto.symbol_path.path[:]
+                    for i in path:
+                        f.item.proto.symbol_path.path.add(value=i)
+                    e.update(f.item)
+        return [*moved]
+
     @unbroken()
     def sync(self, dry_run=False, by_reference=False, verbose=False, anew=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
@@ -377,6 +402,7 @@ class Board(Document):
             raise Problem('nothing changed. ' + first[0])
         if not dry_run:
             self.writable()
+        moved = [] if by_reference else self._relink(dry_run)
         parts = self.parts()
         before = {p.ref for p in parts}
         lost_classes = net_classes_left(self.api.get_project(), {str(q): q.net for p in parts for q in p.pads},
@@ -387,7 +413,24 @@ class Board(Document):
         settings.delete_extra_footprints = settings.update_footprints = settings.update_fields = settings.transfer_groups = True
         result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
         lines = [l for l in dict.fromkeys(result.report.splitlines()) if l.strip() and not l.startswith(('Processing', 'Total'))]
-        if not verbose:
+        errors = result.error_count
+        if moved:  # in a dry run KiCad takes each for a part that goes and one that comes
+            cannot = lambda l: l.startswith('Cannot add ') and l.split()[2] in moved  # its library is not there: it isn't needed
+            errors -= sum(map(cannot, lines))
+            lines = [l for l in lines if not cannot(l) and not (
+                (m := re.match(r'(?:Remove unused footprint|Cannot remove unused footprint|Add|Remove) (\S+?)\.?(?: \(|$| from group)', l)) and m[1] in moved)]
+            lines.insert(0, f'{len(moved)} parts are on another sheet now, their footprints stay as they are: {" ".join(sorted(moved, key=natural)[:30])}' + ' ...' * (len(moved) > 30))
+        if not verbose:  # pads and copper of nets that only have another name: a line for all
+            names = {l: m.groups() for l in lines if (m := re.fullmatch(r'Reconnect(?:ed)? (?:\S+ pin \S+|\d+ tracks and shapes|via) from (.*) to (.*)\.', l))}
+            known, pairs = set(self.session.sch.nets(fresh=True).values()), set(names.values())
+            one = lambda k, name: sum(p[k] == name for p in pairs) == 1
+            renamed = {(a, b) for a, b in pairs if a not in known and one(0, a) and one(1, b)}
+            unknown = {f'Via connected to unknown net ({a}).' for a, _ in renamed}  # only in a dry run: the new one is not there yet
+            unused = {f'Removed unused net {a.replace("/", "{slash}") if not a.startswith("/") else a}.' for a, _ in renamed}
+            lines = [l for l in lines if names.get(l) not in renamed and l not in unused and not (dry_run and l in unknown)]
+            if renamed:
+                some = sorted(renamed, key=lambda p: natural(p[0]))
+                lines.append(f'{len(some)} net{"s have" * (len(some) > 1) or " has"} another name, pads and copper with it: ' + ', '.join(f'{a} -> {b}' for a, b in some[:12]) + ' ...' * (len(some) > 12))
             # KiCad's wordings (board_netlist_updater.cpp), "Add" in a dry run and "Added" in a real one: VERB[d] REF what...; REF is first
             add = lambda l: re.match(r'Add(?:ed)? (\S+) \(footprint', l)
             new_ref = {m[1] for l in lines if (m := add(l))}
@@ -405,8 +448,8 @@ class Board(Document):
             if filed:
                 lines.append(f'{len(filed)} lines of sheet names and unit metadata of parts that were there left out, `--verbose` has them')
         lines += lost_classes
-        if result.error_count:
-            lines.append(f'{result.error_count} errors')
+        if errors:
+            lines.append(f'{errors} errors')
         if result.copper_net_changed_count:
             lines.append(f'{result.copper_net_changed_count} tracks, vias and zones went to another net with their pads')
         if result.copper_net_lost_count:
