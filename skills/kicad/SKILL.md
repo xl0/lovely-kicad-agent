@@ -112,8 +112,8 @@ one block; for the next one read it again or give its reference.
 A script ends after 30 minutes, between two blocks and not counting what it waited for the person: `kc py --minutes N` for longer work. Every
 5 minutes it tells at which line it is, and how many blocks are done.
 
-- [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, remove, own symbols, new sheets. Read it before
-  the first schematic edit
+- [references/schematic.md](references/schematic.md): place, wire, label, power, texts, set, move, turn, remove, own symbols, sheets: new ones, parts
+  to another one, sheet pins for global labels, also for a whole redraw. Read it before the first schematic edit
 - [references/board.md](references/board.md): move, flip, texts, tracks, vias, zones, sync, net classes, stackup, own footprints. Likewise for the board
 - [references/routing.md](references/routing.md): `kc route 'SPI_*'` plans tracks for open lines, with a rule check and a picture;
   `--apply N` puts the plan on the open board as one undo step; `--swap U3`: the lines choose among an FPGA's balls themselves

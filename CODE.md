@@ -84,8 +84,17 @@
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
   The copy's text differing is no proof: KiCad may cut the same copper into other rings (`same_copper`: area and moments by net and layer).
+  `sheets.py` (`e.new_sheet`, `e.to_sheet`, `e.sheet_pins`): works on each sheet as the block is to leave it (`Drawn`) and sends the difference at the end, all
+  sheets in one `ApplyEdits`. An item goes to another sheet by a delete there and a create here with its id. Wires to what stays are cut at the point nearer to either
+  side (`_cut`); names are kept by net (`published`), as a global label's name must be no other net's. A hierarchical label never goes: it is its sheet's port.
+  `sheet_pins` only looks at names of labels, so it can follow `to_sheet` in the same block, before KiCad knows of any of it.
+  New boxes: `_slots` (sides, heights), `_tracks` (uprights between two columns; what can't be drawn gets labels), `_spread` (apart, and to a free place).
+  A footprint knows its symbol by the ids of the sheets above it, too: `Board._relink` gives it the new path before KiCad's update. Of a part with units on several
+  sheets KiCad knows only those on the one with the lowest page number.
+  KiCad gives a sheet's pins only with its box: `relies_on` takes that.
   `circuit.py`: nets compared as sets of pins, and wires as a graph of points (`Wiring`). An edit with `same=True`, or one that turns a part (`SchematicEdit._kept`),
   is judged after it is made and taken back: by KiCad's undo or, without a window, by sending every sheet's items as they were read (`put_back`).
+  A pin that all units of a part share is in the circuit once for each, `U2A.7`: one unit's may be open while KiCad gives the pad the others' net.
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
   `BoardEdit.vias_in` judges each place by `Room.objections`, not `Room.free`, which keeps out of pads.
   `kc drc` names what is cut off from each unconnected net (`facts.cut_off`): a marker does not say which end is alone. The groups
@@ -97,7 +106,9 @@
   Overlaps and `near=` of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
-  (their link to the symbols is lost), unless `--anew` or `--by-reference`.
+  (their link to the symbols is lost; `--by-reference` keeps them), or added beside one marked 'not in schematic', unless `--anew`.
+  Attributes and groups that the sync takes from the board are summed up by part from KiCad's lines; `--keep` turns group transfer off
+  and puts the attributes back afterwards in a step of its own (KiCad's import has no switch for them).
   `kc update` (`update.py`) asks KiCad twice: a dry run for what would change, then an edit with the parts named that do. Whose update changes nets
   the answer does not say if no pin of it moves: more dry runs, one for each library symbol, find that out (`changing_nets`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
@@ -122,6 +133,8 @@
     Not from the start: that costs the others vias where nothing was wrong.
     `bundle.py` (`--bundle`): lines in the same order at both ends of a bus, laid first and side by side; `sideBySide` in `router.cpp`: each line as close as it
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
+    `--keep-off` puts real rule areas on the copy, so that router, KiCad's pairs and meanders and the rule check all go by them; the plan's edits have none.
+    `advice.py`: what the answer says beyond the lines: slots that new tracks cut into planes, the part most open lines end at.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
     The copy's pads get the nets, and the rest goes on as always.

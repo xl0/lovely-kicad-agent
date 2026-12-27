@@ -6,19 +6,34 @@ from .schematic import mm, natural
 
 
 def circuit(document):
-    """{frozenset of pins, as 'U1.3': the net's name}, every pin once: one that is joined to nothing is alone."""
-    found = {}
-    for net, pins in document.net_pins().items():
-        for group in [pins] if net else [[p] for p in pins]:
-            found[frozenset(map(str, group))] = net or ''
-    return found
+    """{frozenset of pins, as 'U1.3': the net's name}: a pin that is joined to nothing is alone. One that several units share, such as a supply's,
+    is a pin of each, 'U2A.7' and 'U2B.7', as one may be joined and another not."""
+    document.nets(fresh=True)
+    found = collections.defaultdict(set)
+    for part in document.parts():
+        for name, pin in named_pins(part):
+            found[pin.net or '', '' if pin.net else name].add(name)
+    return {frozenset(group): net for (net, _), group in sorted(found.items())}
+
+
+def named_pins(part):
+    """[(name in `circuit`, Pin)] of a placed unit"""
+    drawn = [(c.unit or 0, getattr(c.item, 'number', None)) for c in part.item.definition.items]
+    letters, n = '', part.unit
+    while n > 0:
+        n, i = divmod(n - 1, 26)
+        letters = chr(ord('A') + i) + letters
+    shared = {number for unit, number in drawn if unit != part.unit} if max((u for u, _ in drawn), default=0) > 1 else ()
+    return [(f'{part.ref}{letters}.{p.number}' if p.number in shared else str(p), p) for p in part.pins]
 
 
 def compare(before, after):
     """What is joined otherwise, a line each; nothing if every net joins the pins it did, whatever its name."""
+    every = [{p for pins in c for p in pins} for c in (before, after)]
+    before, after = ({pins: net for pins, net in c.items() if pins not in other} for c, other in ((before, after), (after, before)))  # a number drawn twice may be in two
     was, now = ({p: (net, pins) for pins, net in c.items() for p in pins} for c in (before, after))
     some = lambda pins: ' '.join(sorted(pins, key=natural)[:8]) + f' ... ({len(pins)} pins)' * (len(pins) > 8)
-    lines = [f'{word}: {some(pins)}' for word, pins in (('gone', was.keys() - now.keys()), ('new', now.keys() - was.keys())) if pins]
+    lines = [f'{word}: {some(pins)}' for word, pins in (('gone', every[0] - every[1]), ('new', every[1] - every[0])) if pins]
     for one, other, words in (before, now, '{} came apart: '), (after, was, 'joined in {}: '):
         for pins, net in sorted(one.items(), key=lambda i: natural(i[1])):
             parts = collections.defaultdict(set)
@@ -83,3 +98,11 @@ class Wiring:
 def touches(p, a, b):
     return abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) < 1e-3 and \
         min(a[0], b[0]) - 1e-4 <= p[0] <= max(a[0], b[0]) + 1e-4 and min(a[1], b[1]) - 1e-4 <= p[1] <= max(a[1], b[1]) + 1e-4
+
+
+def off_end(wires, at, way):
+    """The way off the end of a wire, if just one ends at the point, else `way`"""
+    ends = [q for a, b in wires for p, q in ((a, b), (b, a)) if p == at]
+    if len(ends) != 1 or (ends[0][0] == at[0]) == (ends[0][1] == at[1]):
+        return way
+    return tuple((v > w) - (v < w) for v, w in zip(at, ends[0]))

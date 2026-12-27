@@ -21,22 +21,25 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
 
 - `place`: `at` + `by` is where the symbol's origin goes, or its pin `pin`. `ref` is the next free one if left out.
   `angle` is counter-clockwise, `mirror='x'` (upside down) or `'y'`.
-- `move` takes the wires along, not the power symbols (name them too), and leaves all connections as they are. If the new place
+- `move` draws the wires along; labels and power symbols at their ends stay where they are, unless named too: `e.move(['R3', *e.hanging('R3.1', 'R3.2')], by=...)`
+  takes along all that hangs on the part's pins. All connections stay as they are: if the new place
   would connect or part something, nothing is done and it tells what: try another place. `nets=True` does it all the same, as to
   drop a two-pin part into a wire. `wires=False` leaves the wires behind.
 - `turn` and `mirror` keep the part (its id, so the board's link to it): never remove it and place it anew. A label, ground or stub that hangs on a pin turns
   along, to other pins KiCad draws the wires anew, its texts are placed anew. If a pin came to be joined to others, nothing is done:
-  move it to where there is room first. In a block without `move` and `remove`.
+  move it to where there is room first. In a block without `move` and `remove`. Look at it: where a wire leads round the part now, take it off
+  (`e.remove(e.wires('R3.1', 'U2.4'))`), and in the next block draw it: `e.wire('R3.1', (x, y), 'U2.4')`.
 - Wires without looking for coordinates, each a list for `remove` or `move`: `e.wires('U1.3')` those that end at the pin, `e.wires('U1.3', 'R4.1')` those of
   the way between the two, `e.hanging('U1.3')` all that hangs on the pin and serves nothing else: stub, label, ground.
 - `sch.edit('Tidy up', same=True)`: if any pin is joined to others afterwards, whatever the names of the nets, all of it is taken back and it says which.
   For what shall change the drawing only.
 - `power` takes the symbol of that name from `power:`, else from the project's libraries; if there is none, a stock one that gets the name as its
   value, which names the net. The report says which. Another one: `e.power('mine:VDDA', pin)`, or `lib='power:VBUS'`.
-- `move`, `remove` and `update` also take symbols, wires and boxes of sheets as read from `e.scope` or `sch.api`.
+- `move`, `remove` and `update` also take symbols, wires and boxes of sheets as read from `e.scope` or `sch.api`. A box takes along the wires and labels
+  that hang on its pins.
 - `remove` leaves the part's wires, and lists what of them, labels and power symbols now serves nothing: `stubs=True` takes
   that along. Also for a list, or items from `e.scope.get_labels()` and `get_lines()`.
-- Find symbols with `kc lib LM358` (part of the name) or a glob, `kc lib 'Device:C*'` (with a library: much faster), and see
+- Find footprints with `kc lib --footprints 'R_0603*'`, symbols with `kc lib LM358` (part of the name) or a glob, `kc lib 'Device:C*'` (with a library: much faster), and see
   the pins with `kc describe Device:LED`.
 - `wire`: KiCad draws all wires of a block together, round symbols and texts, so put what belongs together in one block. An end
   may also be a label or a sheet's pin (an object: what `e.label` returns, or from `e.scope`). With an (x, y) among the points
@@ -51,7 +54,7 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
   the one use. A part placed there is `U?` in the others until they are numbered, below.
 - Design variants: without `variant=`, `set` changes the default one, also while the person sees another (`kc status` tells). One
   with a value of its own keeps it: `set`, `kc describe` and `kc parts` name those. If it is not clear which they mean, ask.
-- Not done here: buses, new design variants, what a variant sets on a whole sheet, new projects. Ask the person. New sheets and
+- Not done here: buses, new design variants, what a variant sets on a whole sheet, new projects. Ask the person. Sheets and
   own symbols: below.
 
 ## Where to put things
@@ -139,29 +142,54 @@ A stock symbol with a pin of another type (two microphones on one data line: `EP
     s.pins[0].electrical_type = E.EPT_TRISTATE                      # E.keys() lists the types
     session.client.save_library_symbol(s)
 
-## New sheets
+## Sheets: new ones, parts to another one, nets between them
 
-A sheet is a sheet symbol; the file is made when the schematic is saved. Its page number is the next free one. With the file name of a sheet that is
-there it is another use of that. Sheets inside of it, and those that a person numbered twice, get a number of their own by `kc annotate --pages`.
+One block for all of it: one undo step over all sheets, for the person's Ctrl+Z too.
+
+    kc py <<'EOF'
+    with sch.edit('Power and connectors on sheets of their own', sheet=1, same=True) as e:   # sheet=: the one that is redrawn
+        e.new_sheet('Power', at=(30.48, 20.32))              # its box about here; file power.kicad_sch (or file=), the next free page number
+        e.new_sheet('Connectors', at=(101.6, 20.32))         # inside='Power': its box on that sheet instead
+        e.to_sheet((92, 18, 339, 98), 'Power')               # all that is drawn in the area x1, y1, x2, y2
+        e.to_sheet(['J3', 'J5', 'C4'], 'Connectors')         # or parts, with the wires, labels and power symbols among them; wires=False: alone
+        e.sheet_pins()                                       # all nets with global labels go by sheet pins now, but for supplies
+    EOF
+
+Look first (`kc look --sch --all --sheet 1`): areas are best where the drawing has frames. Tell the person before a large one: their KiCad stands still
+for some seconds (4 s for 1200 items), and everything moves. Then look at every sheet.
+
+- `to_sheet` keeps each part (id, reference, fields), so its footprint: `kc sync` afterwards says "are on another sheet now" and leaves it where it is.
+  Also to a sheet that is there. What comes goes to a free place, or `at=(x, y)`: its upper left corner on that sheet. A wire to what stays is cut: the same
+  global label at both ends, or the supply's symbol; so call `sheet_pins` after it, which replaces them. New sheets get a page as large as they need.
+- `sheet_pins()` puts a hierarchical label for each global one and a pin on each sheet's box, over several levels too; a net on one sheet only gets local labels.
+  `e.sheet_pins('SDA', 'SPI_*')`: only these. `e.sheet_pins('SDA', 'SCL', sheets=['MCU', 'Power'])`: these nets go from one to the other, by whatever labels
+  they have there; put a label at the pin first where there is none. One local label on each sheet below becomes a hierarchical one.
+- On the sheet above, a net with two ends on new sheets side by side is a wire, any other a label at each pin (`wires=3`: up to three ends; `wires=0`: none).
+  New boxes grow for their pins and go to the nearest place that is free when all is done: `at=` tells about where, and which stands left of which; put those
+  that share many nets side by side. Boxes that were there stay.
+- `same=True` always: if any pin came to be joined to others, all is taken back and it says which.
+- The nets have other names then (`SDA` is `/SDA`, on one sheet only `/Power/SDA`): "net class lost" in the report means that rules went with the name. Give the
+  classes patterns for the new names before you look at `kc drc` ([board.md](board.md), Net classes).
+- In a block without other edits. Refused: parting a bus from its members (take all that hangs on it, or nothing), a sheet whose file is used several times. A sheet's
+  own box stays where it is: what is below it can't go to another place here.
+
+Another use of a sheet that is there, or a pin by hand:
 
     from kipy.schematic_types import SheetPin, SheetSymbol
     from kipy.proto.schematic.schematic_types_pb2 import SheetSide
     from kicad_agent.schematic import vec
-    sheet = SheetSymbol()
-    sheet.position, sheet.size = vec((20.32, 20.32)), vec((25.4, 12.7))
-    sheet.name_field.text.value, sheet.filename_field.text.value = 'Power', 'power.kicad_sch'
-    with sch.edit('A sheet') as e: e.create(sheet)
-    with sch.edit('Its parts', sheet='Power') as e:            # parts, wires and labels as on any sheet
-        r = e.place('Device:R', at=(50.8, 50.8))
-        e.label('IN', r.pin(1), kind='hierarchical', stub=2.54)     # the sheet's own side of a connection
-
-The sheet's side of it is a pin on the symbol (add it in the root sheet's block, one per hierarchical label, same text):
-
-    sheet = next(s for s in sch.api.get_sheet_symbols() if s.name_field.text.value == 'Power')
+    box = SheetSymbol()
+    box.position, box.size = vec((20.32, 20.32)), vec((25.4, 12.7))
+    box.name_field.text.value, box.filename_field.text.value = 'Channel 2', 'channel.kicad_sch'      # the file of the first
+    with sch.edit('A second channel', sheet=1) as e: e.create(box)
+    box = next(s for s in sch.api.for_sheet(sch.sheet(1)).get_sheet_symbols() if s.name_field.text.value == 'Channel 2')
     pin = SheetPin()
-    pin.text.value, pin.side, pin.position = 'IN', SheetSide.SHS_LEFT, vec((20.32, 25.4))     # on the symbol's left edge
-    sheet.pins = [*sheet.pins, pin]
-    with sch.edit('Sheet pin') as e: e.update(sheet)
+    pin.text.value, pin.side, pin.position = 'IN', SheetSide.SHS_LEFT, vec((20.32, 25.4))     # on the box's left edge; `IN`: a hierarchical label on the sheet
+    box.pins = [*box.pins, pin]
+    with sch.edit('Sheet pin') as e: e.update(box)
+
+Then `e.label('IN', pin)` or `e.wire('U1.3', pin)` with the pin read again from `get_sheet_symbols()`. Sheets inside of it, and those that a person numbered twice, get a
+page number of their own by `kc annotate --pages`.
 
 ## A new project
 
@@ -176,6 +204,6 @@ libraries of its own: those of `mine` are not in the new one (add their rows aga
     sch.parts(sheet=None, power=False)   # Part: ref, value, at, sheet, pins, fields()
     sch.part('U1').pin('VDD')            # Pin: at, out, name, number, type, net
     sch.net_pins()                       # {net: [Pin]}; a pin alone is in a net `unconnected-(...)`, one with no net under None
-    sch.sheets()
+    sch.sheets()                         # [(page number, name, path, sheet)]; one of them: `sch.sheet('Power')`, its items: `sch.api.for_sheet(sch.sheet('Power')).get_labels()`
     before = sch.circuit(); ...; print(sch.compare(before))     # what is joined otherwise now, whatever the names of the nets; [] if nothing
                                                                 # also over days: `kc circuit > before.json`, `kc circuit --compare before.json`

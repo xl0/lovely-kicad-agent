@@ -112,6 +112,13 @@ end with `kc undo`: the documents must then be what they were before it, and the
 tables, saving, renaming nets, sync, older formats; on cm5_minima (6 layers) what new tracks and vias come too near to, places for vias.
 Pictures of every step in DIR. Four KiCads at once, three with `--headless`, one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
 
+    agent-loop/test_sheets.py [--only demo|random|bed] [--out DIR]
+    agent-loop/test_sheets.py --only random --demo video --seeds 1:300
+
+A redraw over sheets with the skill, 3 minutes. `demo`: tiny_tapeout, one crowded sheet with 198 global labels, to six sheets with sheet pins: ids, the circuit,
+ERC, and what the board keeps. `bed`: the same in a window, undone and done again by the person. `random`: parts or areas picked at random go to a new
+sheet, and the circuit before and after is the judge; what is refused must say why. After a change to `sheets.py` run some hundred seeds by hand, on several demos.
+
     skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py [--demo] [--part NAME[:K]] [--jobs N]
 
 skills/kicad-physics against known answers, in parts run side by side (`SIDE_BY_SIDE` in the file; all.sh's suite `physics`

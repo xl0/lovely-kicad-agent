@@ -48,6 +48,7 @@ def name_of(ss):
 
 
 CAP_NEAR = 5.0      # mm: farther from a split, a capacitor does the return current little good
+BORDER = 8.0        # mm: crossings of one gap nearer than this to each other are told as one border
 
 def places(xs, fmt, n=3):
     """The n first of xs (worst first) by fmt, and how many more"""
@@ -152,7 +153,51 @@ def plural(n, word):
     return f"{n} {word}" + ('' if n == 1 else 's')
 
 
-def findings(r, d, tol):
+def borders(crossed, show_all):
+    """One finding for the lines that cross one border of a split plane, or one slot: [(badness, text, crossing)], the farthest
+    from a way across first. `crossed`: [(net, or 'P / N' of a pair, its track's layer, badness, crossing)], with 'split' and 'cap', or 'slot' and 'way'"""
+    way = lambda x: (x['cap'] if 'split' in x else x['way']) or (np.inf, None)
+    kinds = defaultdict(list)
+    for net, layer, bad, x in crossed:
+        kinds[x['plane'], 'split' in x, frozenset(x['split'] if 'split' in x else [x['slot']])].append((net, layer, bad, x))
+    out = []
+    for (plane, split, nets), rest in kinds.items():
+        while rest:
+            group = [rest.pop()]
+            for *_, a in group:       # it grows while it is walked
+                near = [c for c in rest if np.linalg.norm(np.subtract(c[3]['at'], a['at'])) < BORDER]
+                group += near
+                rest = [c for c in rest if c not in near]
+            group.sort(key=lambda c: (-way(c[3])[0], c[0]))
+            net, layer, _, x = group[0]
+            lines = list(dict.fromkeys(n for c in group for n in c[0].split(' / ')))
+            ends = np.array([c[3]['at'] for c in group])
+            lo, hi = ends.min(axis=0), ends.max(axis=0)
+            where = (f"at {at(x)}" if len(group) == 1 else f"along y {lo[1]:.1f} (x {lo[0]:.1f}..{hi[0]:.1f})" if hi[1] - lo[1] < 1
+                     else f"along x {lo[0]:.1f} (y {lo[1]:.1f}..{hi[1]:.1f})" if hi[0] - lo[0] < 1
+                     else f"in x {lo[0]:.1f}..{hi[0]:.1f}, y {lo[1]:.1f}..{hi[1]:.1f}")
+            a = ['no net' if n == '' else n for n in sorted(nets, key=lambda n: (short(n or '') != 'GND', n or ''))]
+            what = (f"the border {a[0]}/{a[1]} of a split plane on {plane}" if split else f"a slot in {a[0]} on {plane}")
+            who = f"{net} on {layer} {'crosses' if len(lines) == 1 else 'cross'}" if len(group) == 1 else f"{len(lines)} lines cross"
+            many = '' if len(group) == 1 else f": {names(lines)}" + (f"; the farthest from a way across: {net}" if way(x)[1] else '')
+
+            def said(x):
+                dist, by = way(x)
+                if split:
+                    return (f"nearest capacitor between them: {by}, {dist:.1f} mm" if dist <= CAP_NEAR else
+                            f"no capacitor between them within {CAP_NEAR:g} mm" + (f" (nearest: {by}, {dist:.1f} mm)" if by else ''))
+                return f"nearest way across: {by}, {dist:.1f} mm" if by else "no track over it and no vias to a plane on another layer: the return current goes round"
+
+            gap = '' if split else f", up to {max(c[3]['len'] for c in group):.1f} mm wide under a line"
+            text = f"{who} {what} {where}{gap}{many}; {said(x)}"
+            if show_all and len(group) > 1:
+                text += '. Each: ' + '; '.join(f"{n} on {l} at {at(c)}: " + (f"{way(c)[0]:.1f} mm" if way(c)[1] else 'none')
+                                             for n, l, _, c in group)
+            out.append((max(c[2] for c in group), way(x)[0], text, x))
+    return [(bad, text, x) for bad, _, text, x in sorted(out, key=lambda b: (-b[0], -b[1], b[2]))]
+
+
+def findings(r, d, tol, show_all=False):
     """The other problems, one per net and kind, or one for many nets that share it: [(badness, text, sample or point)], worst
     first; badness 1 is as bad as its limit"""
     one, many = [], defaultdict(list)
@@ -204,7 +249,7 @@ def findings(r, d, tol):
                 now = ' and '.join(f'{l}:{n}' for l, n in filter(None, g[0]['refs'])) or 'none'
                 one.append((longest / 2 * scale(longest), f"{name}: over {now} instead of {was} along {where}", g[0]))
     # stretches with no plane beneath: weighed as a mismatch of 3 tolerances over their length, against the rise time
-    gaps, minor, unknown, splits = [], [], [], []
+    gaps, minor, unknown, crossed = [], [], [], []
     for (net, layer), xs in r['crossings'].items():
         name, sb = name_of(by[net]), short_below(by[net])
         delay = float(np.median([s['delay'] for s in by[net] if s.get('delay')] or [6.0]))
@@ -218,11 +263,9 @@ def findings(r, d, tol):
             there = ', '.join(f'{n or "no net"} on {l}' for l, n in x['there']) or 'nothing on another layer'
             place = f"{name} on {layer} {x['len']:.1f} mm at {at(x)}"
             if 'split' in x:
-                a, b = (n or 'no net' for n in x['split'])
-                dist, ref = x['cap'] or (np.inf, None)
-                cap = (f"nearest capacitor between them: {ref}, {dist:.1f} mm" if dist <= CAP_NEAR else
-                       f"no capacitor between them within {CAP_NEAR:g} mm" + (f" (nearest: {ref}, {dist:.1f} mm)" if ref else ''))
-                splits.append((dist, f"{name} on {layer} passes from over {a} to over {b} ({x['plane']}) at {at(x)}; {cap}", x))
+                crossed.append((name, layer, 3 if (x['cap'] or [np.inf])[0] > CAP_NEAR else 1, x))
+            elif not x['hole'] and 'slot' in x:
+                crossed.append((name, layer, 1 + (weight or 1), x))
             elif not x['hole']:
                 gaps.append((1 + (weight or 1), f"{place} (no fill on {x['plane']}; {there} there)", x))
             elif weight is not None and weight > 1:
@@ -231,10 +274,7 @@ def findings(r, d, tol):
                 minor.append((name, x['len'], x))
                 if weight is None:
                     unknown.append(6 * x['len'] * delay)    # the rise below which it would matter, ps
-    if splits:
-        splits.sort(key=lambda g: -g[0])
-        one.append((3 if splits[0][0] > CAP_NEAR else 1, f"A split plane under the track (the return current gets across only through a "
-                    f"capacitor), the farthest from one first: " + places(splits, lambda g: g[1]), splits[0][2]))
+    one += borders(crossed, show_all)
     if gaps:
         weight = max(g[0] for g in gaps)           # the line's place among the others; within it, as it says
         gaps.sort(key=lambda g: -g[2]['len'])
@@ -385,7 +425,7 @@ def text(r, d, tol, given_stackup, show_all, picture):
         if z < 95 and clocks and len(clocks) < len(beside):
             lines.append(f"Hint, no fault: {names(clocks)} {'is' if len(clocks) == 1 else 'are'} held to {z:g} Ω like the data pairs: guides "
                          'often want 100 Ω for a clock; look into the chip\'s')
-    found, off = findings(r, d, tol), off_target(r, d, tol, show_all)
+    found, off = findings(r, d, tol, show_all), off_target(r, d, tol, show_all)
     zs = defaultdict(list)
     for s in r['samples']:
         if s.get('z') and s['target'] and (s['kind'] == 'pair') == (s['mode'] == 'd'):

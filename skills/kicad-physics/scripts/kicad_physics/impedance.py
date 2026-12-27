@@ -475,7 +475,8 @@ def crossings(d, B, samples):
     fill's end): {(net, layer): [{'at', 'len' (mm of track), 'plane' (that layer), 'there' [(layer, net)] the fills of other
     layers at the middle, 'hole' (a clearance hole of another net's via or pad beside the track, under 1 mm), and where the fill
     on the two sides is of two nets, a split plane: 'split' (the two nets), 'cap' ((mm, ref) of the nearest capacitor between
-    them, or None)}]}. A foreign fill that the track leaves again within 2 mm is no split: the plane goes on round it. A plane's layer,
+    them, or None)); where it is the same net on both, a slot in its plane: 'slot' (that net), 'way' ((mm, what) of the nearest
+    that joins the two sides, or None)}]}. A foreign fill that the track leaves again within 2 mm is no split: the plane goes on round it. A plane's layer,
     above or below, is the one more than half of the net's samples on the track's layer have; if neither side has one, the one
     most have. Gaps round the net's own vias and pads (their antipads) are left out; edges that cross and come back at once
     (the seams KiCad's fills are cut along) are no gap."""
@@ -533,17 +534,41 @@ def crossings(d, B, samples):
                     there = [(l, n) for l, n in fills if l not in (plane, t['layer']) and B.covered(l, mid, n)]
                     run.append({'at': mid.tolist(), 'len': gap, 'plane': plane, 'there': there, 'hole': hole, 'start': start, 'end': end})
     caps = bridges(d)
+    # where a net's track on a plane layer is where its fill is not: copper over a gap
+    jumps = defaultdict(list)
+    for t in d['tracks']:
+        if (t['layer'], t['net']) in fills:
+            for A, Bp in pieces(t):
+                jumps[t['layer'], t['net']] += [p for p in A + np.linspace(0, 1, int(np.linalg.norm(Bp - A) / 0.1) + 2)[:, None] * (Bp - A)
+                                                if not B.covered(t['layer'], p, t['net'])]
+    through = [(np.array(v['at']), v['net'], set(v['layers'])) for v in d['vias']] \
+        + [(np.array(p['at']), p['net'], None) for p in d['pads'] if p.get('drill')]
     for run in out.values():
         for x in run:
             u = (x['end'] - x['start']) / x['len']
             # the nets of the plane's fills along 2 mm on from each end of the gap, straight on: nearest first
             back, on = ([n for k in range(1, 41) for l, n in fills if l == x['plane'] and B.covered(l, p + k * 0.05 * s * u, n)]
                         for p, s in ((x['start'], -1), (x['end'], 1)))
-            if back and on and back[0] not in on and on[0] not in back:
+            if back and on and back[0] == on[0]:
+                x['slot'], x['way'] = back[0], way_across(x, u, back[0], jumps.get((x['plane'], back[0]), []), through)
+            elif back and on and back[0] not in on and on[0] not in back:
                 x['split'] = (back[0], on[0])
                 near = min(((float(np.linalg.norm(q - x['at'])), ref) for ref, q in caps.get(frozenset(x['split']), ())), default=None)
                 x['cap'] = near
     return out
+
+
+def way_across(x, u, net, jumps, through):
+    """(mm, what) of the nearest that joins the two sides of a gap in a net's plane, or None: a track of the net on that layer
+    over a gap in its fill, or a via or plated hole on each side (`u` points across) down to the net's fill on another layer"""
+    mid = np.asarray(x['at'])
+    found = [(float(min(np.linalg.norm(p - mid) for p in jumps)), 'a track over it')] if jumps else []
+    for layer in (l for l, n in x['there'] if n == net):
+        sides = [[float(np.linalg.norm(q - mid)) for q, n, layers in through
+                  if n == net and (layers is None or {layer, x['plane']} <= layers) and s * np.dot(q - mid, u) > x['len'] / 2] for s in (-1, 1)]
+        if all(sides):
+            found.append((max(map(min, sides)), f'vias on both sides to {layer}'))
+    return min(found, default=None)
 
 
 def bridges(d):

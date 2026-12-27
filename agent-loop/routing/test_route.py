@@ -141,14 +141,17 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 
 class Small(Project):
     """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer;
-    planes: {layer: net} of zones over all of the board"""
-    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}):
+    planes: {layer: net} of zones over all of the board; chip: nets whose first pad belongs to one part, U1"""
+    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}, chip=()):
         self.dir, self.errors = f'{TMP}/{name}', collections.Counter()
         self.pro = f'{self.dir}/{name}.kicad_pro'
         os.makedirs(self.dir)
         number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3]), *planes.values()]))}
         parts = [f'(footprint "x:P" (layer "{side}") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) '
-                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
+                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at) if k or n not in chip]
+        if chip:
+            parts.append(f'(footprint "x:U" (layer "{side}") (at 0 0) (property "Reference" "U1" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) ' + ' '.join(
+                f'(pad "{k + 1}" smd rect (at {pads[n][0][0]} {pads[n][0][1]}) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}"))' for k, n in enumerate(chip)) + ')')
         corner = [(5, 5), (60, 5), (60, 50), (5, 50)]
         lines = [f'(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.2) (layer "{layer}") (net {number.get(n, 0)}))' for layer, (a, b), (c, d), n in tracks]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
@@ -444,7 +447,30 @@ with pcb.edit('Begun') as e:
     for named in ('--cost', 'In2.Cu=3'), ('--planes', 'none'), ('--planes', 'In1.Cu'):
         code, out, plan, _ = plane.route('A', *named)
         check(f'  {" ".join(named)}: it does', not code and plan and not plan['open'] and re.search(r'In2.Cu \d+ mm', out) and 'LEFT ALONE' not in out, out)
+        check('    and the answer says what it cuts, if that is not just a millimetre', 'In2.Cu 1 mm' in out or re.search(r'CUTS INTO THE PLANE of GND on In2.Cu: \d+ mm of tracks lie in it; the longest slot is \d+ mm across, x \d+..\d+, y \d+..\d+, of A; the plane stays in one piece', out), out)
     plane.kc('stop', '--discard')
+    # Both halves of a plane hang on a neck 0.4 mm wide, and the only way for A leads through it
+    neck = Small('neck', dict(A=((37, 15), (27, 40))), [*((x, (5.7, y), (59.3, y), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for y in (22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)), *((x, (32, a), (32, b), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for a, b in ((5.7, 22), (32, 49.3))),
+                 ('In2.Cu', (31.5, 5.7), (31.5, 30), None), ('In2.Cu', (32.5, 24), (32.5, 49.3), None)],
+                 2, planes={'In2.Cu': 'GND'})
+    neck.kc('start', '--convert')
+    code, out, plan, _ = neck.route('A', '--cost', 'In2.Cu=3')
+    check('a plane that a track cuts through: told, and into how many pieces', plan and not plan['open'] and 'the plane falls into 2 pieces, 1 before' in out, out)
+    neck.kc('stop', '--discard')
+    # Three lines of one chip and one of another part, all behind a wall
+    chip = Small('chip', {**{f'N{k}': ((15, 20 + 2 * k), (45, 20 + 2 * k)) for k in range(3)}, 'M': ((20, 35), (40, 35))}, [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
+    chip.kc('start', '--convert')
+    code, out, plan, _ = chip.route('N*', 'M')
+    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average; it is on 3 of the 4 nets of this plan. If it can' in out, out)
+    chip.kc('stop', '--discard')
+    # The same three behind a wall with a way round its lower end, 6 mm from the pads or 25
+    for low, told in (45, True), (27, False):
+        long = Small('long%d' % low, {f'N{k}': ((27, 20 + 2 * k), (33, 20 + 2 * k)) for k in range(3)}, [(x, (30, 5.7), (30, low), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
+        long.kc('start', '--convert')
+        code, out, plan, _ = long.route('N*')
+        check(f'lines that go {"a long way round: the part they have in common is named" if told else "a little way round: nothing said"}', plan and not plan['open'] and
+              (re.search(r'^U1 has 3 of the 3 lines that go a long way round, 6 mm as the crow flies on average and \d\d mm as laid; it is on 3 of the 3 nets', out, re.M) is not None) == told, out)
+        long.kc('stop', '--discard')
     # With 5 m of tracks of another net on 25 cm2 the same layer is a signal layer with a pour
     pour = Small('pour', dict(A=((20, 20), (40, 20))), [*((x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')), *(('In2.Cu', (7, 8 + k), (58, 8 + k), f'N{k % 5}') for k in range(0, 40, 2) if not 16 < 8 + k < 24)],
                  2, planes={'In2.Cu': 'GND'})
@@ -453,6 +479,41 @@ with pcb.edit('Begun') as e:
     check('a signal layer with a pour is used, and it is said what it is taken for', not code and plan and not plan['open'] and re.search(r'In2.Cu \(has 8\d\d mm of tracks of 5 nets in its GND and is taken for a signal layer; '
           r'if it is a plane: --planes In2.Cu\): [1-9]\d* mm went there', out), out)
     pour.kc('stop', '--discard')
+    # Pairs by other customs than KiCad's; the pads of SEL_H and SEL_L do not lie side by side
+    nets = 'SEL_H', 'USB0_DP', 'USB0_DM', 'CAN_H', 'CAN_L', 'SEL_L', 'OK_P', 'OK_N'
+    custom = Small('custom', {n: ((15, 12 + 3 * k), (45, 12 + 3 * k)) for k, n in enumerate(nets)}, [], chip=nets)
+    custom.kc('start', '--convert')
+    code, out, plan, _ = custom.route(*nets, '--pairs')
+    check('names that look like a pair to people, but not to KiCad: told, with what renames them', not code and re.findall(r'^(\S+) and (\S+) look like .*: `(.*?)`', out, re.M) ==
+          [('CAN_H', 'CAN_L', 'kc rename CAN_H CAN_P && kc rename CAN_L CAN_N'), ('USB0_DP', 'USB0_DM', 'kc rename USB0_DM USB0_DN')], out)
+    code, out, plan, _ = custom.route('SEL_*', 'USB0_DP', '--single', 'USB0_DP')
+    check('  not of nets that --single names', not code and 'look like' not in out, out)
+    custom.kc('stop', '--discard')
+    around_ = Small('around', dict(A=((20, 20), (40, 20)), B=((20, 30), (40, 30))), [])
+    around_.kc('start', '--convert')
+    code, out, plan, _ = around_.route('A', 'B', '--keep-off', '28,15,32,25')
+    check('--keep-off: nothing new in the box', plan and not plan['open'] and float(re.search(r' (\d+) mm \(straight 40', out)[1]) >= 42 and '0 errors' in out, out)
+    code, out, plan, _ = around_.route('A', 'B', '--keep-off', '28,5,32,50:F.Cu')
+    check('  on one layer: the other one is free', plan and not plan['open'] and re.search(r'B.Cu \d+ mm', out) and '4 vias' in out, out)
+    code, out, plan, _ = around_.route('A', 'B', '--keep-off', '18,18,22,22')
+    check('  a pad in it: its line is open, and told why', plan and plan['open'] == 1 and '1 of the open lines end in a --keep-off' in out, out)
+    # What a plan has laid is known from what a hand has
+    code, out, plan, d = around_.route('A', 'B', '--keep-off', '28,15,32,25')
+    around_.kc('route', '--apply', os.path.basename(d))
+    code, out, plan, _ = around_.route('A', '--again')
+    check('--again on what a plan has laid says nothing of hands', plan and plan['removed'] and 'a hand has' not in out, out)
+    check('the open board has got no area by --keep-off', around_.py('\nprint(len(pcb.api.get_zones()), len(pcb.api.get_tracks()) > 2)') == '0 True')
+    around_.kc('stop', '--discard')
+    hand = Small('hand', dict(A=((20, 20), (40, 20)), B=((20, 30), (40, 30))),
+                 [('F.Cu', p, q, n) for n, y in (('A', 20), ('B', 30)) for p, q in (((20, y), (25, y + 5)), ((25, y + 5), (35, y + 5)), ((35, y + 5), (40, y)))])
+    hand.kc('start', '--convert')
+    code, out, plan, _ = hand.route('A', 'B', '--again')
+    check('--again on tracks laid by hand: how much of them it takes up, and how to spare them', plan and len(plan['removed']) == 6 and re.search(r'^48 mm and 0 vias of that no plan .* --leave', out, re.M), out)
+    code, out, plan, _ = hand.route('A', 'B', '--again', '--leave', 'B')
+    check('  --leave with a net: not that one', plan and len(plan['removed']) == 3 and re.search('takes up 3 tracks.* of A$', out, re.M), out)
+    code, out, plan, _ = hand.route('A', 'B', '--again', '--leave', '18,18,24,36')
+    check('  --leave with a box: not what reaches into it, and all is joined', plan and len(plan['removed']) == 4 and not plan['open'], out)
+    hand.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')

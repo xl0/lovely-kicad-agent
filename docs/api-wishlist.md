@@ -31,6 +31,9 @@ Ordered by how much it would help. Seen with our KiCad of 24 December. What the 
 - A variant's value for a field that the symbol has not is refused, not dropped in silence. [`SchematicEdit.set` looks first.]
 - **The room to draw in**: a sheet's size in mm (`GetPageSettings` has it only as a name, as A4), the inside of its frame, the
   box of its title block. [`Schematic.free` has a table of sizes, and takes frame and title block to be as KiCad's default ones.]
+- **Sheet pins by their id** (`GetItemsById`, `ItemsAsRead`): they come with their sheet's box only. [`SchematicEdit.relies_on` takes the box.]
+- **A sheet's box to another sheet**, with the references of all below it kept. [`e.to_sheet` leaves it where it is and says so.]
+- **Parting a bus** over two sheets: its members would need the bus's name on both. [Refused by `e.to_sheet`.]
 - **Which wires, pins and bodies cover each other**, as `GetTextOverlaps` has it for texts.
   [`SchematicEdit._lying`, from the boxes of `GetItemBounds`, for what a block placed.]
 - `GetItemBounds` of all items has the markers of a check, `GetItems` has not. [Asked for with the items.]

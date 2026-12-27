@@ -164,8 +164,9 @@ def boards():
     check('pads on the edge of a cut', max(zs) - min(zs) < 0.01, f'{min(zs):.2f}..{max(zs):.2f} Ω')
     r = impedance.check(board(slot=True), jobs=JOBS)
     found = report.findings(r, board(slot=True), 10)
-    hit = [f for f in found if 'Gaps in the plane' in f[1]]
-    check('a slot under the pair, with its length', len(hit) == 1 and '1.0 mm at (5.00, ' in hit[0][1], hit[0][1] if hit else 'not found')
+    hit = [f for f in found if 'a slot in GND' in f[1]]
+    check('a slot under the pair, with its width and its lines', len(hit) == 1 and hit[0][1].startswith('D_P / D_N on F.Cu cross a slot in GND on In1.Cu')
+          and '1.0 mm wide' in hit[0][1], hit[0][1] if hit else [f[1][:200] for f in found])
     # a via of another net beside the pair, its clearance hole under the P line: no line of its own; a 1.5 mm slot: one
     d = board()
     d['zones'][0]['holes'] = [[[6 + 0.45 * np.cos(a), -0.45 + 0.45 * np.sin(a)] for a in np.linspace(0, 2 * np.pi, 32, endpoint=False)]]
@@ -176,8 +177,15 @@ def boards():
           and any('clearance holes' in f[1] and 'no fault' in f[1] for f in found), '; '.join(f[1][:90] for f in found))
     d['zones'][0]['holes'] = [[[2, -5], [3.5, -5], [3.5, 5], [2, 5]]]
     found = report.findings(impedance.check(d, rise=0.1, jobs=JOBS), d, 10)
-    hit = [f[1] for f in found if 'Gaps in the plane' in f[1]]
-    check('a 1.5 mm slot: a line of its own', len(hit) == 1 and '1.5 mm at (2.75, ' in hit[0], hit[0][:200] if hit else 'none')
+    hit = [f[1] for f in found if 'a slot in GND' in f[1]]
+    check('a 1.5 mm slot: a line of its own', len(hit) == 1 and '1.5 mm wide' in hit[0] and 'x 2.8..2.8' not in hit[0], hit[0][:200] if hit else 'none')
+    # a slot in GND with a second GND plane under it: a via on each side is the way across
+    d = board()
+    d['zones'][0]['holes'] = [[[2, -5], [3.5, -5], [3.5, 5], [2, 5]]]
+    d['zones'].append({'net': 'GND', 'layer': 'B.Cu', 'outline': [[-5, -5], [25, -5], [25, 5], [-5, 5]], 'holes': []})
+    d['vias'] += [{'net': 'GND', 'at': [x, -1.5], 'd': 0.45, 'drill': 0.2, 'layers': ['F.Cu', 'In1.Cu', 'B.Cu']} for x in (1.0, 5.0)]
+    hit = [f[1] for f in report.findings(impedance.check(d, jobs=JOBS), d, 10) if 'slot in' in f[1]]
+    check('a way across a slot, by vias to another plane', len(hit) == 1 and 'nearest way across: vias on both sides to B.Cu' in hit[0], hit)
     # a planted split: the plane's layer goes from GND to 3V3 under the pair, 0.3 mm between the fills
     for cap in (None, 4.1, 9.0):
         d = board()
@@ -190,15 +198,23 @@ def boards():
         hit = [f for f in found if 'split plane' in f[1]]
         want = {None: 'no capacitor between them within 5 mm', 4.1: 'nearest capacitor between them: C12, 4.1 mm',
                 9.0: 'no capacitor between them within 5 mm (nearest: C12, 9.0 mm)'}[cap]
-        check(f"a split in the plane, capacitor {cap or 'none'}", len(hit) == 1 and not any('Gaps in the plane' in f[1] for f in found)
-              and hit[0][1].endswith(f': D_P / D_N on F.Cu passes from over GND to over 3V3 (In1.Cu) at (7.15, -0.19); {want}')
-              and (hit[0][0] > 1) == (cap != 4.1), hit[0] if hit else [f[1][:200] for f in found])
-    # two splits 0.5 mm apart are two, though the two lines of a pair over one are one place
+        check(f"a split in the plane, capacitor {cap or 'none'}", len(hit) == 1 and not any('slot in' in f[1] for f in found)
+              and hit[0][1].startswith('D_P / D_N on F.Cu cross the border GND/3V3 of a split plane on In1.Cu at (7.15, -0.19); ')
+              and hit[0][1].endswith(want) and (hit[0][0] > 1) == (cap != 4.1), hit[0] if hit else [f[1][:200] for f in found])
+    d['tracks'] += [dict(t, net='CLK', a=[0, 3], b=[10, 3]) for t in d['tracks'][:1]]
+    d['nets']['CLK'] = {'class': '50ohm', 'profile': None}
+    r = impedance.check(d, jobs=JOBS)
+    hit = [f[1] for f in report.findings(r, d, 10) if 'split plane' in f[1]]
+    check('lines over one border: one finding, the farthest named', len(hit) == 1
+          and hit[0].startswith('3 lines cross the border GND/3V3 of a split plane on In1.Cu along x 7.2 (y -0.2..3.0): CLK, D_N, D_P; the farthest from a way across: CLK;'), hit)
+    each = [f[1] for f in report.findings(r, d, 10, True) if 'split plane' in f[1]]
+    check('each of them with --all', '. Each: CLK on F.Cu at (7.15, 3.00): ' in each[0] and 'D_P / D_N on F.Cu at (7.15, -0.19): 9.0 mm' in each[0], each)
+    # two splits 0.5 mm apart are two borders
     d = board()
     d['zones'][:1] = [{'net': net, 'layer': 'In1.Cu', 'outline': [[x0, -5], [x1, -5], [x1, 5], [x0, 5]], 'holes': []}
                       for net, x0, x1 in (('GND', -5, 7), ('3V3', 7.2, 7.5), ('1V8', 7.7, 25))]
     hit = [f[1] for f in report.findings(impedance.check(d, jobs=JOBS), d, 10) if 'split plane' in f[1]]
-    check('two splits close by', len(hit) == 1 and hit[0].count('passes from over') == 2, hit[0][-300:] if hit else 'none')
+    check('two splits close by', len(hit) == 2, hit)
     # a small foreign fill under the track, 0.6 mm of it: a few samples over it make no plane of it, which would leave all
     # the rest of the track a gap; and no split, the plane goes on round it
     d = board()
@@ -215,9 +231,8 @@ def boards():
     d['nets'] = {n: {'class': 'Default', 'profile': None} for n in ('A', 'B')}
     d['zones'][0]['holes'] = [[[x0, y - 0.5], [x1, y - 0.5], [x1, y + 0.5], [x0, y + 0.5]] for x0, x1, y in ((4, 5, 0), (6, 8, 3))]
     found = report.findings(impedance.check(d, ['A=50', 'B=50'], jobs=JOBS), d, 10)
-    hit = [f[1] for f in found if 'Gaps in the plane' in f[1]]
-    check('two gaps: the longer first', len(hit) == 1 and 0 <= hit[0].find('B on F.Cu 2.0 mm') < hit[0].find('A on F.Cu 1.0 mm'),
-          hit[0][-200:] if hit else 'none')
+    hit = [f[1] for f in found if 'slot in' in f[1]]
+    check('two slots far enough apart for one border: one finding', len(hit) == 1 and 'up to 2.0 mm' in hit[0] and hit[0].startswith('2 lines cross a slot in GND'), hit)
     for dist, named in ((0, True), (0.5, False), (2.0, True)):
         d = board(change=dist)
         r = impedance.check(d, jobs=JOBS)

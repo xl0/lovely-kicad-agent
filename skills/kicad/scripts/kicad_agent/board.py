@@ -25,7 +25,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .boardio import flat
 from .children import end_with_us, start
-from .schematic import match_net, meet, mm, natural, net_classes_left, text_targets, vec
+from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key, text_targets, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
@@ -185,6 +185,17 @@ def same_copper(was, now):
     o = next((flat(q.proto.outline)[0] for z in was for polys in z.filled_polygons.values() for q in polys), (0, 0))
     a, b = copper(was, o), copper(now, o)
     return all(abs(x - y) < 1e-3 for k in a.keys() | b.keys() for x, y in zip(a.get(k, [0] * 6), b.get(k, [0] * 6)))
+
+
+# of a footprint's attributes those that `sync` sets to what the symbol has: KiCad's name, kicad-python's
+ATTRIBUTES = {'exclude from BOM': 'exclude_from_bill_of_materials', 'exclude from simulation': 'exclude_from_simulation',
+              'Do not place': 'do_not_populate', 'exclude from position files': 'exclude_from_position_files'}
+
+
+def own_of(part):
+    """What `sync` may overwrite on a part without saying what: (the ATTRIBUTES' values, {field: text})."""
+    fields = [part.item.datasheet_field, part.item.description_field, *(i for i in part.item.definition.items if isinstance(i, Field))]
+    return tuple(getattr(part.item.attributes, a) for a in ATTRIBUTES.values()), {f.name: f.text.value for f in fields}
 
 
 class Board(Document):
@@ -366,28 +377,85 @@ class Board(Document):
                 found.append(p.ref)
         return found
 
+    def _relink(self, dry_run):
+        """The footprints whose symbol was taken to another sheet: it kept its id, but a footprint knows it by the ids of its sheets, too, and KiCad's update
+        would take it for another part. They get the new path. KiCad knows a part of several units by those on the sheet with the lowest
+        page number that has any. Returns the references."""
+        where, first, moved = {}, {}, {}
+        for p in sorted(self.session.sch.parts(), key=lambda p: natural(p.sheet.page_number)):
+            where.setdefault(p.item.id.value, []).append(p)
+            path = sheet_key(p.sheet)[1:]
+            if first.setdefault(p.ref, (path, []))[0] == path:
+                first[p.ref][1].append(p.item.id.value)
+        for f in self.parts():
+            path = tuple(i.value for i in f.item.proto.symbol_path.path)
+            if path and len(now := where.get(path[-1], [])) == 1 and now[0].ref == f.ref and not f.item.attributes.not_in_schematic:
+                sheet, units = first[f.ref]
+                if path[:-1] != sheet or path[-1] not in units:
+                    moved[f.ref] = f, (*sheet, path[-1] if path[-1] in units else units[0])
+        if moved and not dry_run:
+            with self.edit('Follow symbols to their sheets') as e:
+                for f, path in moved.values():
+                    del f.item.proto.symbol_path.path[:]
+                    for i in path:
+                        f.item.proto.symbol_path.path.add(value=i)
+                    e.update(f.item)
+        return [*moved]
+
     @unbroken()
-    def sync(self, dry_run=False, by_reference=False, verbose=False, anew=False):
+    def sync(self, dry_run=False, by_reference=False, verbose=False, anew=False, keep=False):
         """KiCad's "Update PCB from Schematic", both as they stand in the editors. Returns (what changed, in KiCad's words; the new
         footprints' references; what it could not do, one line each, or [] if it all went through). What KiCad reports of the parts
         it adds (fields, pins, metadata) is counted in one line, unless `verbose`: what it does to parts that were there stays in full.
-        Nothing is done if footprints would be deleted and added anew with the same reference and footprint, unless `anew`."""
-        unlinked = 'LINK LOST: '
-        if not (dry_run or by_reference or anew) and (first := self.sync(dry_run=True)[0][:1]) and first[0].startswith(unlinked):
-            raise Problem('nothing changed. ' + first[0])
+        Nothing is done if footprints would be deleted and added anew with the same reference and footprint, or come a second time
+        beside one that is marked 'not in schematic', unless `anew`. `keep`: the parts that are there keep their groups and the
+        attributes of ATTRIBUTES, which are the symbols' else."""
+        unlinked, doubled = 'LINK LOST: ', "MARKED 'NOT IN SCHEMATIC': "
+        if not (dry_run or anew) and (first := [l for l in self.sync(True, by_reference)[0] if l.startswith((unlinked, doubled))]):
+            raise Problem('nothing changed. ' + ' '.join(first))
         if not dry_run:
             self.writable()
+        moved = [] if by_reference else self._relink(dry_run)
         parts = self.parts()
         before = {p.ref for p in parts}
+        had, groups = {p.item.id.value: own_of(p) for p in parts}, self.api.get_groups()
+        grouped = lambda groups: {i.value for g in groups for i in g.proto.items}
         lost_classes = net_classes_left(self.api.get_project(), {str(q): q.net for p in parts for q in p.pads},
                                         {str(q): n for n, pins in self.session.sch.net_pins().items() for q in pins})
         settings = ForwardAnnotationSettings()
         settings.match_mode = AnnotationMatchMode.AMM_REFERENCE if by_reference else AnnotationMatchMode.AMM_UUID
         settings.dry_run = dry_run
-        settings.delete_extra_footprints = settings.update_footprints = settings.update_fields = settings.transfer_groups = True
+        settings.delete_extra_footprints = settings.update_footprints = settings.update_fields = True
+        settings.transfer_groups = not keep
         result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
         lines = [l for l in dict.fromkeys(result.report.splitlines()) if l.strip() and not l.startswith(('Processing', 'Total'))]
-        if not verbose:
+        attributes, regrouped = {}, []  # (came on, name): references; references
+        errors = result.error_count
+        if moved:  # in a dry run KiCad takes each for a part that goes and one that comes
+            cannot = lambda l: l.startswith('Cannot add ') and l.split()[2] in moved  # its library is not there: it isn't needed
+            errors -= sum(map(cannot, lines))
+            lines = [l for l in lines if not cannot(l) and not (
+                (m := re.match(r'(?:Remove unused footprint|Cannot remove unused footprint|Add|Remove) (\S+?)\.?(?: \(|$| from group)', l)) and m[1] in moved)]
+            lines.insert(0, f'{len(moved)} parts are on another sheet now, their footprints stay as they are: {" ".join(sorted(moved, key=natural)[:30])}' + ' ...' * (len(moved) > 30))
+        if not verbose:  # pads and copper of nets that only have another name: a line for all
+            names = {l: m.groups() for l in lines if (m := re.fullmatch(r'Reconnect(?:ed)? (?:\S+ pin \S+|\d+ tracks and shapes|via) from (.*) to (.*)\.', l))}
+            known, pairs = set(self.session.sch.nets(fresh=True).values()), set(names.values())
+            one = lambda k, name: sum(p[k] == name for p in pairs) == 1
+            renamed = {(a, b) for a, b in pairs if a not in known and one(0, a) and one(1, b)}
+            unknown = {f'Via connected to unknown net ({a}).' for a, _ in renamed}  # only in a dry run: the new one is not there yet
+            unused = {f'Removed unused net {a.replace("/", "{slash}") if not a.startswith("/") else a}.' for a, _ in renamed}
+            lines = [l for l in lines if names.get(l) not in renamed and l not in unused and not (dry_run and l in unknown)]
+            if renamed:
+                some = sorted(renamed, key=lambda p: natural(p[0]))
+                lines.append(f'{len(some)} net{"s have" * (len(some) > 1) or " has"} another name, pads and copper with it: ' + ', '.join(f'{a} -> {b}' for a, b in some[:12]) + ' ...' * (len(some) > 12))
+            for l in list(lines):
+                if (m := re.match(r"(Add|Remove)(?:ed|d)? (\S+) '(.*)' (?:fabrication )?attribute\.$", l)) and m[3] in ATTRIBUTES:
+                    attributes.setdefault((m[1] == 'Add', m[3]), []).append(m[2])
+                elif m := re.match(r"Removed? (\S+) from group '.*'\.$", l):
+                    regrouped.append(m[1])
+                else:
+                    continue
+                lines.remove(l)
             # KiCad's wordings (board_netlist_updater.cpp), "Add" in a dry run and "Added" in a real one: VERB[d] REF what...; REF is first
             add = lambda l: re.match(r'Add(?:ed)? (\S+) \(footprint', l)
             new_ref = {m[1] for l in lines if (m := add(l))}
@@ -404,9 +472,49 @@ class Board(Document):
                 lines.append(f'{len(routine)} lines about the fields and pins of the new parts left out, `--verbose` has them')
             if filed:
                 lines.append(f'{len(filed)} lines of sheet names and unit metadata of parts that were there left out, `--verbose` has them')
+        listed = lambda refs: ' '.join(sorted(refs, key=natural)[:40]) + f' and {len(refs) - 40} more' * (len(refs) > 40)
+        kept = keep and not dry_run
+        for (on, name), refs in attributes.items():
+            if keep:
+                lines.append(f"kept as on the board: '{name}' is {'not ' * on}on {listed(refs)}, unlike on the symbol{'s' * (len(refs) > 1)}")
+            elif on:
+                lines.append(f"'{name}' {'would be' if dry_run else 'was'} put on {listed(refs)}: the symbols have it")
+            else:
+                lines.append(f"'{name}' {'would come' if dry_run else 'came'} off {listed(refs)}: the symbols don't have it")
+        if not dry_run:
+            now, left = self.parts(), self.api.get_groups()
+            if not verbose and not keep:  # KiCad names none of those that go because their group, one short, is dissolved
+                out = grouped(groups) - grouped(left)
+                regrouped = list(dict.fromkeys(regrouped + [p.ref for p in now if p.item.id.value in out]))
+        if regrouped:
+            its = 'its group' if len(regrouped) == 1 else 'their groups'
+            lines.append(f"{listed(regrouped)} {'would leave' if dry_run else 'left'} {its}: the groups are the schematic's")
+        if not dry_run:
+            if keep:
+                changed = [(p, was) for p in now if (was := had.get(p.item.id.value)) and was[0] != own_of(p)[0]]
+                if changed:
+                    with self.edit("Keep the board's attributes") as e:
+                        for p, was in changed:
+                            for attribute, value in zip(ATTRIBUTES.values(), was[0]):
+                                setattr(p.item.attributes, attribute, value)
+                            e.update(p.item)
+                    lines.append('the attributes were put back in an undo step of their own: to take the sync back, `kc undo` twice')
+            texts = {}  # field: references
+            for p in now:
+                if was := had.get(p.item.id.value):
+                    for field, text in own_of(p)[1].items():
+                        if field in was[1] and was[1][field] != text:
+                            texts.setdefault(field, []).append(p.ref)
+            for field, refs in texts.items():
+                lines.append(f"the field {field} of {listed(refs)} has the symbol's text now")
+            if gone := len(groups) - len(left):
+                lines.append(f'{gone} group{"s" * (gone > 1)} of the board {"are" if gone > 1 else "is"} gone')
+        if (attributes or regrouped) and not keep:
+            lines.append("`kc sync --keep` leaves the board's attributes and groups as they are" if dry_run else
+                         "to have the board's attributes and groups: `kc undo`, then `kc sync --keep`")
         lines += lost_classes
-        if result.error_count:
-            lines.append(f'{result.error_count} errors')
+        if errors:
+            lines.append(f'{errors} errors')
         if result.copper_net_changed_count:
             lines.append(f'{result.copper_net_changed_count} tracks, vias and zones went to another net with their pads')
         if result.copper_net_lost_count:
@@ -418,6 +526,13 @@ class Board(Document):
         if same := sorted({m[1] for l in lines if (m := re.match(r"Add(?:ed)? (\S+) \(footprint '(.*)'\)", l)) and m[1] in removed and (m[1], m[2]) in there}, key=natural):
             if dry_run and not by_reference:
                 lines.insert(0, f'{unlinked}{" ".join(same[:20])}' + f' and {len(same) - 20} more' * (len(same) > 20) + ' would be deleted and added anew, beside the board, though reference and footprint stay the same. `kc sync --by-reference` keeps them where they are and links them again; `--anew` if they are other parts')
+        marked = {m[1] for l in lines if (m := re.match(r"Found a footprint matching (\S+), but the footprint's 'Not in schematic'", l))}
+        if twice := sorted({m[1] for l in lines if (m := re.match(r'Add (\S+) \(footprint', l)) and m[1] in marked}, key=natural):
+            ref = twice[0]
+            lines.insert(0, f"{doubled}{listed(twice)} on the board and in the schematic: a second footprint of each would be added beside the "
+                         f"board. If the footprint on the board is that part, take the mark off it and sync (`with pcb.edit('In the schematic') "
+                         f"as e: p = pcb.part('{ref}'); p.item.attributes.not_in_schematic = False; e.update(p.item)`); if it stands apart, "
+                         "set 'exclude from board' on the symbol; `--anew` adds the second one all the same")
         failed = [f'{m[1]}: {m[2]}' for l in lines if (m := re.match(r'Cannot add (\S+) \((.*)\)\.?$', l))]
         return lines, sorted({p.ref for p in self.parts()} - before, key=natural), failed
 

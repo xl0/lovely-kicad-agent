@@ -1,0 +1,101 @@
+"""What a person should know of a plan of `kc route` besides its lines: what it does to planes, and on which part its open lines hang."""
+import collections
+import math
+
+from kipy.board_types import Via
+from kipy.proto.board import board_types_pb2 as bt
+
+from .board import layer_name
+from .boardio import flat
+from .facts import names as some, short
+from .room import Area, sides
+
+MM = 1e6
+SLOT = 5  # mm: shorter ones in a plane are not worth a word
+MANY = 3  # open or long lines on one part, and half of all
+ROUND, FARTHER = 3, 20  # times the straight way and mm more than it: a long way round
+
+
+def fills(board, planes):
+    """{(layer, net): [Area]}: the pieces of its zones on these layers (In1), as they are filled"""
+    out = collections.defaultdict(list)
+    for z in board.get_zones():
+        if z.proto.type == bt.ZT_COPPER and z.net and z.net.name:
+            for layer, polygons in z.filled_polygons.items():
+                if layer_name(layer).removesuffix('.Cu') in planes:
+                    out[layer, z.net.name] += [Area([side for line in (p.proto.outline, *p.proto.holes) for side in sides(flat(line))]) for p in polygons]
+    return out
+
+
+def slots(before, after, tracks):
+    """Lines about what these new tracks cut out of planes of other nets. before, after: `fills`"""
+    out = []
+    for (layer, net), there in sorted(before.items(), key=lambda x: (layer_name(x[0][0]), x[0][1])):
+        cells, length = collections.defaultdict(set), 0
+        for t in tracks:
+            if t.layer == layer and t.net.name != net:
+                (x, y), (u, v) = ((p.x / MM, p.y / MM) for p in (t.start, t.end))
+                n = max(1, math.ceil(math.dist((x, y), (u, v)) / 0.5))
+                for k in range(n):
+                    p = x + (u - x) * (k + 0.5) / n, y + (v - y) * (k + 0.5) / n
+                    if any(piece.has(p) for piece in there):
+                        cells[round(p[0]), round(p[1])].add(t.net.name)
+                        length += math.dist((x, y), (u, v)) / n
+        # Tracks 1 mm from each other make one slot
+        found, left = [], set(cells)
+        while left:
+            slot, edge = set(), [left.pop()]
+            while edge:
+                c = edge.pop()
+                slot.add(c)
+                near = {(c[0] + i, c[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)} & left
+                left -= near
+                edge += near
+            xs, ys = zip(*slot)
+            found.append((math.dist((min(xs), min(ys)), (max(xs), max(ys))), (min(xs), min(ys), max(xs), max(ys)), set().union(*(cells[c] for c in slot))))
+        if found and (longest := max(found, key=lambda s: s[0]))[0] >= SLOT:
+            across, (a, b, c, d), whose = longest
+            pieces = len(there), len(after.get((layer, net), ()))
+            out.append(f'CUTS INTO THE PLANE of {short(net)} on {layer_name(layer)}: {length:.0f} mm of tracks lie in it; the longest slot is {across:.0f} mm across, x {a}..{c}, y {b}..{d}, of '
+                       f'{some(sorted(map(short, whose)), 6)}; ' + (f'the plane falls into {pieces[1]} pieces, {pieces[0]} before' if pieces[1] > pieces[0] else 'the plane stays in one piece' if pieces[1] == 1 else
+                                                                 f'the plane stays in {pieces[1]} pieces') + '. What runs over the slot on the next layer has no return under it there')
+    return out
+
+
+def long_ways(pads, items, nets):
+    """[(parts, mm straight, mm laid)] of those of these nets whose tracks go a long way round. Straight: the shortest tree over the net's pads"""
+    of, laid, out = collections.defaultdict(list), collections.Counter(), []
+    for p in pads:
+        if p.net in nets:
+            of[p.net].append(p)
+    for x in items:
+        if x.net.name in of and not isinstance(x, Via):
+            laid[x.net.name] += x.length() / MM
+    for n, mm in laid.items():
+        first, *rest = of[n]
+        near, straight = {k: math.dist(first.at, p.at) for k, p in enumerate(rest)}, 0
+        while near:
+            k = min(near, key=near.get)
+            straight += near.pop(k)
+            near = {i: min(far, math.dist(rest[k].at, rest[i].at)) for i, far in near.items()}
+        if mm > ROUND * straight and mm > straight + FARTHER:
+            out.append(([p.part for p in of[n]], straight, mm))
+    return out
+
+
+def hang_on(lines, what, nets):
+    """A line about the part that most of these lines have in common, None if there is none. lines: [(parts at their ends, mm straight, mm laid or None)];
+    nets: [refs of the parts on it] for each net of the plan: a board's main chip has most lines of any kind, and is not to blame for that"""
+    lines = [({q.ref: q for q in two}, *mm) for two, *mm in lines]
+    count = collections.Counter(ref for two, *_ in lines for ref in two)
+    if not count:
+        return None
+    ref, n = min(count.items(), key=lambda c: (-c[1], len(next(two[c[0]] for two, *_ in lines if c[0] in two).pads)))  # of two alike the smaller: it is moved more easily
+    if n < MANY or n * 2 < len(lines):
+        return None
+    mine = [x for x in lines if ref in x[0]]
+    far = collections.Counter(r for two, *_ in mine for r in two if r != ref)
+    other, m = max(far.items(), key=lambda c: c[1], default=('', 0))
+    mean = lambda k: sum(x[k] for x in mine) / n
+    return (f'{ref} has {n} of the {len(lines)} {what}, {mean(1):.0f} mm as the crow flies on average' + (f' and {mean(2):.0f} mm as laid' if mine[0][2] else '') + (f', {"all" if m == n else m} to {other}' if m * 2 >= n else '') +
+            f'; it is on {sum(ref in x for x in nets)} of the {len(nets)} nets of this plan. If it can stand elsewhere, moving it (`kc place --at {ref}`) may do more than more time or tracks through a plane')

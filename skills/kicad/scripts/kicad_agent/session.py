@@ -866,6 +866,8 @@ class Document:
         self.writable()
         may_save(self, asked)
         self.api.save()
+        if self.session.tells:
+            saved_rules(self.session.project)
         return True
 
 
@@ -1260,7 +1262,7 @@ def rules_digest(path):
 
 def rules_meanwhile(project):
     """Tells if the project's `.kicad_dru` or the rules in its `.kicad_pro` are other than when the last command looked: they change what a
-    rule check and `kc route` say. Not what we did: nothing of ours writes them. The first time there is nothing to compare with."""
+    rule check and `kc route` say. What a save of ours wrote is not told (`saved_rules`). The first time there is nothing to compare with."""
     project = os.path.realpath(project)
     path, noted = seen(project)
     now = {suffix: rules_digest(project + suffix) for suffix in RULE_FILES}
@@ -1270,7 +1272,18 @@ def rules_meanwhile(project):
     note(path, {**noted, 'rules': now})
     changed = [f'{os.path.basename(project)}{suffix} ({RULE_FILES[suffix]})' for suffix in RULE_FILES if before and before.get(suffix) != now[suffix]]
     if changed:
-        print(f'meanwhile, a rules file changed on disk: {", ".join(changed)}. What `kc drc` and `kc route` say may be another now', file=sys.stderr)
+        print(f'meanwhile, a rules file changed on disk: {", ".join(changed)}. What `kc drc` and `kc route` say may be another now'
+              + ' (a save in KiCad writes there the net classes and settings it holds, also those a script of yours has set)' * any('.kicad_pro' in c for c in changed),
+              file=sys.stderr)
+
+
+def saved_rules(project):
+    """After a save by us: KiCad writes the net classes and settings it holds into the `.kicad_pro` then, ours too, and `rules_meanwhile`
+    is not to tell them as news."""
+    project = os.path.realpath(project)
+    path, noted = seen(project)
+    if 'rules' in noted:
+        note(path, {**noted, 'rules': {**noted['rules'], '.kicad_pro': rules_digest(project + '.kicad_pro')}})
 
 
 def happened(changes, ours, mixed=False):
