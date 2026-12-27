@@ -482,6 +482,27 @@ model.filename = '${KIPRJMOD}/gone.step'
 fp.add_item(model)
 session.client.save_library_footprint(fp)
 '''
+# tracks and vias that lead nowhere: a tail from a pad, a ring and a lone via
+LOOSE_COPPER = '''
+from kipy.board_types import Track
+from kicad_agent.schematic import vec
+like = next(t for t in pcb.api.get_tracks() if t.net.name == '/DATA-RB7')
+x, y = next(p for p in pcb.part('U1').pads if p.net == '/DATA-RB7').at
+def copper():
+    return len(pcb.api.get_tracks()), len(pcb.api.get_vias())
+with pcb.edit('What is loose already') as e: e.remove_loose('/DATA-RB7')
+was = copper()
+with pcb.edit('Junk') as e:
+    for a, b in ((x, y), (x - 3, y)), ((200, 130), (205, 130)), ((205, 130), (205, 135)), ((205, 135), (200, 130)):
+        t = Track()
+        t.start, t.end, t.width, t.layer, t.net = vec(a), vec(b), like.width, like.layer, like.net
+        e.create(t)
+    e.via((210, 130), net='/DATA-RB7')
+with pcb.edit('Judge') as e: e.remove_loose('/DATA-*', dry=True)
+print('still there', copper() != was)
+with pcb.edit('Clean') as e: e.remove_loose('DATA-RB7')
+print('as before', copper() == was)
+'''
 RULES = '''
 from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
 project = pcb.api.get_project()
@@ -1768,6 +1789,9 @@ def headless(out):
         run.says('a text of its own is found by words and place, changed and removed', r, "text 'rev B' at 102,60", "- text 'rev B' at 102,60", 'left []')
         run.says('the texts drawn in footprints are sized and thinned', r, 'in the footprint of C1')
         run.says('on a sheet too', r, 'sheet True', "text 'other words' at", "- text 'other words'", 'sheet texts False')
+        r = run.kc('py', stdin=LOOSE_COPPER)
+        run.says('copper that leads nowhere is named, then removed, and no more than it', r, 'would go: 1 via, 4 tracks of /DATA-RB7', 'still there True',
+                 '-: 1 via, 4 tracks of /DATA-RB7', 'as before True')
         steps(run, lambda name, editor, function: function())
         run.kc('py', stdin=MOVE)
         run.says('stop keeps unsaved work', run.kc('stop', code=1), 'unsaved')

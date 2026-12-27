@@ -2,6 +2,7 @@
 degrees, counterclockwise."""
 import collections
 import contextlib
+import fnmatch
 import functools
 import math
 import os
@@ -1084,6 +1085,111 @@ class BoardEdit(Edit):
             self.delete(i)
         self.changes.append(f'- {len(items)} tracks and vias of {n.name}')
 
+    def remove_loose(self, nets=None, area=None, dry=False):
+        """Removes tracks and vias that lead nowhere: of all nets or `nets` (names, globs), all over or inside `area` (x1, y1, x2, y2).
+        It stops at a pad, a branch, a via in use and a zone. Locked ones stay, and vias in a pad. Tried on a copy first, zones filled:
+        a net whose pads would not be joined to each other and to their zones as before is left as it is, and said. `dry`: only says.
+        In a block of its own."""
+        if self.removed or self.created or self.new:
+            raise Problem('`remove_loose` goes first in a block: it is tried on a copy of the board as it was')
+        copper = [i for i in (*self._tracks, *self.document.api.get_vias()) if i.net.name]
+        if nets is not None:
+            known = {i.net.name for i in copper}
+            wanted = set()
+            for w in [nets] if isinstance(nets, str) else nets:
+                wanted |= set(fnmatch.filter(known, w)) or {match_net(w, known)}
+            copper = [i for i in copper if i.net.name in wanted]
+        pads = [(q.at, reach(q.item), q.net, on_layers(q.item)) for p in self._every for q in p.pads if q.net]
+        zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
+
+        def may(i):
+            ends = [mm(i.position)] if isinstance(i, Via) else [mm(i.start), mm(i.end)]
+            if i.locked or area and not all(area[0] <= x <= area[2] and area[1] <= y <= area[3] for x, y in ends):
+                return False
+            # a via in a pad carries heat, whatever else it does
+            return not (isinstance(i, Via) and any(p[2] == i.net.name and math.dist(ends[0], p[0]) < p[1] for p in pads))
+
+        by_net, taken = collections.defaultdict(list), {}
+        for i in copper:
+            by_net[i.net.name].append(i)
+        for net, items in by_net.items():
+            planes = [z for z in zones if z.net.name == net]
+            # who touches whom, asked only of what shares a square of 2 mm: a ground net has thousands
+            cells, around = collections.defaultdict(list), collections.defaultdict(list)
+            for p in (p for p in pads if p[2] == net):
+                for c in squares(p[0], p[0], p[1]):
+                    cells[c].append(p)
+            near = {}
+            for i in items:
+                ends = (mm(i.position),) * 2 if isinstance(i, Via) else (mm(i.start), mm(i.end))
+                near[id(i)] = list({id(x): x for c in squares(*ends, (i.diameter if isinstance(i, Via) else i.width) / 2e6) for x in cells[c]}.values())
+                for c in squares(*ends, (i.diameter if isinstance(i, Via) else i.width) / 2e6):
+                    cells[c].append(i)
+            for i in items:
+                for o in near[id(i)]:
+                    if not isinstance(o, tuple) and touching(i, o):
+                        around[id(i)].append(o)
+                        around[id(o)].append(i)
+                near[id(i)] = [o for o in near[id(i)] if isinstance(o, tuple)]
+            alive = {id(i): i for i in items}
+
+            def served(i):
+                return places_served(i, [o for o in around[id(i)] if id(o) in alive], near[id(i)], planes)
+            gone, todo = [], list(items)
+            while todo:
+                i = todo.pop()
+                if id(i) in alive and may(i) and served(i) < 2:
+                    gone.append(alive.pop(id(i)))
+                    todo += around[id(i)]
+            rest = set(alive)  # and what is joined to no pad and no zone at all, as a ring
+            while rest:
+                piece, ahead = [], [alive[rest.pop()]]
+                while ahead:
+                    i = ahead.pop()
+                    piece.append(i)
+                    for o in around[id(i)]:
+                        if id(o) in rest:
+                            rest.remove(id(o))
+                            ahead.append(o)
+                if all(may(i) and not places_served(i, [], near[id(i)], planes) for i in piece):
+                    gone += piece
+            if gone:
+                taken[net] = gone
+        refused = self._parting(taken)
+        for net in refused:
+            del taken[net]
+        for net, items in sorted(taken.items(), key=lambda t: natural(t[0])):
+            if not dry:
+                for i in items:
+                    self.delete(i)
+            self.changes.append(f'{"would go" if dry else "-"}: {counted(items)} of {net}, at {places(items)}')
+        if refused:
+            self.changes.append(f'left as they are, as removing what seems loose would part pads or a pad from its zone: {" ".join(sorted(refused, key=natural))}')
+        if not taken and not refused:
+            self.changes.append('nothing that leads nowhere')
+
+    def _parting(self, taken):
+        """The nets of `taken` ({net: tracks and vias}) whose pads would be joined otherwise without them: KiCad's own word, on a copy of
+        the board with its zones filled."""
+        if not taken:
+            return set()
+        with tempfile.TemporaryDirectory(prefix='kc-') as d:
+            path = f'{d}/copy.kicad_pcb'
+            self.document.api.save_as(path)
+            with end_with_us(), opened_aside(path, d) as board:
+                def joined():
+                    board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
+                    pads = [i for f in board.get_footprints() for i in f.definition.items if isinstance(i, Pad) and i.net.name in taken]
+                    anchors = {p.id.value for p in pads} | {z.id.value for z in board.get_zones()}
+                    groups = collections.defaultdict(set)
+                    for p in pads:
+                        groups[p.net.name].add(frozenset({i.id.value for i in board.get_connected_items(p)} & anchors | {p.id.value}))
+                    return groups
+                before = joined()
+                board.remove_items_by_id([i.id for items in taken.values() for i in items])
+                after = joined()
+        return {net for net in taken if before[net] != after[net]}
+
     def assign(self, items, net):
         """Gives tracks, vias or zones (`pcb.no_net()`, or read from `pcb.api`) a net."""
         items, net = list(items), self._net([], net)
@@ -1122,36 +1228,8 @@ class BoardEdit(Edit):
                 for p in self._parts.values() if p.item.id.value not in gone for q in p.pads if q.net in nets]
         zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
 
-        def meet_at(i, o):
-            """Where two tracks or vias touch."""
-            if isinstance(i, Via) and isinstance(o, Via):
-                return [mm(i.position)] if math.dist(mm(i.position), mm(o.position)) < (i.diameter + o.diameter) / 2e6 else []
-            if isinstance(i, Via) or isinstance(o, Via):
-                via, track = (i, o) if isinstance(i, Via) else (o, i)
-                near = from_segment(mm(via.position), mm(track.start), mm(track.end)) < (via.diameter + track.width) / 2e6 - 1e-4
-                return [mm(via.position)] if near else []
-            if i.layer != o.layer:
-                return []
-            return ([e for e in (mm(o.start), mm(o.end)) if from_segment(e, mm(i.start), mm(i.end)) < i.width / 2e6] +
-                    [e for e in (mm(i.start), mm(i.end)) if from_segment(e, mm(o.start), mm(o.end)) < o.width / 2e6])
-
-        def serves(i, others):
-            """At how many places it touches anything, a zone's layer counted as one."""
-            net = i.net.name
-            if isinstance(i, Via):
-                c = mm(i.position)
-                held = sum(bool(meet_at(i, o)) for o in others) + sum(p[2] == net and math.dist(c, p[0]) < p[1] for p in pads)
-                planes = len({l for z in zones if z.net.name == net and within(c, z) for l in z.layers})
-                return held + planes if held or planes > 1 else 0  # a via down to one plane, from nothing
-            ends = mm(i.start), mm(i.end)
-            at = [p for o in others for p in meet_at(i, o)]
-            at += [e for e in ends for p in pads if p[2] == net and i.layer in p[3] and math.dist(e, p[0]) < p[1]]
-            at += [e for e in ends for z in zones if z.net.name == net and i.layer in z.layers and within(e, z)]
-            near = [min(ends, key=lambda e: math.dist(e, p)) for p in at]
-            return len({e if math.dist(e, p) <= i.width / 1e6 else p for e, p in zip(near, at)})
-
         def serving(i):
-            return serves(i, [o for o in left.values() if o is not i and o.net.name == i.net.name])
+            return places_served(i, [o for o in left.values() if o is not i and o.net.name == i.net.name], pads, zones)
 
         def run(start):
             taken, todo = [], [start]
@@ -1159,7 +1237,7 @@ class BoardEdit(Edit):
                 i = todo.pop()
                 if id(i) in left and id(i) not in kept and serving(i) < 2:
                     taken.append(left.pop(id(i)))
-                    todo += [o for o in left.values() if o.net.name == i.net.name and meet_at(i, o)]
+                    todo += [o for o in left.values() if o.net.name == i.net.name and touching(i, o)]
             return taken
 
         found, kept = [], set()
@@ -1279,6 +1357,48 @@ def drawn(item):
 def on_layers(pad):
     """The copper layers a pad is on."""
     return set(pad.padstack.layers)
+
+
+def touching(i, o):
+    """Where two tracks or vias touch."""
+    if isinstance(i, Via) and isinstance(o, Via):
+        return [mm(i.position)] if math.dist(mm(i.position), mm(o.position)) < (i.diameter + o.diameter) / 2e6 else []
+    if isinstance(i, Via) or isinstance(o, Via):
+        via, track = (i, o) if isinstance(i, Via) else (o, i)
+        near = from_segment(mm(via.position), mm(track.start), mm(track.end)) < (via.diameter + track.width) / 2e6 - 1e-4
+        return [mm(via.position)] if near else []
+    if i.layer != o.layer:
+        return []
+    return ([e for e in (mm(o.start), mm(o.end)) if from_segment(e, mm(i.start), mm(i.end)) < i.width / 2e6] +
+            [e for e in (mm(i.start), mm(i.end)) if from_segment(e, mm(o.start), mm(o.end)) < o.width / 2e6])
+
+
+def squares(a, b, r):
+    """The squares of a grid of 2 mm that the line a-b, `r` to each side, may reach."""
+    steps = int(math.dist(a, b)) + 1
+    points = ((a[0] + (b[0] - a[0]) * n / steps, a[1] + (b[1] - a[1]) * n / steps) for n in range(steps + 1))
+    return {(x, y) for px, py in points for x in range(int((px - r - 0.5) // 2), int((px + r + 0.5) // 2) + 1)
+            for y in range(int((py - r - 0.5) // 2), int((py + r + 0.5) // 2) + 1)}
+
+
+def places_served(i, others, pads, zones):
+    """At how many places a track or via touches anything of its net, a zone's layer counted as one. `others`: tracks and vias of the
+    net; `pads`: (at, reach, net, layers); `zones`."""
+    net = i.net.name
+    if isinstance(i, Via):
+        c = mm(i.position)
+        held = sum(bool(touching(i, o)) for o in others) + sum(p[2] == net and math.dist(c, p[0]) < p[1] for p in pads)
+        planes = len({l for z in zones if z.net.name == net and within(c, z) for l in z.layers})
+        return held + planes if held or planes > 1 else 0  # a via down to one plane, from nothing
+    ends = mm(i.start), mm(i.end)
+    at = [p for o in others for p in touching(i, o)]
+    at += [e for e in ends for p in pads if p[2] == net and i.layer in p[3] and math.dist(e, p[0]) < p[1]]
+    at += [e for e in ends for z in zones if z.net.name == net and i.layer in z.layers and within(e, z)]
+    # a pad that the track runs over on its way
+    at += [p[0] for p in pads if p[2] == net and i.layer in p[3] and min(math.dist(e, p[0]) for e in ends) >= p[1]
+           and from_segment(p[0], *ends) < i.width / 2e6]
+    near = [min(ends, key=lambda e: math.dist(e, p)) for p in at]
+    return len({e if math.dist(e, p) <= i.width / 1e6 else p for e, p in zip(near, at)})
 
 
 def counted(items):
