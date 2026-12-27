@@ -371,6 +371,56 @@ def sheet_key(sheet):
     return tuple(i.value for i in getattr(sheet.path, 'proto', sheet.path).path)
 
 
+def net_classes_left(project, before, after):
+    """One line for each net that has lost a class as its name changed: patterns go by the name (classes from labels in the
+    schematic go along with the net). `before`, `after`: {pin: its net's name}."""
+    names, moves = set(after.values()), {}
+    for pin, old in before.items():
+        new = after.get(pin)
+        if old and new and old not in names and not old.startswith('unconnected-') and not new.startswith('unconnected-'):
+            moves.setdefault(old, collections.Counter())[new] += 1
+    if not moves:
+        return []
+    rules = project.get_net_class_assignments()
+
+    def matches(pattern, name):  # as KiCad does: the whole name, as a regular expression or with * and ?
+        with contextlib.suppress(re.error):
+            if re.fullmatch(pattern, name):
+                return True
+        return re.fullmatch(re.escape(pattern).replace(r'\*', '.*').replace(r'\?', '.'), name)
+
+    def classes(name):
+        """{class: the pattern that gives it}"""
+        return {r.netclass: r.pattern for r in rules.pattern_assignments if matches(r.pattern, name)}
+
+    lines = []
+    for old, found in sorted(moves.items()):
+        new = found.most_common(1)[0][0]
+        had = classes(old)
+        has = {*classes(new), *(c for a in rules.assignments if a.net == new for c in a.netclasses)}  # assignments: from labels
+        if lost := sorted(had.keys() - has):
+            lines.append(f'net class lost: {old} is {new} now and has left ' + ', '.join(f'{c} (the pattern {had[c]!r} does not hold for the new name)' for c in lost) +
+                         f', it has {", ".join(sorted(has)) or "Default"}. A pattern {new!r} would keep it (references/board.md, "Net classes")')
+    return lines
+
+
+def net_classes_along(project, renamed):
+    """A pattern that is literally a net's old name is added for its new one (`renamed`: {old: new}). The old one stays: project
+    settings have no undo, and the board may have the old name still. Returns lines that tell it."""
+    from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
+    rules, known = project.get_net_class_assignments().pattern_assignments, {c.name for c in project.get_net_classes()}
+    added, lines = [], []
+    for old, new in renamed.items():
+        for r in rules:
+            if r.pattern == old and r.netclass in known and all(o.pattern != new for o in rules):
+                added.append(NetClassPatternAssignment())
+                added[-1].pattern, added[-1].netclass = new, r.netclass
+                lines.append(f'net class kept: added the pattern {new!r} for {r.netclass}, as {old!r} has it (that one stays)')
+    if added:
+        project.set_net_class_assignments(NetClassAssignments(pattern_assignments=added))
+    return lines
+
+
 def match_net(name, names):
     if name in names:
         return name
@@ -887,6 +937,7 @@ class SchematicEdit(Edit):
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""
         after = self._pin_nets()
+        lost_classes = net_classes_left(self.document.api.get_project(), self._before, after)
         self._before = {p: self.renamed.get(n, n) for p, n in self._before.items()}
         for pin in sorted(after, key=natural):
             if after[pin] != self._before.get(pin) and not (after[pin] or '').startswith('unconnected-'):
@@ -896,6 +947,7 @@ class SchematicEdit(Edit):
                 and not (self._before[p] or 'unconnected-').startswith('unconnected-')]
         if lost:
             self.changes.append('no longer connected: ' + ', '.join(sorted(lost, key=natural)))
+        self.changes += lost_classes
         bare = [p for p in self.document.parts() if p.ref.endswith('?') and p.item.id.value in self._placed] if self._placed else ()
         if bare:
             there = {sheet_key(p.sheet): f'{p.sheet.page_number} {p.sheet.name!r}' for p in bare}

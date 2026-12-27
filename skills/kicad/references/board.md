@@ -111,7 +111,13 @@ Net classes live in the project's `.kicad_pro`, which is written with the board:
     rule = NetClassPatternAssignment()
     rule.pattern, rule.netclass = '/DATA*', 'POWER'          # an empty netclass removes the pattern
     project.set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
+    for r in project.get_net_class_assignments().pattern_assignments: print(r.pattern, r.netclass)    # those there are
     pcb.api.get_netclass_for_nets(pcb.api.get_nets())        # {net name: NetClass}, what applies after all of it
+
+A pattern holds for a net's whole name, as a regular expression or with `*` and `?`. A net that is renamed or moves to another sheet
+may fall out of it: edits and `kc sync` say `net class lost`. `kc rename` adds the pattern of the old name for the new one,
+if it is literally the name; wildcards it leaves. Give classes by patterns: a `NetClassAssignment` to one net does not last, the
+schematic writes that list anew from its labels. Then add a pattern for the new name, and remove the old one if nothing else needs it.
 
 `get_netclass_for_nets` gives, for a net with an assignment, a merged class named `Effective for net: NAME`: the values are the ones that
 apply (clearance, track width, ... taken from the classes by priority), and `constituents` names the classes that went into it, the winning

@@ -24,7 +24,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID
 
 from .boardio import flat
 from .children import end_with_us, start
-from .schematic import match_net, meet, mm, natural, vec
+from .schematic import match_net, meet, mm, natural, net_classes_left, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
@@ -370,7 +370,10 @@ class Board(Document):
         it adds (fields, pins, metadata) is counted in one line, unless `verbose`: what it does to parts that were there stays in full."""
         if not dry_run:
             self.writable()
-        before = {p.ref for p in self.parts()}
+        parts = self.parts()
+        before = {p.ref for p in parts}
+        lost_classes = net_classes_left(self.api.get_project(), {str(q): q.net for p in parts for q in p.pads},
+                                        {str(q): n for n, pins in self.session.sch.net_pins().items() for q in pins})
         settings = ForwardAnnotationSettings()
         settings.match_mode = AnnotationMatchMode.AMM_REFERENCE if by_reference else AnnotationMatchMode.AMM_UUID
         settings.dry_run = dry_run
@@ -394,6 +397,7 @@ class Board(Document):
                 lines.append(f'{len(routine)} lines about the fields and pins of the new parts left out, `--verbose` has them')
             if filed:
                 lines.append(f'{len(filed)} lines of sheet names and unit metadata of parts that were there left out, `--verbose` has them')
+        lines += lost_classes
         if result.error_count:
             lines.append(f'{result.error_count} errors')
         if result.copper_net_changed_count:

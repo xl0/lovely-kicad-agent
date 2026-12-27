@@ -14,7 +14,7 @@ from . import facts, session as sessions
 from .export import KINDS, export
 from .look import look, view
 from .pointing import editors, highlight, show
-from .schematic import natural, sheet_key
+from .schematic import natural, net_classes_along, sheet_key
 from .session import Busy, Problem
 
 p = argparse.ArgumentParser(prog='kc', description=__doc__)
@@ -295,11 +295,12 @@ def run(a):
         old = s.sch.net(a.old)
         with s.sch.edit(f'Rename net {old} to {a.new}') as e:
             e.rename_net(old, a.new)
+            e.changes += net_classes_along(s.sch.api.get_project(), e.renamed)
         if ahead:
             print('NOT renamed on the board: other changes of the schematic wait to go there too, see `kc sync --dry`. `kc sync` brings them all '
                   'and the new name: do it if they are yours, else ask the person')
         elif facts.has_board(s):
-            known = 'Add net', 'Removed unused net', 'Reconnected', 'No net found for component'
+            known = 'Add net', 'Removed unused net', 'Reconnected', 'No net found for component', 'net class lost'  # told by the edit above
             lines = [l for l in s.pcb.sync()[0] if not l.startswith(known)]
             print('\n'.join('board: ' + l for l in ['renamed there too', *lines]))
     elif a.command in ('undo', 'redo'):

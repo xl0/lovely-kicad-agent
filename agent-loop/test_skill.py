@@ -386,6 +386,13 @@ with pcb.edit('A zone that reaches no pad') as e:
     e.unroute('/DATA-RB7')
 '''
 # Net classes (the project's), the stackup and the sheets and symbols of the recipes in the references
+# a class given by the name a net has now
+BY_NAME = '''
+from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
+rule = NetClassPatternAssignment()
+rule.pattern, rule.netclass = 'PATTERN', 'CLASS'
+sch.api.get_project().set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
+'''
 RULES = '''
 from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
 project = pcb.api.get_project()
@@ -1464,13 +1471,27 @@ def headless(out):
         run.kc('export', 'bom', '--fields', 'Reference,Value,Footprint,LCSC', '-o', f'{out}/hand')
         run.check('an order number is a column when asked for', '"LCSC"' in text(f'{out}/hand/pic_programmer-bom.csv') and 'C25804' in text(f'{out}/hand/pic_programmer-bom.csv'))
         run.kc('py', stdin="with sch.edit('No order number', sheet=1) as e: e.set('R1', LCSC='')")
-        run.kc('py', stdin=LOOSE + RENAME)
+        run.kc('py', stdin=BY_NAME.replace('PATTERN', '/DATA-*').replace('CLASS', 'POWER'))
+        r = run.kc('py', stdin=LOOSE + RENAME)
+        lost = 'net class lost: /DATA-RB7 is /SERIAL now and has left POWER (the pattern \'/DATA-*\''
+        run.says('a net that is renamed out of its class is told', r, lost)
+        run.says('by a dry sync too', run.kc('sync', '--dry'), lost)
         r = run.kc('sync')
+        run.says('and by the sync', r, lost)
         run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net', 'Reconnected 35 tracks')
         run.check('none lost its net', 'NO NET' not in r and run.kc('py', stdin='print(len(pcb.no_net()))') == '0', r)
+        run.kc('py', stdin=BY_NAME.replace('PATTERN', '/SERIAL').replace('CLASS', 'POWER'))
         r = run.kc('rename', 'SERIAL', 'DATA-RB7')
         run.says('rename brings all copper along', r, '9 labels and sheet pins', 'board: 38 tracks, vias and zones')
+        run.says('and the pattern that is its name', r, "net class kept: added the pattern '/DATA-RB7' for POWER, as '/SERIAL' has it")
+        run.check('so nothing is lost', 'net class lost' not in r, r)
         run.says('and it is routed', run.kc('describe', 'DATA-RB7'), 'U1.5', 'routed: all joined')
+        for pattern in '/DATA-RB7', '/SERIAL':
+            run.kc('py', stdin=BY_NAME.replace('PATTERN', pattern).replace('CLASS', ''))
+        r = run.kc('rename', 'DATA-RB7', 'OTHER')
+        run.check('a rename tells a class lost once, though it goes to the board too', r.count('net class lost') == 1 and "A pattern '/OTHER' would keep it" in r, r)
+        run.kc('rename', 'OTHER', 'DATA-RB7')
+        run.kc('py', stdin=BY_NAME.replace('PATTERN', '/DATA-*').replace('CLASS', ''))
         run.kc('py', stdin=UNLOOSE)
         steps(run, lambda name, editor, function: function())
         run.kc('py', stdin=MOVE)
