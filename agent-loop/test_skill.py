@@ -708,6 +708,10 @@ commit = pcb.api.begin_commit(); pcb.api.create_items(group); pcb.api.push_commi
 '''
 BOARD_HAS = "print(pcb.part('R5').item.attributes.exclude_from_position_files, [len(g.proto.items) for g in pcb.api.get_groups() if g.name == 'resistors'])"
 MARK = "with pcb.edit('Mark') as e: p = pcb.part('R5'); p.item.attributes.not_in_schematic = {}; e.update(p.item)"
+OUR_CLASS = """p = pcb.api.get_project()
+c = next(c for c in p.get_net_classes() if c.name == 'Default')
+c.clearance = 350000
+p.set_net_classes([c])"""
 BAD_FOOTPRINT = '''
 with sch.edit('A footprint nobody has', sheet=1) as e:
     r = e.place('Device:R', at=(254, 177.8), value='1K', footprint='NoSuchLibrary:R_0603')
@@ -1189,6 +1193,9 @@ def gui(out, film):
             json.dump(project, f, indent=2)
         run.says('a net class is', run.kc('parts', 'R201'), 'meanwhile, a rules file changed on disk', '.kicad_pro (net classes and rule settings)')
         run.check('and nothing of ours is', 'meanwhile' not in (r := run.kc('status') + run.kc('drc', code=None) + run.kc('parts')), r)
+        run.kc('py', stdin=OUR_CLASS)
+        r = run.kc('save', '--asked') + run.kc('parts', 'R201')
+        run.check('nor a net class of ours once it is saved', 'rules file' not in r and 'saved' in r, r)
         # the person agreed: the editors are closed as a click would, the KiCad ended, no lock stays
         run.says("the person's KiCad is not ended without their word", run.kc('stop', code=1), 'kc stop --asked')
         r = run.kc('py', stdin=STOP_ASKED)

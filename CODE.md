@@ -105,7 +105,9 @@
   Overlaps and `near=` of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
-  (their link to the symbols is lost), unless `--anew` or `--by-reference`.
+  (their link to the symbols is lost; `--by-reference` keeps them), or added beside one marked 'not in schematic', unless `--anew`.
+  Attributes and groups that the sync takes from the board are summed up by part from KiCad's lines; `--keep` turns group transfer off
+  and puts the attributes back afterwards in a step of its own (KiCad's import has no switch for them).
   `kc update` (`update.py`) asks KiCad twice: a dry run for what would change, then an edit with the parts named that do. Whose update changes nets
   the answer does not say if no pin of it moves: more dry runs, one for each library symbol, find that out (`changing_nets`).
   The frame of a footprint's children is known to `board.in_board`/`from_board` only. Nets go by sheet and id
