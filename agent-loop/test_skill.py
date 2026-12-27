@@ -728,6 +728,8 @@ def steps(run, step):
     says('one of them warns', kc('export', 'pos', '-o', f'{run.out}/fab'), 'WARNING: schematic and board disagree', 'missing on the board: D9 R18')
     kc('export', 'pdf', 'gerbers', 'bom', '-o', f'{run.out}/fab')
     says('files', ' '.join(os.listdir(f'{run.out}/fab')), *(f'pic_programmer{e}' for e in ('.pdf', '-gerbers.zip', '-bom.csv', '-pos.csv')))
+    with open(f'{run.out}/fab/pic_programmer.pdf', 'rb') as f:
+        run.check('the pdf has a page for each sheet', len(re.findall(rb'/Type\s*/Page\b', f.read())) == 2)
     says('net classes and the stackup are read and set', kc('py', stdin=RULES), 'class POWER 600000', 'core 1000000')
     kc('py', stdin=OWN)
     here = os.path.basename(run.out) == 'headless'
