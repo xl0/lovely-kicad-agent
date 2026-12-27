@@ -14,7 +14,7 @@ from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetSymbol)
 
-from .session import Document, Edit, Problem, describe
+from .session import Busy, Document, Edit, Problem, describe
 
 GRID = 1.27  # pins and wire ends lie on multiples of this
 OUT = {st.SPO_RIGHT: (-1, 0), st.SPO_LEFT: (1, 0), st.SPO_UP: (0, 1), st.SPO_DOWN: (0, -1)}  # a pin's way off its body
@@ -93,6 +93,10 @@ class Part:
         style = self.item.body_style or 1  # none yet on one just made
         return [Pin(self, c.item) for c in self.item.definition.items
                 if isinstance(c.item, SchematicPin) and c.unit in (None, 0, self.unit) and c.body_style in (None, 0, style)]
+
+    def pin_like(self, pin):
+        """The same pin, where it is now"""
+        return next(p for p in self.pins if p.id == pin.id)
 
     def pin(self, key):
         """By number, else by name if only one pin has it."""
@@ -350,9 +354,19 @@ class Schematic(Document):
                 e.changes += lines
         return lines
 
-    def edit(self, message, sheet=None):
-        """with sch.edit('Add C9', sheet=2) as e: ... One undo step; see SchematicEdit."""
-        return SchematicEdit(self, message, sheet)
+    def circuit(self):
+        """{frozenset of pins, as 'U1.3': net}: what is joined, for `compare`"""
+        from .circuit import circuit
+        return circuit(self)
+
+    def compare(self, before):
+        """What is joined otherwise than in `before`, a `circuit()`: a line each, [] if every net joins the pins it did, whatever its name"""
+        from .circuit import compare
+        return compare(before, self.circuit())
+
+    def edit(self, message, sheet=None, same=False):
+        """with sch.edit('Add C9', sheet=2) as e: ... One undo step; see SchematicEdit. `same`: taken back if any pin is joined to others then."""
+        return SchematicEdit(self, message, sheet, same)
 
     def erc(self):
         markers = self.api.run_erc()
@@ -448,14 +462,19 @@ class SchematicEdit(Edit):
     as read from `sch.api`, or (x, y) in mm.
     Everything goes to one sheet: the one named, else that of the first pin or part mentioned."""
 
-    def __init__(self, document, message, sheet=None):
+    def __init__(self, document, message, sheet=None, same=False):
         super().__init__(document, message)
         self._scopes = {}
         self.sheet = document.sheet(sheet) if sheet is not None or len(document.sheets()) == 1 else None
         self._parts = {(p.ref, p.unit): p for p in document.parts(power=True)}
-        self._before = self._pin_nets()
+        self._circuit = document.circuit()
+        self._before = {p: n or None for pins, n in self._circuit.items() for p in pins}
+        self._same, self._kept, self._as_was = same, [], None  # `_kept`: pins that are to stay joined to what they are, whatever else the block does
+        if same:
+            self._note()
         self._left = {}  # id of a removed part: (reference, where its pins were, take along what hangs there)
         self._moved = False
+        self._texts = []  # symbols that turned, whose texts KiCad is to place
         self._pairs = []  # [(Pin or label, the same)] for KiCad to join
         self._joined = set()  # where the pins are that get a wire, label, power symbol or another part's pin
         self._placed = set()  # ids of parts and labels that are placed, or whose texts are: `report` says what they lie on
@@ -463,8 +482,22 @@ class SchematicEdit(Edit):
         self._drawn = []  # wires drawn by places: [(a, b)]
         self.renamed = {}  # net: its new name
 
-    def _pin_nets(self):
-        return {str(p): n for n, pins in self.document.net_pins().items() for p in pins}
+    def _note(self):
+        """What `_taken_back` needs without a window, where there is no undo"""
+        if self._as_was is None and self.document.session.headless:
+            self._as_was = [(s, s.get_items()) for s in (self.at_sheet(s) for *_, s in self.document.sheets())]
+
+    def _taken_back(self):
+        if self.document.session.headless:
+            from .circuit import put_back
+            answer = put_back(self.document, self._as_was)
+            left = self.document.compare(self._circuit) or answer.message
+            return f'made, and NOT taken back whole ({left}): `kc stop --discard` drops all since the last save' if left else 'nothing done'
+        try:
+            self.document.session.steps.take_back(self.document)
+        except (ApiError, Busy) as e:
+            return f'made, and NOT taken back ({e}): `kc undo`'
+        return 'nothing done'
 
     def at_sheet(self, sheet):
         """`sch.api` of a sheet: one object for each, as a block's items go by it"""
@@ -875,14 +908,17 @@ class SchematicEdit(Edit):
         the person drags. Would that connect or part any pins, the edit is refused and says which; `nets=True` moves all the same, as
         to put a part into a wire. `wires=False` leaves the wires where they are."""
         from kipy.proto.schematic.schematic_editing_pb2 import MS_NETS_WOULD_CHANGE, MoveItemsResponse  # not in every KiCad's bindings
-        parts = [self._part(r) for r in ([refs] if isinstance(refs, (str, Part, SchematicSymbolInstance)) else refs)]
+        things = [self._part(r) if isinstance(r, (str, Part, SchematicSymbolInstance)) else r for r in (refs if isinstance(refs, (list, tuple)) else [refs])]
+        parts = [p for p in things if isinstance(p, Part)]
         for p in parts:
             self._on(p.sheet)
         if self._left:
             raise Problem(APART)
         (x, y), _ = self._point(by or to)
-        dx, dy = (x, y) if by else (x - parts[0].at[0], y - parts[0].at[1])
-        scope, items, d = self.scope, [p.item for p in parts], vec((dx, dy))
+        scope, items = self.scope, [getattr(p, 'item', p) for p in things]
+        first = mm(getattr(items[0], 'position', None) or items[0].start)
+        dx, dy = (x, y) if by else (x - first[0], y - first[1])
+        d = vec((dx, dy))
 
         def told(response):
             result = MoveItemsResponse.FromString(response.value)
@@ -894,12 +930,133 @@ class SchematicEdit(Edit):
         self.then(scope.move_command(items, d, drag=wires, allow_net_changes=nets), items, scope, told)
         self._placed |= {i.id.value for i in items}
         self._moved = True
-        for s in items:  # as KiCad will do, for what follows in the block
+        for s in (p.item for p in parts):  # as KiCad will do, for what follows in the block
             s.position += d
             for f in [s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field, *s.user_fields]:
                 f.text.position += d
-        self.changes += [f'{p.ref} to {p.at[0]:g},{p.at[1]:g}' for p in parts]
-        return parts[0]
+        self.changes += [f'{p.ref} to {p.at[0]:g},{p.at[1]:g}' if isinstance(p, Part) else f'{describe(p)}, moved by {dx:g},{dy:g}' for p in things]
+        return things[0]
+
+    def wires(self, a, b=None):
+        """The wires that end at a pin, a label or a point; or, with `b`, those of the way from one to the other. For `remove` and `move`."""
+        from .circuit import Wiring
+        ends = [self._point(p)[0] for p in (a, b) if p is not None]
+        lines = {i.id.value: i for i in self.scope.get_lines() if i.type == st.SLT_WIRE}
+        if b is None:
+            return [i for i in lines.values() if ends[0] in (mm(i.start), mm(i.end))]
+        ways, p, found = Wiring(lines.values(), ends).ways(ends[0]), ends[1], {}
+        if p not in ways:
+            raise Problem(f'no wires lead from {a} to {b}' + (': they are joined by labels or power symbols' if isinstance(a, (str, Pin)) and isinstance(b, (str, Pin)) and (
+                net := self._pin(a).net) and net == self._pin(b).net else ''))
+        while p != ends[0]:
+            p, key = ways[p]
+            found[key] = lines[key]
+        return list(found.values())
+
+    def hanging(self, *pins):
+        """What hangs on these pins and serves nothing else: wires up to the next pin or branch, and labels, power symbols, a no-connect. For `remove` and
+        `move`."""
+        return [i for i, *_ in self._hanging([(p, [self._point(p)[0]], False) for p in pins], free=True)]
+
+    def turn(self, ref, angle, wires=True, nets=False):
+        """Turns a part about its origin, counter-clockwise by 90, 180 or 270 degrees, from how it is. What hangs on its pins alone, such as a label or a ground, turns along; to
+        other pins KiCad draws the wires anew. If any pin of it would be joined to others then, nothing is done (`nets=True`: it is all the same).
+        `wires=False` leaves all that where it is. Its texts are placed anew."""
+        if angle % 360 not in (90, 180, 270):
+            raise Problem('turn by 90, 180 or 270 degrees')
+        turned = {90: lambda x, y: (y, -x), 180: lambda x, y: (-x, -y), 270: lambda x, y: (-y, x)}[angle % 360]
+
+        def change(t):
+            back = -1 if t.mirror_x != t.mirror_y else 1  # KiCad turns first, then mirrors
+            t.orientation = ANGLES[({v: k for k, v in ANGLES.items()}.get(t.orientation, 0) + back * angle) % 360]
+        return self._transform(ref, change, turned, wires, nets, f'turned by {angle}')
+
+    def mirror(self, ref, axis, wires=True, nets=False):
+        """Mirrors a part at its origin: 'x' upside down, 'y' left to right. The rest as with `turn`."""
+        if axis not in ('x', 'y'):
+            raise Problem("mirror 'x' (upside down) or 'y' (left to right)")
+
+        def change(t):
+            if axis == 'x':
+                t.mirror_x = not t.mirror_x
+            else:
+                t.mirror_y = not t.mirror_y
+        return self._transform(ref, change, (lambda x, y: (x, -y)) if axis == 'x' else (lambda x, y: (-x, y)), wires, nets, 'upside down' if axis == 'x' else 'left to right')
+
+    def _transform(self, ref, change, turned, wires, nets, told):
+        from .circuit import Wiring
+        part = self._part(ref)
+        self._on(part.sheet)
+        if self._left or self._moved:
+            raise Problem(APART)
+        ox, oy = part.at
+
+        def there(p):
+            x, y = turned(p[0] - ox, p[1] - oy)
+            return round(ox + x, 4), round(oy + y, 4)
+        before = part.pins
+        if wires:
+            if not nets:
+                self._note()
+                self._kept += map(str, before)
+            items = self.scope.get_items()
+            labels = [i for i in items if isinstance(i, (LocalLabel, GlobalLabel, HierarchicalLabel))]
+            others = [q for p in self._parts.values() if sheet_key(p.sheet) == sheet_key(part.sheet) and p.item.id.value != part.item.id.value for q in p.pins]
+            others += [q for i in items if isinstance(i, SheetSymbol) for q in i.pins]
+            where = lambda q: q.at if isinstance(q, Pin) else mm(q.position)
+            wiring = Wiring([i for i in items if isinstance(i, SchematicLine) and i.type == st.SLT_WIRE], [where(q) for q in (*before, *others, *labels)])
+            done = set()
+            for at in dict.fromkeys(p.at for p in before):
+                alone = [i for i, *_ in self._hanging([(part.ref, [at], False)], free=part)]
+                ends = [i for i in alone if not isinstance(i, SchematicLine)]
+                if ends or alone and not any(where(q) in wiring.of and wiring.of[where(q)] == wiring.of.get(at) for q in (*others, *labels)):
+                    for i in alone:
+                        if i.id.value not in done:
+                            done.add(i.id.value)
+                            self._turned(i, there, turned)
+                    continue
+                for i in alone:
+                    if i.id.value not in done:
+                        done.add(i.id.value)
+                        self.delete(i, self.scope)
+                near = sorted((q for q in (*others, *labels) if where(q) == at or wiring.of.get(where(q), -1) == wiring.of.get(at, -2)), key=lambda q: math.dist(where(q), at))
+                pin = next(p for p in before if p.at == at)
+                if near:
+                    self._pairs.append((pin, near[0]))
+                elif len(own := [p for p in before if p.at != at and wiring.of.get(p.at, -1) == wiring.of.get(at, -2)]):  # two pins of its own, joined
+                    if (own[0], pin) not in self._pairs:
+                        self._pairs.append((pin, own[0]))
+        change(part.item.transform)
+        self.update(part.item, self.scope)
+        self._pairs = [tuple(part.pin_like(q) if isinstance(q, Pin) and q.part is part else q for q in pair) for pair in self._pairs]
+        self._texts.append(part.item)
+        self._placed.add(part.item.id.value)
+        self.changes.append(f'{part.ref} {told}')
+        return part
+
+    def _turned(self, item, there, turned):
+        """A wire, label, no-connect or power symbol that turns with a part's pin. A power symbol is drawn upright again where it can be"""
+        if isinstance(item, SchematicLine):
+            item.start, item.end = vec(there(mm(item.start))), vec(there(mm(item.end)))
+        elif isinstance(item, SchematicSymbolInstance):
+            power = Part(self.document, self.sheet, item)
+            pin = power.pins[0]
+            to, (dx, dy) = there(pin.at), turned(*pin.out)
+            for angle in ANGLES:  # its pin points back to where it hangs
+                item.transform.orientation = ANGLES[angle]
+                if power.pins[0].out == (dx, dy):
+                    break
+            at = power.pins[0].at
+            item.position = vec((power.at[0] + to[0] - at[0], power.at[1] + to[1] - at[1]))
+            self.update(item, self.scope)
+            self._texts.append(item)
+            return
+        else:
+            item.position = vec(there(mm(item.position)))
+            if hasattr(item, 'spin_style'):
+                item.spin_style = SPIN[turned(*next(k for k, v in SPIN.items() if v == item.spin_style))]
+                self._placed.add(item.id.value)
+        self.update(item, self.scope)
 
     def autoplace(self, *refs):
         """Lets KiCad find places for the texts of parts anew, also where they were placed by hand."""
@@ -928,10 +1085,11 @@ class SchematicEdit(Edit):
         self.delete(what, self.scope)
         self.changes.append(f'- {describe(what)}')
 
-    def _hanging(self):
-        """What served only pins that are gone: [(item, the part's reference, take along)]. From where a pin was, along wires that touch
-        something else at one place at most, up to the next pin, branch or label that others need."""
-        gone = set(self.removed)
+    def _hanging(self, places, free=None):
+        """What served only pins that are gone, or that are there, with `free`, True or their Part: [(item, the part's reference, take along)] of `places`, the same
+        with the points of the pins. From there along wires that touch something else at one place at most, up to the next pin, branch or label
+        that others need."""
+        gone = set(self.removed) | ({free.item.id.value} if isinstance(free, Part) else set())
         made = [i for s, i in self.created if s is self.scope]
         items = [i for i in [*self.scope.get_items(), *made] if i.id.value not in gone]
         wires = {i.id.value: (mm(i.start), mm(i.end), i) for i in items if isinstance(i, SchematicLine) and i.type == st.SLT_WIRE}
@@ -944,13 +1102,15 @@ class SchematicEdit(Edit):
                     labels[p.item.id.value] = p.pins[0].at, p.item
                 else:
                     fixed |= {q.at for q in p.pins}
+        if free is True:
+            fixed -= {p for _, ps, _ in places for p in ps}
         found = []
 
         def on(p, wire):
             return p in wire[:2] or inside(p, *wire[:2])
 
-        for ref, places, stubs in sorted(self._left.values(), key=lambda l: not l[2]):
-            todo = list(places)
+        for ref, points, stubs in sorted(places, key=lambda l: not l[2]):
+            todo = list(points)
             while todo:
                 p = todo.pop()
                 for key, wire in list(wires.items()):
@@ -968,7 +1128,7 @@ class SchematicEdit(Edit):
 
     def finish(self):
         told = {}
-        for item, ref, stubs in self._hanging() if self._left else ():
+        for item, ref, stubs in self._hanging(self._left.values()) if self._left else ():
             if stubs:
                 self.delete(item, self.scope)
             told.setdefault((ref, stubs), []).append(getattr(getattr(item, 'value_field', None), 'text', item))
@@ -979,12 +1139,19 @@ class SchematicEdit(Edit):
             if isinstance(i, NoConnectMarker) and mm(i.position) in self._joined and i.id.value not in self.removed:
                 self.delete(i, self.scope)
                 self.changes.append('- the no-connect at {:g},{:g}'.format(*mm(i.position)))
+        if self._texts:  # last: in between, KiCad joins wires in one line, and those to be changed yet would be gone
+            self.then(self.scope.autoplace_command(self._texts), self._texts, self.scope)
         if self._pairs:
             self.then(self._connect(), told=self._connected)
 
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""
-        after = self._pin_nets()
+        circuit = self.document.circuit()
+        after = {p: n or None for pins, n in circuit.items() for p in pins}
+        others = lambda c, p: next(({q for q in pins if q in self._before and q in after} for pins in c if p in pins), set())
+        if self._same and circuit.keys() != self._circuit.keys() or any(others(circuit, p) != others(self._circuit, p) for p in self._kept):
+            why = '; '.join(self.document.compare(self._circuit))
+            raise Problem(f'{self._taken_back()}, as pins would be joined otherwise than before: {why}' + ('. A part that turns needs room: move it first, or `nets=True` if that is meant' if self._kept else ''))
         lost_classes = net_classes_left(self.document.api.get_project(), self._before, after)
         self._before = {p: self.renamed.get(n, n) for p, n in self._before.items()}
         for pin in sorted(after, key=natural):

@@ -11,6 +11,7 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
         e.no_connect('U2.7')
         e.set('R3', value='4.7k', LCSC='...')  # also footprint=, dnp=, in_bom=, new_ref=; of one design variant: variant='Lite'
         e.move('R3', by=(0, 2.54))             # or to=; several: ['R3', 'C4']
+        e.turn('R3', 90)                       # counter-clockwise, from how it is; e.mirror('R3', 'x'): upside down, 'y': left to right
         e.text('R3', 'value', by=(0, 2.54))    # from where it is; or to=. 'reference', a field; angle=0 or 90 to read, visible=
         e.autoplace('R3')                      # KiCad places all its texts beside it; it sees only the part: look
     with sch.edit('No C9', sheet=2) as e:      # not in one block with a move
@@ -21,6 +22,13 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
 - `move` takes the wires along, not the power symbols (name them too), and leaves all connections as they are. If the new place
   would connect or part something, nothing is done and it tells what: try another place. `nets=True` does it all the same, as to
   drop a two-pin part into a wire. `wires=False` leaves the wires behind.
+- `turn` and `mirror` keep the part (its id, so the board's link to it): never remove it and place it anew. A label, ground or stub that hangs on a pin turns
+  along, to other pins KiCad draws the wires anew, its texts are placed anew. If a pin came to be joined to others, nothing is done:
+  move it to where there is room first. In a block without `move` and `remove`.
+- Wires without looking for coordinates, each a list for `remove` or `move`: `e.wires('U1.3')` those that end at the pin, `e.wires('U1.3', 'R4.1')` those of
+  the way between the two, `e.hanging('U1.3')` all that hangs on the pin and serves nothing else: stub, label, ground.
+- `sch.edit('Tidy up', same=True)`: if any pin is joined to others afterwards, whatever the names of the nets, all of it is taken back and it says which.
+  For what shall change the drawing only.
 - `power` takes the symbol of that name from `power:`, else from the project's libraries; if there is none, a stock one that gets the name as its
   value, which names the net. The report says which. Another one: `e.power('mine:VDDA', pin)`, or `lib='power:VBUS'`.
 - `move`, `remove` and `update` also take symbols, wires and boxes of sheets as read from `e.scope` or `sch.api`.
@@ -167,3 +175,5 @@ libraries of its own: those of `mine` are not in the new one (add their rows aga
     sch.part('U1').pin('VDD')            # Pin: at, out, name, number, type, net
     sch.net_pins()                       # {net: [Pin]}; a pin alone is in a net `unconnected-(...)`, one with no net under None
     sch.sheets()
+    before = sch.circuit(); ...; print(sch.compare(before))     # what is joined otherwise now, whatever the names of the nets; [] if nothing
+                                                                # also over days: `kc circuit > before.json`, `kc circuit --compare before.json`

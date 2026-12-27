@@ -3,6 +3,7 @@ import argparse
 import atexit
 import fnmatch
 import glob
+import json
 import os
 import re
 import sys
@@ -66,6 +67,8 @@ command('parts', 'every part: reference, value, footprint, place', ('patterns', 
 command('nets', 'every net and its pins', ('patterns', {'nargs': '*', 'default': ['*'], 'help': "SDA '*USB*'"}))
 command('describe', 'a part, pin, net or library symbol (Device:LED) in full', ('targets', {'nargs': '+'}))
 command('lib', 'library symbols (or footprints) by name', ('pattern', {'help': "part of the name, or a glob: LM358, 'Device:C*'"}), ('--footprints', FLAG))
+command('circuit', 'which pins each net joins, as JSON to keep; or what is joined otherwise than it was then, whatever the names of the nets',
+        ('--compare', {'metavar': 'FILE', 'help': 'exit code 1 if anything is'}))
 command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG, 'help': 'warnings in full too'}))
 command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help': 'warnings in full too'}),
         ('--parity', {**FLAG, 'help': 'compare with the schematic too'}))
@@ -272,6 +275,14 @@ def run(a):
         print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] +
                         lines + [left] * bool(left)))
         return 1 if errors else 0
+    elif a.command == 'circuit':
+        if a.compare:
+            with open(a.compare) as f:
+                before = {frozenset(pins): net for net, pins in json.load(f)}
+            lines = s.sch.compare(before)
+            print('\n'.join(lines) or f'the same circuit: {len(before)} nets')
+            return 1 if lines else 0
+        print(json.dumps(sorted([net, sorted(pins, key=natural)] for pins, net in s.sch.circuit().items()), indent=0))
     elif a.command == 'overlaps':
         for sheet in [s.sch.sheet(a.sheet)] if a.sheet else [x[3] for x in s.sch.sheets()]:
             print(f'sheet {sheet.page_number} {sheet.name!r}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet)) or ' nothing'))

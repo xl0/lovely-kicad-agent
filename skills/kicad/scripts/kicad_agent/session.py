@@ -855,6 +855,14 @@ class Steps:
         """The ids of this agent's steps, or of those that a process of it made"""
         return {commit for p, group in self.done + self.undone if process in (None, p) for _, commit, _ in group}
 
+    def take_back(self, document):
+        """Undoes the step that was added last, and forgets it"""
+        document.api.undo_commit(Commit(KIID(value=self.done[-1][1][-1][1])))
+        self.done[-1][1].pop()
+        if not self.done[-1][1]:
+            self.done.pop()
+        self._write()
+
     def undo(self, redo=False):
         """Takes back the last group, or with `redo` makes the last one taken back again: all of it or, if something else has changed
         in one of the documents since, nothing. Returns what was done, in words."""

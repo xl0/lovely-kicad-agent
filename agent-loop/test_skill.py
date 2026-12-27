@@ -134,6 +134,40 @@ with sch.edit('Not in the BOM', sheet=1) as e:
 p = sch.part(p.ref)
 print('BOM', p.item.proto.attributes.exclude_from_bill_of_materials, p.item.proto.attributes.do_not_populate, p.fields(), p.pin(1).net, p.pin(2).net)
 '''
+TURNS = '''
+import random
+r, count = random.Random(1), {'turned': 0, 'refused': 0}
+for _ in range(20):  # with wires, labels and grounds on them: each stays the part it is, joined to what it was, or nothing is done
+    p, how, was = r.choice([p for p in sch.parts() if len(p.pins) < 4]), r.choice([90, 180, 270, 'x', 'y']), sch.circuit()
+    at = {q.number: q.at for q in p.pins}
+    try:
+        with sch.edit('Turn') as e: (e.turn if isinstance(how, int) else e.mirror)(p.ref, how)
+    except Problem as problem:
+        count['refused'] += 1
+        assert 'nothing done' in str(problem) and {q.number: q.at for q in sch.part(p.ref).pins} == at, (p, how, problem)
+    else:
+        count['turned'] += 1
+        to = {90: lambda x, y: (y, -x), 180: lambda x, y: (-x, -y), 270: lambda x, y: (-y, x), 'x': lambda x, y: (x, -y), 'y': lambda x, y: (-x, y)}[how]
+        q, (x, y) = sch.part(p.ref), p.at
+        assert q.item.id.value == p.item.id.value and all(abs(a - b) < 0.01 for n, v in at.items() for a, b in zip(
+            [c + d for c, d in zip((x, y), to(v[0] - x, v[1] - y))], q.pin(n).at)), (p, how, at, q.pins)
+    assert not sch.compare(was), (p, how, sch.compare(was))
+print('of 20', 'enough' if count['turned'] > 14 else count)
+was = sch.circuit()
+try:
+    with sch.edit('A short', same=True) as e: e.wire('C9.1', 'C9.2')
+except Problem as problem: print(problem)
+print('as before', not sch.compare(was))
+with sch.edit('Stub') as e:
+    stub = e.hanging('U5.5')
+    print('stub', len(stub), [i.value for i in stub if hasattr(i, 'reference')])
+with sch.edit('Way') as e:
+    a, b = next((a, b) for a in sch.part('Q2').pins for b in sch.part('R18').pins if a.net == b.net)
+    way = e.wires(a, b)
+    print('way', len(way) > 0)
+    e.remove(way)
+print('parted', any('came apart' in l for l in sch.compare(was)))
+'''
 TAKE_LED = '''
 with sch.edit('No LED') as e:
     for ref in REFS: e.remove(ref, stubs=True)
@@ -661,6 +695,14 @@ def objects(run):
              'AGND2 (power:GND)')
 
 
+def turns(run):
+    run.says('parts that turn keep what they are joined to, wires are found by their pins', run.kc('py', stdin=TURNS), 'of 20 enough',
+             'nothing done, as pins would be joined otherwise than before: joined in', 'as before True', "stub 3 ['GND']", 'way True', 'parted True')
+    with open(f'{run.out}/circuit.json', 'w') as f:
+        f.write(run.kc('circuit'))
+    run.says('the same circuit', run.kc('circuit', '--compare', f'{run.out}/circuit.json'), 'the same circuit: ')
+
+
 def steps(run, step):
     """What both kinds of KiCad do. `step(name, editor, function)` is one undo step in that editor."""
     kc, says = run.kc, run.says
@@ -953,9 +995,10 @@ def gui(out, film):
         run.kc('undo')
 
         before = run.kc('py', stdin=STATE)
-        objects(run)
-        run.kc('undo')
-        run.check('undone', before == (r := run.kc('py', stdin=STATE)), r)
+        for some in objects, turns:
+            some(run)
+            run.kc('undo')
+            run.check('undone', before == (r := run.kc('py', stdin=STATE)), r)
 
         def step(name, editor, function):
             before = run.kc('py', stdin=STATE)
@@ -1730,6 +1773,7 @@ def headless(out):
         run.says('the board turned over: every pad where it should be, on the other side', r, 'wrong 0')
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         objects(run)
+        turns(run)
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
         made = f'{os.path.dirname(run.project)}/second/second'
         run.says('a new project', run.kc('start', '--new', made), f'{made}: a KiCad without a window')
