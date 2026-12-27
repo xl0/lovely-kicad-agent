@@ -35,6 +35,7 @@ from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import editor_commands_pb2
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
+from pynng import _nng as nng
 
 from . import calllog
 
@@ -285,7 +286,8 @@ def find_project(given=None):
 
 
 def listens(path):
-    """Whether a KiCad takes requests at a socket. The file alone does not say so: it is there a moment before, and after a crash."""
+    """Whether a KiCad takes requests at a socket. The file alone does not say so: it is there a moment before, and after a crash.
+    Not for what every command does: after a connection that says nothing KiCad takes the next one only 0.1 s later."""
     with socket_module.socket(socket_module.AF_UNIX) as s:
         return not s.connect_ex(path)
 
@@ -297,9 +299,11 @@ def running(patience=None):
     if os.environ.get('KICAD_API_SOCKET'):
         paths = [os.environ['KICAD_API_SOCKET'].removeprefix('ipc://')]
     for path in sorted(paths):
-        if not listens(path):  # left by a KiCad that is gone
-            continue
         client = client_at(path, patience)
+        try:
+            client._client._connect()
+        except ConnectionError:  # left by a KiCad that is gone
+            continue
         projects = {}
         for kind in (DocumentType.DOCTYPE_PROJECT, SCH, PCB):
             try:
@@ -319,11 +323,18 @@ def peer_pid(path):
         return struct.unpack('3i', s.getsockopt(socket_module.SOL_SOCKET, socket_module.SO_PEERCRED, 12))[0]
 
 
-def install_of(path):
-    """The install directory of the KiCad that listens at a socket, if it has bindings; else None."""
-    pid = peer_pid(path)
+def is_there(client):
+    """Whether the KiCad that a client is connected to still is"""
+    return bool(client._client._conn.pipes)
+
+
+def install_of(client):
+    """The install directory of the KiCad that a client is connected to, if it has bindings; else None."""
+    pid = nng.ffi.new('uint64_t *')
+    for pipe in client._client._conn.pipes:
+        nng.lib.nng_pipe_get_uint64(pipe.pipe, b'ipc:peer-pid', pid)
     try:
-        program = os.readlink(f'/proc/{pid}/exe').removesuffix(' (deleted)')  # built anew since it was started
+        program = os.readlink(f'/proc/{pid[0]}/exe').removesuffix(' (deleted)')  # built anew since it was started
     except OSError:  # out of sight of an agent in a container
         return None
     prefix = os.path.dirname(os.path.dirname(program))
@@ -691,7 +702,7 @@ class Session:
     def remember(self):
         """`remember` of each document that was looked at. A KiCad that is busy says nothing of it, and nothing is noted. One that
         is ending or gone is not asked: each question would wait a minute for its answer."""
-        if not self.tells or self.socket in STOPPED or not listens(self.socket):
+        if not self.tells or self.socket in STOPPED or not is_there(self.client):
             return
         for document in self._documents.values():
             with contextlib.suppress(ApiError, ConnectionError, Busy):

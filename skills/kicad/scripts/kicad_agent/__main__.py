@@ -174,9 +174,9 @@ def matches(name, patterns):
     return any(fnmatch.fnmatch(name, p) for p in patterns)
 
 
-def bindings_for(sockets):
+def bindings_for(clients):
     """Starts `kc` again with the bindings of the KiCad there if it is of another install than PREFIX, and none of PREFIX is."""
-    installs = [i for i in map(sessions.install_of, sockets) if i]
+    installs = [i for i in map(sessions.install_of, clients) if i]
     if installs and os.path.realpath(sessions.PREFIX) not in installs:
         kc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'kc')
         os.execve(kc, [kc, *sys.argv[1:]], dict(os.environ, KICAD_AGENT_PREFIX=installs[0]))
@@ -195,14 +195,14 @@ def run(a):
         print('\n'.join(calllog.table(calllog.read(since), a.by)))
         return 0
     if a.command == 'status':
-        bindings_for([path for path, *_ in sessions.running(0)])
+        bindings_for([client for _, client, _ in sessions.running(0)])
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
         return 0
     if a.command == 'stop':
         sessions.stop(a.project, a.discard, a.asked)
         return 0
     if a.command == 'reload':
-        bindings_for([sessions.connect(a.project).socket])
+        bindings_for([sessions.connect(a.project).client])
         print('\n'.join(sessions.reload(a.project)))
         return 0
     if a.command == 'start' and a.new:
@@ -211,7 +211,7 @@ def run(a):
             sessions.stop(a.project)
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
     calllog.note(project=s.project)
-    bindings_for([s.socket])
+    bindings_for([s.client])
     sessions.at_work(s.project, a.command)
     atexit.register(sessions.at_work, s.project, a.command, done=True)
     atexit.register(s.remember)  # however the command ends; one that is killed leaves no note
