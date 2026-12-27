@@ -4,6 +4,7 @@ import atexit
 import fnmatch
 import glob
 import os
+import re
 import sys
 import traceback
 
@@ -22,6 +23,8 @@ p.add_argument('-p', '--project', help='any file of the project or its directory
                                       'directory, else the only one open')
 p.add_argument('--wait', type=int, metavar='SECONDS', default=sessions.PATIENCE,
                help='how long to wait for the person when an edit would disturb what they have begun; default: %(default)s. KiCad tells them meanwhile')
+p.add_argument('--as', dest='agent', metavar='NAME', default=os.environ.get('KC_AGENT'),
+               help='the name of the agent that you are, if several work here: others read it, and `undo` keeps to your steps. Default: $KC_AGENT, else one for all of a session')
 commands = p.add_subparsers(dest='command', required=True, metavar='COMMAND')
 
 
@@ -29,6 +32,7 @@ def command(name, help, *arguments):
     c = commands.add_parser(name, help=help, description=help)
     c.add_argument('-p', '--project', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     c.add_argument('--wait', type=int, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    c.add_argument('--as', dest='agent', default=argparse.SUPPRESS, help=argparse.SUPPRESS)
     for names, options in arguments:
         if names.startswith('--') and options.get('nargs') == '+':
             options = {'action': 'extend', **options}  # given twice: both, not the last
@@ -154,6 +158,9 @@ def bindings_for(sockets):
 
 def run(a):
     sessions.PATIENCE = a.wait
+    sessions.AGENT = a.agent
+    if a.agent and not re.fullmatch(r'[\w.:@/-][\w .:@/-]{0,39}', a.agent):
+        raise Problem(f'{a.agent!r} is no name for an agent: letters, digits, spaces and .:@/-_, 40 at most')
     if a.command == 'status':
         bindings_for([path for path, *_ in sessions.running(0)])
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
@@ -163,6 +170,8 @@ def run(a):
         return 0
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
     bindings_for([s.socket])
+    sessions.at_work(s.project, a.command)
+    atexit.register(sessions.at_work, s.project, a.command, done=True)
     atexit.register(s.remember)  # however the command ends; one that is killed leaves no note
     if a.command == 'start':
         print(f'{s.project}: {"a KiCad without a window" if s.headless else "in the open KiCad"}')

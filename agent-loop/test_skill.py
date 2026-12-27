@@ -9,6 +9,7 @@ screenshot of each step. Both at once by default, four KiCads. Ends with 1 if so
 """
 import argparse
 import contextlib
+import functools
 import json
 import os
 import re
@@ -1039,10 +1040,65 @@ def gui(out, film):
     bed = beds.Bed.up(PROJECT, f'test-{os.getpid()}')
     run.env, run.project = bed.env(), bed.project
     try:
+        several_agents(bed, run)
         anew_is_quiet(bed, run)
     finally:
         bed.down()
     return run
+
+
+def several_agents(bed, run):
+    """Agents in one window: each hears of the others and of the person, and takes back only its own steps."""
+    move = lambda ref, pause=0: f"with pcb.edit('Move {ref}') as e: e.move('{ref}', by=(0, 1))\nimport time\ntime.sleep({pause})\n"
+    place, route = (functools.partial(run.kc, '--as', name) for name in ('placing', 'routing'))
+    places = lambda: [line for line in run.kc('parts', 'C6', 'R8').splitlines() if line.startswith(('C6 ', 'R8 '))]
+    env, before = run.env, places()
+    place('status')
+    run.check('nobody is told of who only asks for the status', 'agent placing' not in (r := route('status')), r)
+    place('py', stdin=move('R8'))
+    r = route('py', stdin=move('C6'))
+    run.says('one hears what another did', r, "agent placing did 'Move R8': changed Footprint R8")
+    run.check('once, and nothing of its own', 'agent' not in (r := route('parts', 'R8')), r)
+    run.says('and who works here', route('status'), 'working here: ', 'agent placing: `kc py` just now', 'you: `kc parts` just now')
+    run.says('and the other of the one', place('show', 'R8'), "agent routing did 'Move C6': changed Footprint C6")
+    bed.key('r', 'PCB')
+    time.sleep(1)
+    run.says('the person is told of to one', place('status'), "the person did 'Rotate': changed Footprint R8")
+    run.says('and to the other', route('status'), "the person did 'Rotate': changed Footprint R8")
+    bed.key('ctrl+z', 'PCB')
+    time.sleep(1)
+    now = places()
+    run.says("not another's step, nor one below it", place('undo', code=1), "nothing undone: 'Move R8'", "'Move C6' by agent routing", 'reverse edit')
+    run.check('nothing changed by that', now == places())
+    bed.key('ctrl+z', 'PCB')
+    time.sleep(1)
+    run.says("the person took back another's", place('status'), "the person undid 'Move C6', which agent routing had made")
+    bed.key('ctrl+y', 'PCB')
+    time.sleep(1)
+    run.says('its own', route('undo'), 'undone: Move C6 (board)')
+    run.says('no more than that', route('undo', code=1), 'nothing to undo', 'by you; there are steps by', 'agent placing')
+    run.says('and then the one below', place('undo'), 'undone: Move R8 (board)')
+    run.check('all as it was', before == places())
+    run.says('a name is one line', run.kc('--as', 'a\nb', 'status', code=1), 'is no name for an agent')
+
+    run.env = dict(env, CLAUDE_CODE_SESSION_ID='c0de1234')
+    run.kc('status')
+    run.kc('py', stdin=move('R8'))
+    run.check('a session of one agent hears nothing of itself', 'did' not in (r := run.kc('status')) and 'working here: ' in r, r)
+    slow = threading.Thread(target=lambda: run.kc('py', stdin=move('R8', 6)))  # two agents of the session that were given no names
+    slow.start()
+    time.sleep(3)
+    run.kc('py', stdin=move('C6'))
+    slow.join()
+    run.says('two at once: the notes do not say it was you', run.kc('status'), "another command of this session did 'Move C6'", "this session: `kc py`")
+    run.says('and undo says so', run.kc('undo'), 'undone: Move ', '`kc --as NAME` tells them apart')
+    run.env = dict(env, CLAUDE_CODE_SESSION_ID='beef1234')
+    run.says('a later session can take it up', run.kc('undo', code=1), "an agent without a name (session c0de)", "`kc --as 'session c0de' undo`")
+    while 'undone' in run.kc('--as', 'session c0de', 'undo', code=None):
+        pass
+    run.env = env
+    run.check('all as it was again', before == places())
+    run.kc('save', '--asked')
 
 
 def anew_is_quiet(bed, run):

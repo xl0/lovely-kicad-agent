@@ -63,8 +63,11 @@
   is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
   as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
-  `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.
-  What others did since the last `kc` is told by `session.meanwhile` (KiCad's `GetChangesSince`), its mark in `seen-*.json` there.
+  `kc undo` goes by commit ids noted in `$TMPDIR/kicad/undo-*.json`, a list for each agent; what one `kc` process did is undone together.
+  An agent's name (`session.me`: `--as`, `$KC_AGENT`, else the session's) is part of the client name in KiCad, whose list of changes thus says
+  who did what. Agents of one session without names share theirs. A sign of that, an edit while another command of the same name runs, is
+  noted in `agents-*.json` (`mixed`), and for an hour the notes don't call its steps "yours". `kc status` reads there who works in a project.
+  What others did since the last `kc` is told by `session.meanwhile` (KiCad's `GetChangesSince`), each agent's mark in a `seen-*.json` of its own there.
   A KiCad that opened a document anew can't say (incomplete answer): quiet if the files' digest is the one `remember` noted at
   the end of a command (and `kc stop`), with nothing unsaved then or now.
   The project's `.kicad_dru` and the rules in its `.kicad_pro` (net classes, board and ERC settings, not what KiCad writes there on

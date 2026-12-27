@@ -146,8 +146,8 @@ which undo step was made, undone, redone or added to (its id and name), by whom,
 The skill asks when a command first touches a document, and prints what others did, once: "the person undid your 'Move C9'",
 "the person did 'Rotate': changed Footprint R8". What came to nothing, made and undone again, is left out.
 
-**Limit, for later**: two agents in one project share a client name and a mark. So neither hears of what the other did, and only the
-first to ask hears what the person did. Each would need a name and a mark of its own.
+Each agent has a name (`kc --as`), which goes to KiCad with its requests, and a mark of its own: it hears what the person and the other
+agents did since it looked itself. Those without a name go by their session. Without a window none of this is told.
 
 ## 3. Work on a copy, boards only
 

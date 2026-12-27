@@ -41,7 +41,7 @@ if not hasattr(editor_commands_pb2, 'GetChangesSince'):
     sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `lovely-kicad`')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
-CLIENT = 'kicad-agent'  # one name for all our clients: KiCad lets a name hold one commit at a time, so they queue up
+CLIENT = 'kicad-agent'  # how the names of our clients begin in KiCad; then comes that of the agent, see `me`
 PCB, SCH = DocumentType.DOCTYPE_PCB, DocumentType.DOCTYPE_SCHEMATIC
 EDITOR = {PCB: FrameType.FT_PCB_EDITOR, SCH: FrameType.FT_SCHEMATIC_EDITOR}
 SUFFIX = {PCB: '.kicad_pcb', SCH: '.kicad_sch'}
@@ -58,12 +58,111 @@ class Busy(Exception):
 
 
 PATIENCE = 10  # seconds; `kc --wait`
+AGENT = None  # `kc --as NAME`, else $KC_AGENT
+
+
+# Several agents work in one KiCad. Each has a name: that it was given, else one of its session. By it KiCad's list of changes says whose a
+# step is, each hears of what the person and the others did since it looked itself, and `undo` keeps to its own steps.
+
+def me():
+    """The name of the agent that runs this command. Agents of one session that were given none have the same, `nameless`: '' if
+    there is no session either."""
+    session = os.environ.get('CLAUDE_CODE_SESSION_ID', '')
+    return AGENT or (f'session {session[:4]}' if session else '')
+
+
+def nameless(name):
+    return not name or name.startswith('session ')
+
+
+def named(name):
+    """An agent, in words"""
+    if name == me():
+        return ('another command of this session' if name else 'another `kc` command without a name') if nameless(name) else 'you'
+    return f'an agent without a name{name and f" ({name})"}' if nameless(name) else f'agent {name}'
+
+
+@contextlib.contextmanager
+def held(path):
+    """What a JSON file of ours holds, for this command alone until the block ends, which writes it: commands of several agents run at once"""
+    os.makedirs(SOCKETS, exist_ok=True)
+    with open(f'{SOCKETS}/kc.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        content = {}
+        if os.path.exists(path):
+            with open(path) as f:
+                content = json.load(f)
+        yield content
+        note(path, content)
+
+
+def workers_file(project):
+    return f'{SOCKETS}/agents-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:10]}.json'
+
+
+def alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def at_work(project, command, done=False):
+    """Notes that this command works in a project, and when it is done: {agent: {'running': {process: command}, 'last': [command, when],
+    'mixed': when two of a nameless one last ran at once}}"""
+    with held(workers_file(project)) as agents:
+        agent = agents.setdefault(me(), {'running': {}, 'last': None, 'mixed': 0})
+        agent['running'] = {pid: c for pid, c in agent['running'].items() if pid != str(os.getpid()) and alive(pid)}
+        if done:
+            agent['last'] = [command, time.time()]
+        else:
+            agent['running'][os.getpid()] = command
+
+
+def edits_now(project):
+    """An edit is made: if another command of the same name runs, and it is no given name, several agents may share it"""
+    with held(workers_file(project)) as agents:
+        agent = agents.get(me())
+        if agent and nameless(me()) and any(pid != str(os.getpid()) and alive(pid) for pid in agent['running']):
+            agent['mixed'] = time.time()
+
+
+def mixed(project):
+    """Whether what was done under this agent's name in the last hour may have been another's"""
+    path = workers_file(project)
+    if not nameless(me()) or not os.path.exists(path):
+        return False
+    with open(path) as f:
+        return time.time() - json.load(f).get(me(), {}).get('mixed', 0) < 3600
+
+
+def workers(project):
+    """'working here: ...', the agents in a project now and in the last quarter of an hour; '' if there is only this one"""
+    path = workers_file(project)
+    if not os.path.exists(path):
+        return ''
+    with open(path) as f:
+        agents = json.load(f)
+    told = {}
+    for name, agent in agents.items():
+        now = [c for pid, c in agent['running'].items() if pid != str(os.getpid()) and alive(pid)]
+        if now:
+            told[name] = ', '.join(f'`kc {c}`' for c in now) + ' now'
+        elif agent['last'] and time.time() - agent['last'][1] < 900:
+            minutes = int((time.time() - agent['last'][1]) / 60)
+            told[name] = f"`kc {agent['last'][0]}` " + (f'{minutes} min ago' if minutes else 'just now')
+    if not told.keys() - {me()} and not (me() in told and mixed(project)):
+        return ''
+    return 'working here: ' + '; '.join(f'{"this session" if name == me() and nameless(name) else named(name)}: {what}' for name, what in told.items())
 
 
 def client_at(path, patience=None):
     """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy."""
     patience = PATIENCE if patience is None else patience
-    client = KiCad(socket_path=f'ipc://{path}', client_name=CLIENT, timeout_ms=120000)  # DRC, a netlist import, opening an
+    client = KiCad(socket_path=f'ipc://{path}', client_name=f'{CLIENT} {me()}'.strip(), timeout_ms=120000)  # DRC, a netlist import, opening an
     send = client._client.send                                                          # editor hold up the answer
     wait = [patience]
 
@@ -658,33 +757,43 @@ class Document:
 
 
 class Steps:
-    """The undo steps we made in a project, for `undo`: in a file, since each `kc` is a process of its own. What one process
-    did belongs together (a net renamed in the schematic, and the board brought along)."""
+    """The undo steps that agents made in a project, each with its own, for `undo`: in a file, since each `kc` is a process of its own. What
+    one process did belongs together (a net renamed in the schematic, and the board brought along)."""
 
     def __init__(self, session):
         self.session = session
         session.client.ping()  # brings the token, which is another when KiCad was started anew and has forgotten its undo steps
         key = f'{session.project} {session.client._client._kicad_token}'
-        self.path = f'{SOCKETS}/steps-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json'
-        self.done, self.undone = [], []  # groups, the last one last: [process, [[kind of document, commit id, message], ...]]
+        self.path = f'{SOCKETS}/undo-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json'
+        self.every = {}  # agent: (done, undone), groups, the last one last: [process, [[kind of document, commit id, message], ...]]
         if os.path.exists(self.path):
             with open(self.path) as f:
-                self.done, self.undone = json.load(f)
+                self.every = json.load(f)
+        self.done, self.undone = self.every.get(me(), ([], []))
 
     def _write(self):
-        with open(f'{self.path}.{os.getpid()}', 'w') as f:
-            json.dump([self.done[-100:], self.undone], f)
-        os.replace(f.name, self.path)
+        with held(self.path) as every:
+            every[me()] = self.done[-100:], self.undone
 
     def add(self, document, commit, message, join=False):
-        """`join`: to the last group, whoever made it."""
+        """`join`: to the last group, whichever command made it."""
         if document.session.headless:  # has no undo
             return
-        if not self.done or (self.done[-1][0] != os.getpid() or document.session.steps_apart) and not join:
-            self.done.append([os.getpid(), []])
-        self.done[-1][1].append([document.kind, commit, message])
-        self.undone = []
-        self._write()
+        edits_now(self.session.project)
+        with held(self.path) as every:
+            done, _ = every.setdefault(me(), ([], []))
+            if not done or (done[-1][0] != os.getpid() or document.session.steps_apart) and not join:
+                done.append([os.getpid(), []])
+            done[-1][1].append([document.kind, commit, message])
+            every[me()] = done[-100:], []
+
+    def owner(self, commit):
+        """The agent that made a step, or None"""
+        return next((name for name, lists in self.every.items() for groups in lists for _, group in groups if commit in [c for _, c, _ in group]), None)
+
+    def ours(self, process=None):
+        """The ids of this agent's steps, or of those that a process of it made"""
+        return {commit for p, group in self.done + self.undone if process in (None, p) for _, commit, _ in group}
 
     def undo(self, redo=False):
         """Takes back the last group, or with `redo` makes the last one taken back again: all of it or, if something else has changed
@@ -709,14 +818,22 @@ class Steps:
                         continue  # the person did this one already
                     for again, c, _ in reversed(calls):
                         again(c)
+                    if following and (owner := self.owner(following[1])) is not None:
+                        above = re.search(r"which is '(.*)', made", str(e))
+                        raise Problem(f'nothing {word}ne: {message!r} in the {documents[kind].name}: the next to {word} there is {above[1] if above else "a step"!r} by '
+                                      f'{named(owner)}, and KiCad goes from the last one back. Ask them, or make the reverse edit') from None
                     raise Problem(f'nothing {word}ne: {message!r} in the {documents[kind].name}: {e}. If the person has undone it '
                                   "already, there is nothing left to do; if the change after it is theirs, ask them, or make the reverse edit") from None
                 calls.append((back, Commit(KIID(value=commit)), f'{word}ne: {message} ({documents[kind].name})'))
             target.append(source.pop())
             self._write()
             if calls:
-                return [told for *_, told in calls]
-        raise Problem(f'nothing to {word} that was done with `kc`')
+                return [told for *_, told in calls] + ['(commands of this session ran at once, and this may have been another agent\'s: `kc --as NAME` tells them apart)'
+                                                       ] * mixed(self.session.project)
+        others = sorted(name for name, lists in self.every.items() if name != me() and lists[1 if redo else 0])
+        earlier = [name for name in others if name and nameless(name)]
+        raise Problem(f'nothing to {word} that was done with `kc`' + (f' by you; there are steps by {", ".join(map(named, others))}' if others else '') +
+                      (f'. If that was you, in an earlier session: `kc --as {earlier[0]!r} {word}`' if earlier else ''))
 
 
 class Edit:
@@ -910,9 +1027,9 @@ def describe(item):
 
 
 def seen(project):
-    """(path, what is noted there) of what the commands saw of a project: {document's name: KiCad's mark at the last look,
+    """(path, what is noted there) of what the commands of this agent saw of a project: {document's name: KiCad's mark at the last look,
     `name files`: [mark, digest of its files, whether a command ended so] (`remember`), 'rules': digests of the rules files}"""
-    path = f'{SOCKETS}/seen-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:10]}.json'
+    path = f'{SOCKETS}/seen-{hashlib.sha1(f"{os.path.realpath(project)} {me()}".strip().encode()).hexdigest()[:10]}.json'
     if not os.path.exists(path):
         return path, {}
     with open(path) as f:
@@ -946,8 +1063,7 @@ def files_digest(project, kind):
 
 def others(document, changes):
     """`happened` of these changes, ours told from the others'"""
-    steps = document.session.steps
-    return happened(changes, {commit for _, group in steps.done + steps.undone for _, commit, _ in group})
+    return happened(changes, document.session.steps, mixed(document.session.project))
 
 
 def meanwhile(document):
@@ -1026,14 +1142,15 @@ def rules_meanwhile(project):
         print(f'meanwhile, a rules file changed on disk: {", ".join(changed)}. What `kc drc` and `kc route` say may be another now', file=sys.stderr)
 
 
-def happened(changes, ours):
-    """In words, what others did: [DocumentChange] as KiCad tells them. `ours`: the ids of our undo steps. What came to nothing, as made and
-    undone again, is left out."""
+def happened(changes, ours, mixed=False):
+    """In words, what others did: [DocumentChange] as KiCad tells them. `ours`: the Steps. What came to nothing, as made and undone again,
+    is left out. `mixed`: under our name another agent may work, so only what this very command did is ours."""
     steps, told = {}, []
+    known, own = ours.ours(os.getpid() if mixed else None), f'{CLIENT} {me()}'.strip()
     for n, c in enumerate(changes):
         steps.setdefault(c.step.value or n, []).append(c)
     for step, events in steps.items():
-        mine = [n for n, c in enumerate(events) if c.client_name == CLIENT]
+        mine = [n for n, c in enumerate(events) if c.client_name == own and (not mixed or step in known)]
         news = events[mine[-1] + 1:] if mine else events
         if not news:
             continue
@@ -1043,9 +1160,11 @@ def happened(changes, ours):
         last = news[-1]
         there = last.kind != editor_commands_pb2.DCHK_UNDONE
         more = [c for c in news if c.kind in (editor_commands_pb2.DCHK_MADE, editor_commands_pb2.DCHK_EXTENDED)]
-        who = f'another program ({last.client_name or "it gave no name"})' if last.by_api else 'the person'
+        agent = re.fullmatch(f'{CLIENT} ?(.*)', last.client_name)
+        who = 'the person' if not last.by_api else named(agent[1]) if agent else f'another program ({last.client_name or "it gave no name"})'
         name = repr(last.message or 'an edit without a name')
-        whose = f'your {name}' if mine or step in ours else f'{name}, which a program had made,' if last.step_by_api else name
+        owner = ours.owner(step)
+        whose = (f'your {name}' if mine or step in known else f'{name}, which {"a program" if owner is None else named(owner)} had made,' if last.step_by_api else name)
         if last.kind == editor_commands_pb2.DCHK_WITHOUT_UNDO:
             told.append(f'{who} changed something that is no undo step, such as the settings')
         elif was and not there:
@@ -1086,6 +1205,8 @@ def state(project=None):
             session = Session(p, path, client)
             session.tells &= bool(project) and p == os.path.realpath(project)  # of another project it is for the agent that works there
             lines.append(f'{p}  ({"a KiCad without a window" if session.headless else "open in KiCad"})')
+            if working := workers(p):
+                lines.append(f'  {working}')
             for k in (SCH, PCB):
                 if k in kinds:
                     name = 'board' if k == PCB else 'schematic'

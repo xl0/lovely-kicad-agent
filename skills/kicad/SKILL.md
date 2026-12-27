@@ -43,6 +43,11 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    that document is certain. A changed `.kicad_dru` or the rules in `.kicad_pro` (net classes, check settings) is told the same
    way: "meanwhile, a rules file changed on disk"; then what `kc drc` and `kc route` say may differ from before.
 
+7. **Other agents may work here too.** If you know of one, or start one, each takes a name: `kc --as placing COMMAND`, in every command
+   (or the variable `KC_AGENT`). Then each is told what the others did, "agent placing did 'Move C5'", and `kc undo` keeps to its own
+   steps: it refuses if another's lies on top. `kc status` names who works here. Sub-agents of one session can't be told apart without:
+   put the name into their brief. To look needs no name.
+
 ## Start
 
     kc status        # which projects are open, whose changes are unsaved, what the person sees; answers at once, also when they are
