@@ -10,6 +10,7 @@ AHEAD = 10      # before the mouth: the plug and the fingers that hold it
 FLAT = 15       # the same for a flat cable, which has to be led in straight and to bend
 CABLE = 0.5     # a flat cable leaves its connector so high above the board
 LIFT = 0.25     # and rises by so much for each mm further off, after the first two
+LYING = 0.6     # what a flat cable that lies on the board passes over, all the way
 NAIL = 3        # round a connector of a flat cable, for a finger nail at its latch: in front of some, behind others
 LOW = 1         # parts under this are no matter where neither the connector's height nor its plug is known
 BESIDE = 3      # round an upright connector, for the plug's body and the fingers
@@ -104,8 +105,8 @@ def under(flat, high, plug, d):
 
 
 def ahead(corners, way, parts, flat=False, high=None, plug=(None, None)):
-    """[(mm before the mouth, mm beside its middle or 0, Part, mm of room under plug or cable or None, whether the part is in the way: None: not known)] of the parts
-    within reach. high: the connector's height; plug: its (width, height), None: not known"""
+    """[(mm before the mouth, mm beside its middle or 0, Part, mm of room under plug or cable or None, whether the part is in the way: None: not known,
+    'lying': only for a flat cable that is to lie on the board)] of the parts within reach. high: the connector's height; plug: its (width, height), None: not known"""
     face, width = face_of(corners, way)
     half = max(width, plug[0] or 0) / 2
     out = []
@@ -120,7 +121,7 @@ def ahead(corners, way, parts, flat=False, high=None, plug=(None, None)):
         limit = room if room is not None else high / 2 if high else None
         if limit is None and p.height is not None and p.height < LOW:
             continue
-        hit = None if p.height is None or limit is None else p.height > limit + 0.05
+        hit = None if p.height is None or limit is None else p.height > limit + 0.05 or flat and p.height > LYING and 'lying'
         out.append((round(near, 1), 0 if left <= 0 <= right else round(min(abs(left), abs(right)), 1), p, room, hit))
     return sorted(out, key=lambda o: o[:2])
 

@@ -990,6 +990,9 @@ def plugs(d):
             yield 'odd', 'plug', ref, f'{where}: {more(sure, 4)}. In the way of plug, cable or fingers? {leaves[0].upper() + leaves[1:]}'
         elif maybe:
             yield 'number', 'plug', ref, f'{where}: {more(maybe, 4)}; {leaves}'
+        if lying := [a for a in c['ahead'] if a['hit'] == 'lying']:
+            yield 'number', 'plug_flat', ref, (f'in the way if the flat cable is to lie on the board (within {reach} mm before its mouth, higher than 0.6 mm): ' +
+                                               ', '.join(f'{a["what"]} {a["high"]:g} mm high, {a["mm"]:g} mm before the mouth' for a in lying[:6]) + (f' and {len(lying) - 6} more' if len(lying) > 6 else ''))
         room = (plug.get('h') or 0) / 2 - (c['high'] or 0) / 2
         if c['edge'] and c['edge'] > 1 and c['high'] and room > 0.3 and not c['flat']:
             yield 'odd', 'plug_edge', ref, (f'the board goes on for {c["edge"]:.1f} mm before its mouth (by {" and ".join(c["signs"])}), and the {plug["name"]} ({plug["h"]:g} mm high, the connector {c["high"]:g}) reaches '

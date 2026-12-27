@@ -135,6 +135,12 @@ the faults it tells there; in one of them (tiny_tapeout) faults of assembly are 
 A new check needs a case with the fault and one without. How well an agent reviews with the skill this doesn't tell: that takes boards with faults
 somebody else has put in, and fresh agents.
 
+    agent-loop/one_kicad.sh [-t MINUTES] COMMAND...
+
+For KiCads without a window on a machine that others work on: waits until none runs, then runs COMMAND (`kc start`, what is to be done, `kc stop`) and
+keeps its turn until that has ended. It ends a KiCad that COMMAND left behind, never another's. It helps only as far as all go through it:
+the KiCads of those who don't are waited for, but may start in the middle.
+
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 
 A person and an agent in one bed at the same time, 10 s. The person is a viewer inside a second bed.

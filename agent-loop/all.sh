@@ -111,7 +111,9 @@ parts = {
     'parts': [('known', '$python agent-loop/test_parts.py')],
     # kicad-review: what its script decides, and what it says of the demos
     'review': [('known', '$python agent-loop/test_review.py')]
-              + [(n.split('/')[0].replace(' ', '-'), f'$python agent-loop/test_review.py --keep "$logs" --demo {shlex.quote(n)}') for n in literal('agent-loop/test_review.py', 'FOUND')],
+              + [('-and-'.join(n.split('/')[0].replace(' ', '-') for n in ns), f'$python agent-loop/test_review.py --keep "$logs" --demo {shlex.join(ns)}')
+                 for joined in [literal('agent-loop/test_review.py', 'TOGETHER')]
+                 for ns in joined + [[n] for n in literal('agent-loop/test_review.py', 'FOUND') if n not in sum(joined, [])]],
     # kc route: what it promises, and --apply beside a person, a part for each case
     'route': [('promises', '$python agent-loop/routing/test_route.py')]
              + [(n, f'agent-loop/routing/test_apply.py {n}') for n in (*literal('agent-loop/routing/test_apply.py', 'CASES'), 'pairs_and_meanders')],

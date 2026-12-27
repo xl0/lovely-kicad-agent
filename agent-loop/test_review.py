@@ -380,7 +380,7 @@ def plugging():
     part = lambda x, y, high, ref='C1': mating.Part(ref, around(x, y), high, 'made up')
     own = [(46, 28), (54, 28), (54, 35), (46, 35)]
     before = lambda *parts, **o: [(p.ref, mm, aside, hit) for mm, aside, p, _, hit in mating.ahead(own, (0, 1), parts, **o)]
-    for high, y, hit in ((0.65, 35.6, True), (0.35, 35.6, False), (0.95, 40, False), (1.8, 40, True), (1.8, 38.5, True), (None, 40, None)):
+    for high, y, hit in ((0.65, 35.6, True), (0.35, 35.6, False), (0.6, 40, False), (0.95, 40, 'lying'), (1.6, 43.5, 'lying'), (1.8, 40, True), (1.8, 38.5, True), (None, 40, None)):
         got = before(part(50, y, high), flat=True, high=2)
         check(f'flat cable: a part {high} mm high {y - 35.5:.1f} mm before it', len(got) == 1 and got[0][3] is hit, got)
     check('flat cable: 15 mm, no more', before(part(50, 49, 3), flat=True) and not before(part(50, 51, 3), flat=True))
@@ -396,12 +396,14 @@ def plugging():
     check('two plugs beside each other', pair(9, 12) == [('J1', 'J2', 9, 12)] and pair(9, None) == [('J1', 'J2', 9, None)] and not pair(20, 12), (pair(9, 12), pair(20, 12)))
 
     said = lambda each=(), rows=(): [(i[0], i[1], i[3]) for i in checks.run(made('R1 1 | 1=/a 2=GND', board={'plugging': {'each': list(each), 'rows': list(rows), 'reach': [10, 15, 3, 3]}}))
-                                     if i[1] in ('plug', 'plug_edge', 'latch', 'side_by_side')]
+                                     if i[1] in ('plug', 'plug_edge', 'plug_flat', 'latch', 'side_by_side')]
     item = {'way': [0, 1], 'mm': 3.0, 'aside': 0, 'what': 'C7', 'high': 1.8, 'why': 'by its 3D model', 'room': 0.75, 'hit': True}
     plug = {'ref': 'J1', 'kind': 'side', 'ways': [[0, 1]], 'signs': ['its shape', 'its name'], 'flat': True, 'high': 2, 'plug': None, 'edge': 9.0, 'ahead': [item], 'round': []}
     got = said([plug])
     check('told: a part before a flat cable', [i[:2] for i in got] == [('odd', 'plug')] and 'looks to the bottom' in got[0][2] and 'within 15 mm' in got[0][2] and 'C7 3 mm before it, 1.8 mm high (by its 3D model)' in got[0][2], got)
     check('told: a low one is not', not said([plug | {'ahead': [item | {'hit': False}]}]))
+    got = said([plug | {'ahead': [item | {'hit': 'lying', 'mm': 8.0, 'high': 1.6}]}])
+    check('told: in the way of a cable that lies flat, a number', [i[:2] for i in got] == [('number', 'plug_flat')] and 'C7 1.6 mm high, 8 mm before the mouth' in got[0][2], got)
     check('told: height not known, a number', [i[0] for i in said([plug | {'ahead': [item | {'hit': None, 'high': None}]}])] == ['number'])
     check('told: mouth not sure, a number', [i[0] for i in said([plug | {'kind': 'unsure', 'ways': [[0, 1], [0, -1]]}])] == ['number'])
     usb = plug | {'flat': False, 'high': 3.2, 'plug': {'name': 'USB-C plug', 'w': 12.85, 'h': 7.0}, 'ahead': [], 'edge': 4.0}
@@ -676,6 +678,9 @@ FOUND = {
     'video/video': ['polarity:D1'],                          # DO-34 with the band at pad 1; the old symbol has the anode there
     'sonde xilinx/sonde xilinx': ['polarity:D1'],            # the same
 }
+# small ones that all.sh runs as one part: a round of ten parts or fewer has a queue of its own
+TOGETHER = [['sonde xilinx/sonde xilinx', 'complex_hierarchy/complex_hierarchy', 'interf_u/interf_u'], ['multichannel/multichannel_mixer', 'pic_programmer/pic_programmer'],
+            ['stickhub/StickHub', 'openair-max/One-Air-Max']]
 NOT_IN_NETLIST = {'J701.M1'}  # cm5_minima: on GND in KiCad and in `kc describe`; kicad-cli leaves this part's four mounting pins out of the netlist
 EDIT = '''
 r = next(p for p in sch.parts() if p.ref == 'R1')
