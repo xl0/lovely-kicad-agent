@@ -14,7 +14,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
         e.track('C5.1', (118, 80), (116, 78), 'U2.1')   # from pad to pad, through points
         e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=
-        v = e.via(near='C5.1')                      # the nearest place where one fits, and a straight track from that pad too; or near=(x, y), net=; within=5 mm
+        v = e.via(near='C5.1')                      # at the nearest place where one fits, and a straight track from that pad to it; or near=(x, y), net=: the via alone; within=5 mm
         e.track('C5.1', v)                          # a via is a point as well
         e.vias_in('U26.6')                          # in an exposed pad: a grid pitch=1 mm apart, or at most count=; diameter=, drill=. Each wholly
                                                     # in the pad, its hole off the paste windows, clear of what is on the other side; says what has no room.
@@ -54,6 +54,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
   `! beyond the board's edge or too near to it: ...`. Zones are not named: they are filled anew round a keep-out.
 - `! via /CC1 at 85.45,73.98 is of GND now`: KiCad gives a track or via that joins no pad of its net the net of the copper it lies on (a zone will do), and
   no rule check says so. Draw a via and the track that joins it in one block.
+- `e.via(near=)` a pad sets the via and draws its track, or refuses: for a through-hole pad, or with `net=` another than the pad's, give a point. A via with no
+  net (a pad that has none, `net=''`) is refused: KiCad would give it that of copper it lies on, a zone filled later too. A net taken from a pad is told.
 - `e.via(near=)` keeps out of pads that are soldered and bare copper, and says which zones of its net it lands on. Its hole stays 0.1 mm from any
   pad with solder paste, 0.15 where there is room (heat pads aside); a via told by hand that comes nearer is warned of. No room: nothing is done, the block ends.
 - `e.return_vias`: a signal's return current runs in the nearest plane; where the signal goes to a layer with another plane of the same net, a via beside it

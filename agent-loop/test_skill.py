@@ -1545,6 +1545,8 @@ VIA_GROUND = '''
 with pcb.edit('Ground C503') as e:
     v = e.via(near='C503.2')
     e.track('C503.2', v)
+at = pcb.pad('C503.2').at
+print(sum(abs(t.start.x / 1e6 - at[0]) + abs(t.start.y / 1e6 - at[1]) < 0.01 for t in pcb.api.get_tracks()), 'track from C503.2')
 '''
 VIA_TOO_NEAR = '''
 with pcb.edit('In the way') as e:
@@ -1563,6 +1565,16 @@ with pcb.edit('C503 away, and a track where it was') as e:
 '''
 VIA_NO_ROOM = '''
 with pcb.edit('No room') as e: e.via(near=(20, 20), net='GND', within=1)
+'''
+VIA_NEITHER = '''
+made = lambda: (len(pcb.api.get_vias()), len(pcb.api.get_tracks()))
+before = made()
+for what in (dict(near='H101.1'), dict(near='C503.2', net='/CC1'), dict(near='J601.MP'), dict(at=(100, 60), net='')):
+    try:
+        with pcb.edit('Neither') as e: e.via(**what)
+    except Exception as x:
+        print(x)
+print('nothing set', made() == before)
 '''
 VIA_PASTE = '''
 with pcb.edit('Beside the pad') as e: e.via(near='C101.2', diameter=0.4, drill=0.3)
@@ -1597,7 +1609,7 @@ def six_layers(out):
         run.kc('start')
         errors = run.kc('py', stdin=VIA_ERRORS)
         r = run.kc('py', stdin=VIA_GROUND)
-        run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.23,73.93, 0.62 mm from C503.2, a straight track fits; on the zone of', '+ track GND B.Cu')
+        run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.23,73.93 (the net of C503.2), 0.62 mm from C503.2; on the zone of', '+ track GND B.Cu', ', in place of the one laid before', '\n1 track from C503.2')
         run.check('and nothing to warn of', '!' not in r, r)
         r = run.kc('py', stdin=VIA_RETURNS)
         run.says('return vias where there is room', r, ' 4 had a via within 1 mm, + ', 'no room at ', '/CM5/HDMI_PI.D0_N at 94.15,62.85 (GND: the nearest place is ')
@@ -1614,10 +1626,12 @@ def six_layers(out):
         r = run.kc('py', stdin=VIA_AWAY)
         run.check('a part that goes in the same block is in no one\'s way', 'touches pad' not in r and '+ track /CC1' in r, r)
         run.says('no room: nothing is done', run.kc('py', code=1, stdin=VIA_NO_ROOM), 'no room for a via GND of ')
+        run.says('a via and its track, or neither; none without a net', run.kc('py', stdin=VIA_NEITHER), 'no via: H101.1 has copper on 6 layers, not one side',
+                 'no via: C503.2 is of GND, the via of /CC1', 'no net for the via (the net of J601.MP)', 'no net for the via: KiCad would give it', 'nothing set True')
         run.kc('stop', '--discard')
         run.kc('start')
         r = run.kc('py', stdin=VIA_PASTE)
-        run.says('the hole of a via keeps from the paste of its own pad too', r, '+ via GND at 82.96,54.35, 0.59 mm from C101.2')
+        run.says('the hole of a via keeps from the paste of its own pad too', r, '+ via GND at 82.96,54.35 (the net of C101.2), 0.59 mm from C101.2')
         run.says('and one told by hand is warned of', r, "! via GND at 83.06,54.35: ", 'its hole 0.055 mm from pad C101.2 (GND): solder paste runs into it (0.1 at least)')
         run.check('but not one in the pad', r.count('solder paste') == 1, r)
         run.says('its own track is no obstacle', run.kc('py', stdin=VIA_ON_OWN), '+ via /CC2 at 112.75,67.55, 0.00 mm')

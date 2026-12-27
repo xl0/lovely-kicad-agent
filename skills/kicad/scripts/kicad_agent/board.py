@@ -965,26 +965,38 @@ class BoardEdit(Edit):
         layer = layer or next((c[0] for _, c in pads if len(c) == 1), 'F.Cu')
         width, on = width or self._class(net).track_width / 1e6, self.document.layer(layer)
         warned = [f'  ! {p} is on {" ".join(c)}, the track on {layer}: they do not touch' for p, c in pads if layer not in c]
+        again = False
         for a, b in zip(line, line[1:]):
             t = Track()
             t.start, t.end, t.layer, t.net = vec(a), vec(b), on, net
             t.width = round(width * 1e6)
+            for _, old in list(self.created):  # a segment laid again, as that of e.via(near=): the last one stays
+                if isinstance(old, Track) and (old.net.name, old.layer) == (net.name, on) and {(q.x, q.y) for q in (old.start, old.end)} == {(q.x, q.y) for q in (t.start, t.end)}:
+                    self.delete(old)
+                    again = True
             self.create(t, say=False)
-        self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))
+        self.changes.append(f'+ track {net.name} {layer} {width:g}: ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) + ', in place of the one laid before' * again)
         self.changes += warned
 
     def via(self, at=None, net=None, diameter=None, drill=None, near=None, within=5):
-        """A via `at` a point, or at the free place nearest to `near`, at most `within` mm away: legal by the board's rules, in no pad for
-        soldering, and if `near` is such a pad of its net, where a straight track from there fits too."""
+        """A via `at` a point, or at the free place nearest to `near`, at most `within` mm away: legal by the board's rules and in no pad for
+        soldering. `near` a pad: the via and a straight track from the pad to it, both or neither."""
         if (at is None) == (near is None):
             raise Problem('a via goes `at` a point, or `near` one: e.via((x, y), net=...) or e.via(near=...)')
-        net = self._net([near if at is None else at], net)
-        v = self._new_via(net, diameter, drill)
+        of = at if at is not None else near
+        taken = f' (the net of {of})' if net is None and isinstance(of, str) else ''
+        net = self._net([of], net)
+        if not net.name:
+            raise Problem(f'no net for the via{taken}: KiCad would give it that of whatever copper comes to lie on it. Name one: e.via(..., net=...)')
+        v, pad = self._new_via(net, diameter, drill), None
         if at is None:
             from .room import New
             point, pad, lead = self._point(near), self._pad(near) if isinstance(near, str) else None, None
             room = self._room()
-            if pad and pad.net == net.name and len(layers := on_layers(pad.item) & set(room.copper)) == 1:
+            if pad:
+                layers = on_layers(pad.item) & set(room.copper)
+                if why := f'is of {pad.net or "no net"}, the via of {net.name}' if pad.net != net.name else f'has copper on {len(layers)} layers, not one side' if len(layers) != 1 else '':
+                    raise Problem(f'no via: {near} {why}, so no track leads from it. A via alone: near=(x, y), net=...')
                 lead = Track()
                 lead.net, lead.layer, lead.width = net, *layers, self._class(net).track_width
                 lead.start = lead.end = vec(point)
@@ -993,12 +1005,15 @@ class BoardEdit(Edit):
                 raise Problem(f'no room for a via {net.name} of {v.diameter / 1e6:g} mm within {within:g} mm of {near}' + (', or none that a straight track from there reaches' if lead else '') +
                               ''.join(f'; {x}' for x in room.limits(New(v, room.copper), None)))
             on = [layer_name(l) for l, areas in room.fills(net.name).items() if any(a.has(at) for *_, a in areas)]
-            told = f', {math.dist(at, point):.2f} mm from {near if pad else "there"}' + (', a straight track fits' if lead else '') + (f'; on the zone of {" ".join(on)}' if on else '')
+            told = f', {math.dist(at, point):.2f} mm from {near if pad else "there"}' + (f'; on the zone of {" ".join(on)}' if on else '')
         else:
             at, told = self._point(at), ''
         v.position = vec(at)
-        self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}{told}')
-        return self.create(v, say=False)
+        self.changes.append(f'+ via {net.name} at {mm(v.position)[0]:g},{mm(v.position)[1]:g}{taken}{told}')
+        self.create(v, say=False)
+        if pad:
+            self.track(near, mm(v.position), net=net.name)
+        return v
 
     def _new_via(self, net, diameter=None, drill=None):
         c, v = self._class(net), Via()
