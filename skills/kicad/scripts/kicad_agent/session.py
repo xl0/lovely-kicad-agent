@@ -38,6 +38,7 @@ from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, Library
 from pynng import _nng as nng
 
 from . import calllog
+from .children import State, clients, how, needed, tidied, unbroken
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
 if not hasattr(editor_commands_pb2, 'GetChangesSince'):
@@ -170,16 +171,6 @@ class TooLong(BaseException):
 
 class Clock:
     waited = 0  # seconds, for the person
-    whole = 0  # > 0: in what must not be broken off
-
-
-@contextlib.contextmanager
-def unbroken():
-    Clock.whole += 1
-    try:
-        yield
-    finally:
-        Clock.whole -= 1
 
 
 @contextlib.contextmanager
@@ -192,7 +183,7 @@ def limited(minutes, tell, give_up):
     def look(_, frame):
         nonlocal told, raised
         passed = (time.time() - begun - Clock.waited) / 60
-        if minutes and passed >= minutes and not Clock.whole:
+        if minutes and passed >= minutes and not State.whole:
             if raised == 3:
                 give_up(frame)
             raised += 1
@@ -212,12 +203,35 @@ def limited(minutes, tell, give_up):
         signal.signal(signal.SIGALRM, before)
 
 
-def client_at(path, patience=None):
-    """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy."""
+def client_at(path, patience=None, process=None, log=None):
+    """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy; none waits for a KiCad that is gone.
+    process, log: of a KiCad that we started for ourselves"""
     patience = PATIENCE if patience is None else patience
     client = KiCad(socket_path=f'ipc://{path}', client_name=f'{CLIENT} {me()}'.strip(), timeout_ms=120000)  # DRC, a netlist import, opening an
     send = client._client.send                                                          # editor hold up the answer
     wait = [patience]
+    clients.add(client._client)
+    client._client.hang_up = lambda: client._client._connected and client._client._conn.close()  # from another thread: a wait in here ends with an error
+
+    def gone(command):
+        """What to say if that KiCad is no more, else None"""
+        if process:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(1)  # its socket closes a moment before
+            if process.poll() is None:
+                return None
+            with open(log) as f:
+                last = f.read().strip()[-500:]
+            return f'the KiCad that `kc` started for a copy has ended ({how(process)}){f", asked for {type(command).__name__}" if command else ""}: nothing came of this. ' + (f'The last of its log: {last}' if last else 'Its log is empty')
+        if not listens(path):
+            log_there = f'{path.removesuffix(".sock")}.log'
+            return (f'that KiCad is gone, it was closed or crashed: no answer to {type(command).__name__}. What was not saved is lost, unless it asks for it at its next start. `kc status` tells what is there' +
+                    (f'; its log: {log_there}' if os.path.exists(log_there) else ''))
+
+    def missed():
+        raise ConnectionError(gone(None))
+    if process:
+        needed[process] = missed
 
     def patient(command, response_type):
         with calllog.timed('kicad'):
@@ -227,7 +241,13 @@ def client_at(path, patience=None):
         end = time.time() + wait[0]
         while True:
             try:
+                if client._client._connected and not client._client._conn.pipes:  # closed by KiCad: nng would wait for one to come back
+                    client._client.close()
                 return send(command, response_type)
+            except ConnectionError as e:
+                if why := None if State.ending else gone(command):
+                    raise ConnectionError(why) from None
+                raise
             except ApiError as e:
                 if e.code == ApiStatusCode.AS_UNHANDLED:
                     raise ApiError(f'KiCad has nobody to answer {type(command).__name__}: that editor is closed, or it is another KiCad '
@@ -954,6 +974,15 @@ class Steps:
             done[-1][1].append([document.kind, commit, message])
             every[me()] = done[-1000:], []
 
+    @contextlib.contextmanager
+    def under_way(self, document, commit, message, join=False):
+        """In here KiCad makes a step, and `add` notes it. If a signal ends us and KiCad does not answer in time, it is noted all the same: KiCad goes on with it"""
+        def note():
+            self.add(document, commit, message, join)
+            os.write(2, f'kc: KiCad was at {message!r} and may still do it{"" if self.session.headless else ": `kc undo` takes it back"}\n'.encode())
+        with unbroken(), tidied(note):
+            yield
+
     def owner(self, commit):
         """The agent that made a step, or None"""
         return next((name for name, lists in self.every.items() for groups in lists for _, group in groups if commit in [c for _, c, *_ in group]), None)
@@ -1182,10 +1211,11 @@ class Edit:
         step = KIID(value=str(uuid.uuid4()))
         send = functools.partial(self.document.api.apply_edits, [request for request, _ in self.edits], self.message, id=step,
                                  as_read=[scope.as_read(items) for scope, items in self.sent], refill_zones=self.document.kind == PCB)
-        try:
-            return send(), step
-        except ConnectionError:
-            pass
+        with self.document.session.steps.under_way(self.document, step.value, self.message):
+            try:
+                return send(), step
+            except ConnectionError:
+                pass
         try:  # KiCad knows the id: what it has done it doesn't do again, but tells
             return send(), step
         except (ConnectionError, Busy) as e:

@@ -821,6 +821,28 @@ def objects(run):
              'AGND2 (power:GND)')
 
 
+ENDING = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import children
+with children.end_with_us():
+    lasting = [children.start(['sleep', '61.7']) for _ in range(3)]
+    while True: children.start(['true']).wait()  # a signal is to fall into a start, too
+"""
+
+
+def ended(run):
+    """`timeout` sends its signal twice, to us and to our group: neither may wait for a lock that the other has"""
+    slow = []
+    for n in range(20):
+        t, after = time.time(), 0.3 + n / 100
+        r = subprocess.run(['timeout', '-k', '6', str(after), sys.executable, '-c', ENDING, os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/skills/kicad/scripts/kicad_agent'], capture_output=True, text=True)
+        if time.time() - t > after + 3 or r.returncode != 124:
+            slow.append((round(time.time() - t, 1), r.returncode, r.stderr[-200:]))
+    left = subprocess.run(['pgrep', '-f', 'sleep 61.7'], capture_output=True, text=True).stdout.split()
+    run.check('a signal ends us and what we started, whenever it comes', not slow and not left, f'{slow} {left}')
+
+
 def turns(run):
     run.says('parts that turn keep what they are joined to, wires are found by their pins', run.kc('py', stdin=TURNS), 'straight True\nschematic', 'stayed True', 'Q1.2: a wire would lead round the part, so labels', 'of 20 enough', 'D.7 (unconnected-(U', 'D-GND-Pad7))\'] True', 'forgotten True',
              'nothing done, as pins would be joined otherwise than before: joined in', 'as before True', "stub 3 ['GND']", 'way True', 'parted True')
@@ -2040,6 +2062,7 @@ def headless(out):
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         objects(run)
         turns(run)
+        ended(run)
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
         made = f'{os.path.dirname(run.project)}/second/second'
         run.says('a new project', run.kc('start', '--new', made), f'{made}: a KiCad without a window')

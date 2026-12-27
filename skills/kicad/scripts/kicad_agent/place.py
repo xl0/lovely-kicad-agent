@@ -13,7 +13,7 @@ import shlex
 import tempfile
 import time
 
-from . import children
+from . import children, progress
 from .room import PASTE
 from .route import PREFIX, VIA, box_of, copied, copper, free, judged, drawn, kept, new_plan, opened, power_layers, router, rules_of, what_is_new, wrong_in
 from .apply import copy_of
@@ -314,6 +314,7 @@ def run(d, seeds, threads, seconds, more=(), board='board'):
     """The placer's tries: [(file, places, figures)], the best first"""
     out = f'{d}/place-{board}'
     command = ['nice', '-n', '10', PLACER, f'{d}/{board}', out, f'seeds={seeds}', f'threads={threads}', f'seconds={seconds}', *more]
+    progress.at('searching for places')
     code, said = children.run(command)
     if code:
         raise Problem(f'the placer failed: {said.strip()[-500:] or f"signal {-code}"}')
@@ -515,7 +516,7 @@ def plan(s, a):
     if not (a.parts or a.at or a.area or a.new or a.turn):
         raise Problem("say which parts: 'C*' R7, --at U3 for those that belong to it, --new for those beside the board, --area x1,y1,x2,y2")
     t0, name = time.time(), os.path.basename(s.project)
-    with new_plan(s.project, ROOT) as (number, d):
+    with progress.told('place', 'copying the open board'), new_plan(s.project, ROOT) as (number, d):
         copy = f'{d}/{name}'
         revision = copied(s, copy)
         read_only = s.pcb.read_only()

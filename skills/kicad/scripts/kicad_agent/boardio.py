@@ -9,6 +9,8 @@ from kipy.geometry import Vector2
 from kipy.proto.board import board_routing_pb2, board_routing_rules_pb2 as rr, board_rules_pb2, board_types_pb2 as bt
 from kipy.proto.common.types import base_types_pb2 as base
 
+from . import progress
+
 MM = 1e6
 ROUND = 0.01  # mm: KiCad's rule check takes round openings in the solder mask by polygons that are up to so much larger
 VERSION = 3  # of the snapshot, as router/router.cpp has it
@@ -144,6 +146,7 @@ FILLED = []  # how many seconds each refill() took. The first one on a board tak
 
 
 def refill(board):
+    progress.at('filling the zones')
     t = time.time()
     board.refill_zones(poll_interval_seconds=0.05)
     FILLED.append(time.time() - t)
@@ -222,6 +225,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     `crossed`, the number of the group, a place, and for which nets; it has to be taken up. window: x0, y0, x1, y1 in mm, the router sees no more of the board,
     and of a net only the pieces that reach in there. as_net: {id of a pad: the number it goes by}, one of no net of the board: `kc route --swap` tells
     the router who may end there."""
+    progress.at('writing down for the router what is there')
     tracks, vias = ([x for x in items if x.id.value not in gone] for items in (board.get_tracks(), board.get_vias()))
     tracks, vias = once(sorted(tracks, key=lambda t: -t.width)), once(vias)
     layers = [x for x in board.get_enabled_layers() if bt.BoardLayer.Name(x).endswith('_Cu')]

@@ -13,7 +13,7 @@ import traceback
 from kipy.errors import ApiError, ConnectionError
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
-from . import calllog, facts, session as sessions
+from . import calllog, children, facts, session as sessions
 from .export import KINDS, export
 from .look import look, render, view
 from .pointing import editors, highlight, show
@@ -443,7 +443,13 @@ def run(a):
 
 
 try:
-    a = p.parse_args()
-    sys.exit(run(a) if a.command == 'log' else calllog.logged('kc', lambda: run(a)))
+    with children.end_by_signals():
+        a = p.parse_args()
+        sys.exit(run(a) if a.command == 'log' else calllog.logged('kc', lambda: run(a)))
 except (Problem, Busy, ApiError, ConnectionError) as error:
     sys.exit(f'kc: {error}')
+except (KeyboardInterrupt, SystemExit):
+    if not children.State.ending:
+        raise
+    print(children.said(children.State.ending), file=sys.stderr)
+    sys.exit(128 + children.State.ending)

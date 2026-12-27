@@ -23,6 +23,7 @@ from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
 
 from .board import around, layer_name
 from .calllog import timed
+from .children import how, start
 from .schematic import mm, sheet_key, vec
 from .session import PREFIX, Problem
 
@@ -197,11 +198,12 @@ def render(document, targets=(), area=None, side='top', rotate=None, high=False,
                       lambda m: m[1] + os.path.dirname(os.path.abspath(document.session.project)) + '/', text)
         with open(copy, 'w') as f:
             f.write(text)
+        process = start(['nice', f'{PREFIX}/bin/kicad-cli', 'pcb', 'render', *args, '-o', out, copy], lambda: os.sched_setaffinity(0, cpus[:max(1, len(cpus) // 2)]),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         with timed('tools'):
-            done = subprocess.run(['nice', f'{PREFIX}/bin/kicad-cli', 'pcb', 'render', *args, '-o', out, copy], capture_output=True, text=True,
-                                  preexec_fn=lambda: os.sched_setaffinity(0, cpus[:max(1, len(cpus) // 2)]))
-    if done.returncode or not os.path.exists(out):
-        raise Problem(f'KiCad drew nothing: {(done.stderr or done.stdout).strip()[-500:]}')
+            said, wrong = process.communicate()
+    if process.returncode or not os.path.exists(out):
+        raise Problem(f'KiCad drew nothing ({how(process)}): {(wrong or said).strip()[-500:]}')
     seen = {'top': 'from the top', 'bottom': 'from the bottom'}.get(side, f'from the {side} edge')
     return out, f'board in 3D, {seen}' + (f', turned {rotate}' if rotate else '') + (', around ' + ' '.join(targets) if targets else '')
 

@@ -187,7 +187,10 @@
   - `stepwise.py` (`kc place --apply N --steps`): the groups of a plan (`place.belonging`, by roles), their order, and the watch for what the person does between two of
     them. `back.json` in the plan's folder holds what takes back each step taken; what is left is worked out from it and the board (`place.rest`), nothing else is kept.
   - `children.py`: programs that `kc` starts for itself (placer, router, a copy's KiCad) are started by `start`, and run inside `end_with_us`: they end with it,
-    however it ends.
+    however it ends. Every command runs in `end_by_signals`: a signal's handler takes no lock, as it may interrupt itself; a thread hangs up the requests to a
+    KiCad after 1 s and ends us after 2, `tidies` called. An edit under way is noted for `undo` even so (`Steps.under_way`).
+  - A request to a KiCad that has ended fails at once and says how it ended (`client_at`); what works for one without asking it looks after it (`children.all_there`).
+  - `progress.at` says what a long command is at, on stderr every 20 s.
     A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
     directory of their own (`place.ROOT`). `placer.cpp`: annealing on straight lines (`State`), then with each net laid on a coarse raster
     (`Laid`); parts that belong alike to like chips share one place in the chip's frame (`Units`), so copies are exact by construction.

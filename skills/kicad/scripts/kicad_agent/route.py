@@ -19,9 +19,9 @@ import subprocess
 import tempfile
 import time
 
-from . import session as sessions
+from . import progress, session as sessions
 from .calllog import timed
-from .children import end_with_us, start
+from .children import all_there, end, end_with_us, how, needed, start
 from .schematic import natural
 from .session import PCB, PREFIX, Problem
 
@@ -116,20 +116,21 @@ def new_plan(project, root=ROOT):
         fcntl.flock(f, fcntl.LOCK_EX)  # another agent makes one too
         f.seek(0)
         number = int(f.read() or 0) + 1
-        os.mkdir(f'{root}/{number}', 0o700)
         f.truncate(0)
         f.write(str(number))
     try:
         with end_with_us(lambda: shutil.rmtree(f'{root}/{number}', ignore_errors=True)):
+            os.mkdir(f'{root}/{number}', 0o700)
             yield number, f'{root}/{number}'
     except BaseException:
-        shutil.rmtree(f'{root}/{number}')
+        shutil.rmtree(f'{root}/{number}', ignore_errors=True)
         raise
 
 
 def copied(s, path):
     """Writes the open board as it is now, its settings and rules as a new project `path`. Returns KiCad's revision of it, which is never a
     later one than what was written"""
+    progress.at('copying the open board')
     s.pcb.api.save_as(path + '.kicad_pcb')
     revision = s.pcb.api.revision()  # saving a copy raises it, so it is asked for now, and the board read again after that
     with open(path + '.kicad_pcb', 'w') as f:
@@ -150,6 +151,7 @@ def rules_of(path):
 @contextlib.contextmanager
 def opened(project, d):
     """The Session of a KiCad without a window that has the project, a copy in `d`. Its settings are there too: the person's are left alone."""
+    progress.at('opening the copy in a KiCad of its own')
     os.makedirs(ROOT, 0o700, exist_ok=True)
     home, socket = f'{d}/settings', f'{ROOT}/agent-{os.getpid()}.sock'  # a socket's path must be short
     colors = f'{home}/{sessions.version()}/colors'
@@ -164,14 +166,14 @@ def opened(project, d):
         while not sessions.listens(socket):
             if process.poll() is not None:
                 with open(f'{d}/kicad.log') as log:
-                    raise Problem(f'the KiCad for the copy did not start: {log.read()[-500:]}')
+                    raise Problem(f'the KiCad for the copy did not start ({how(process)}): {log.read()[-500:]}')
             time.sleep(0.05)
-        client = sessions.client_at(socket)
+        client = sessions.client_at(socket, process=process, log=f'{d}/kicad.log')
         client.open_document(project + '.kicad_pcb', PCB)
         yield sessions.Session(project, socket, client)
     finally:
-        process.terminate()
-        process.wait()
+        needed.pop(process, None)
+        end(process)
         shutil.rmtree(home, ignore_errors=True)
 
 
@@ -392,6 +394,12 @@ def router(d, k, text, options, threads, seeds):
     threads = threads or max(1, len(os.sched_getaffinity(0)) // 2)
     seeds = min(seeds, threads)
     running, done, t0, until = {}, {}, time.time(), math.inf
+
+    def far():
+        with open(max(glob.glob(f'{glob.escape(d)}/router{k}.*.log'), key=os.path.getmtime)) as f:
+            last = f.read().strip().rpartition('\n')[2]
+        return f'{len(running)} of {seeds} tries at work, the last says "{last[:100]}"' if last else f'{len(running)} tries at work'
+    progress.at('searching', far)
     try:
         for seed in range(1, seeds + 1):
             with open(f'{d}/router{k}.{seed}.log', 'w') as log:
@@ -399,6 +407,7 @@ def router(d, k, text, options, threads, seeds):
                                                  stderr=log)
         while running and time.time() < until:
             time.sleep(0.05)
+            all_there()
             for seed, process in list(running.items()):
                 if process.poll() is not None:
                     del running[seed]
@@ -415,6 +424,7 @@ def router(d, k, text, options, threads, seeds):
         for process in running.values():
             process.kill()
             process.wait()
+    progress.at('laying what was found')
     os.replace(f'{d}/result{k}.{done[min(done)]}', f'{d}/result{k}')
     with open(f'{d}/result{k}') as f:
         return [line.split() for line in f]
@@ -422,6 +432,7 @@ def router(d, k, text, options, threads, seeds):
 
 def judged(board):
     """KiCad's markers by what they are about. Open lines are not among them: those are counted by `ratsnest`"""
+    progress.at('checking the rules')
     out = collections.defaultdict(list)
     for m in board.api.run_drc(report_all_track_errors=True, require_zones_filled=True):
         if not m.excluded and m.error_type != board_rules_pb2.DRCET_UNCONNECTED_ITEMS:
@@ -439,7 +450,7 @@ def plan(s, a, work=None):
         raise Problem('--inside goes with --area')
     matching([*a.nets, *a.may_move, *(a.single if work is lay_open else ())], {n.name for n in s.pcb.api.get_nets() if n.name})  # before anything is copied
     name, t0 = os.path.basename(s.project), time.time()
-    with new_plan(s.project) as (number, d):
+    with progress.told(a.command, 'copying the open board'), new_plan(s.project) as (number, d):
         copy = f'{d}/{name}'
         revision = copied(s, copy)
         read_only = s.pcb.read_only()
@@ -1286,6 +1297,7 @@ def what_is_new(api, new, missing):
 
 def picture(c, new, left, names, box, out):
     """Writes OUT.png and returns what it shows, in words"""
+    progress.at('drawing the picture')
     ends = drawn(c, new, left, names, out)
     shown, scale = cut(out + '.pdf', box or widened([(*p, *p) for p in ends], 3) if ends else None, 1600, out + '.png')
     os.remove(out + '.pdf')

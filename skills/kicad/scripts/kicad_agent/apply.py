@@ -20,6 +20,7 @@ from kipy.proto.board import board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as ec
 from kipy.proto.common.types.base_types_pb2 import KIID
 
+from . import progress
 from .boardio import ratsnest, refill
 from .children import end_with_us
 from .facts import names as some, violations
@@ -58,7 +59,7 @@ def apply(s, number, anyway=False):
     message = f'Route {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
     step, seconds, base = KIID(value=str(uuid.uuid4())), plan['seconds'], counted(plan['wrong'][0])
 
-    with end_with_us():
+    with progress.told('route --apply', 'looking whether the plan still fits'), end_with_us():
         revision = api.revision() if rules_of(s.project) == plan['rules'] else ''
         for _ in range(TRIES):
             if revision != plan['revision']:
@@ -70,7 +71,11 @@ def apply(s, number, anyway=False):
             if standstill(seconds) > LONG:
                 print(f'(KiCad will stand still for some {standstill(seconds):.0f} s)', flush=True)
             t = time.time()
-            answer = sent(api, plan, old, new, message, step, revision)
+            progress.at('laying the plan on the open board')
+            with s.steps.under_way(s.pcb, step.value, message):
+                answer = sent(api, plan, old, new, message, step, revision)
+                if answer.changed:
+                    s.steps.add(s.pcb, step.value, message)
             seconds = time.time() - t
             if answer.status != ec.AES_DOCUMENT_CHANGED:
                 break
@@ -80,8 +85,6 @@ def apply(s, number, anyway=False):
                           'at work there, ask them to pause for a moment, or try later')
         if why := refusal(answer):
             raise Problem(f'nothing done: {why}')
-        if answer.changed:
-            s.steps.add(s.pcb, step.value, message)
         print(f'plan {number} is on the board, in {seconds:.1f} s: {len(plan["new"])} tracks and vias new, {len(plan["removed"])} taken up' +
               ('' if s.headless else f'. One undo step, {message!r}: `kc undo` takes it back'), flush=True)  # now: the check may fail
         if answer.zones_stale:

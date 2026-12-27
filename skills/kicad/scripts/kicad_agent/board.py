@@ -28,10 +28,10 @@ from kipy.proto.common.types.library_types_pb2 import LibraryType
 from . import calllog
 from .boardio import flat, hull
 from .boardsetup import Setup
-from .children import end_with_us, start
+from .children import end_with_us, how, start, tidied, unbroken
 from .fills import LONG, Fills
 from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key, text_targets, vec
-from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
+from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens
 
 F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
 OTHER = {'front': 'back', 'back': 'front'}
@@ -143,9 +143,9 @@ def opened_aside(path, d):
         while not listens(f'{d}/sock'):
             if process.poll() is not None:
                 with open(f'{d}/log') as log:
-                    raise Problem(f'the KiCad to try the fill in did not start: {log.read()[-500:]}')
+                    raise Problem(f'the KiCad to try the fill in did not start ({how(process)}): {log.read()[-500:]}')
             time.sleep(0.05)
-        client = client_at(f'{d}/sock')
+        client = client_at(f'{d}/sock', process=process, log=f'{d}/log')
         client.open_document(path, PCB)
         yield client.get_board()
     finally:
@@ -386,7 +386,8 @@ class Board(Setup, Document):
             return False
         self.writable()
         step = str(uuid.uuid4())
-        _, basis = self.fills.after(lambda: self.api.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG, commit_id=KIID(value=step)), step)
+        with self.session.steps.under_way(self, step, 'Fill Zone(s)', join):
+            _, basis = self.fills.after(lambda: self.api.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG, commit_id=KIID(value=step)), step)
         if not self.session.headless and step not in [c.id.value for c in self.api.get_unsaved_changes().changes]:
             raise Busy('the person cancelled the fill')
         self.fills.note(basis)
@@ -491,7 +492,8 @@ class Board(Setup, Document):
         settings.dry_run = dry_run
         settings.delete_extra_footprints = settings.update_footprints = settings.update_fields = True
         settings.transfer_groups = not keep
-        result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
+        with tidied(lambda: os.write(2, b'kc: KiCad was at the update of the board and may still make it: `kc status` tells\n')):
+            result = self.session.client.update_board_from_schematic(settings, self.api.document, self.session.sch.api.document)
         lines = [l for l in dict.fromkeys(result.report.splitlines()) if l.strip() and not l.startswith(('Processing', 'Total'))]
         attributes, regrouped = {}, []  # (came on, name): references; references
         errors = result.error_count
