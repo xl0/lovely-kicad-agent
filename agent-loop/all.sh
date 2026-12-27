@@ -52,7 +52,7 @@ if [ $here = 0 ]; then
   put /r/kicad tree "$main/kicad" "${tree[@]}"; put /src tree "$source" "${tree[@]}"
   put /r/kicad-python kipy "$main/kicad-python" kipy; put "$prefix" build "$build"; put "$libraries" libraries "$libraries"
   put /usr/local/bin/claude claude "$(dirname "$claude")" "$(basename "$claude")"   # for ide; its API is a mock
-  args=(--shm-size 1g --user '$(id -u):$(id -g)' -e HOME=/tmp/home -e LANG=C.UTF-8
+  args=(--shm-size 1g --user '$(id -u):$(id -g)' -e HOME=/tmp/home -e LANG=C.UTF-8 -e PYTHONPYCACHEPREFIX=/dev/shm/pyc  # all it runs lies read-only: else each `kc` compiles its modules, 0.5 s
     -e KICAD_AGENT_PREFIX=$prefix -e build=$prefix -e source=/src -e logs=/logs -e python=/r/skills/kicad/.venv/bin/python "${mounts[@]}")
   # A part for each check, test or scenario; those of which one's name is in another's go together, as --only takes parts of names
   python3 -I - "$tests" "$files" "$only" "$main/kicad/demos" > "$tests.parts" <<'EOF' || exit 1
