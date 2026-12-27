@@ -20,6 +20,7 @@ A plan that leaves lines open which are joined now is refused too, by name; `--a
     kc route --all --seconds 120          # all that is open
     kc route SDA SCL --again              # take up what they have and lay it anew; locked and grouped tracks stay;
                                           # what finds no way again is left as it was ("NO BETTER WAY")
+    kc route --at J1 --again --leave 20,30,35,60 'USB_*'     # but not what reaches into this box, nor these nets: a fan-out laid by hand
     kc route CLK --may-move 'GPIO*'       # these may be laid another way if CLK needs the room; none of them comes out of it torn
     kc route --all --pairs                # differential pairs too, side by side
     kc route --plans                      # they go after a day; --drop N, or all
@@ -40,6 +41,8 @@ or assertions: the answer names those rules, and the rule check on the copy find
     --cost In2.Cu=3 via=2                 # so many times dearer than usual
     --prefer F.Cu=h B.Cu=v                # most tracks this way
     --planes In1.Cu,In2.Cu                # no tracks there; `none`: tracks everywhere
+    --keep-off 80,50,95,60 10,10,30,20:In2.Cu     # no new tracks or vias in these boxes, or only not on this layer (no via there either: it goes
+                                          # through all). No keep-out zone needed for it: the board gets none
 
 On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole: about half the tracks there, some more vias.
 Without `--planes` planes get no tracks: inner layers that the board declares as such, or that zones fill for more than half of the board, whatever their type.
@@ -84,6 +87,8 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
 
 - `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.
   "no way through, even across the other new lines": something fixed is in the way, more time won't help.
+- `that no plan of the last day has laid`: with `--again`, how much of what goes was laid by a hand, or is older. Work of the person's hands is worth
+  more than a plan's: ask, or spare it with `--leave`. KiCad does not know who laid a track, so nothing is spared by itself but what is locked or grouped.
 - `U22 has 7 of the 9 open lines`: that part stands badly for its lines. Ask whether it may move, before you open a plane or give more time.
 - `CUTS INTO THE PLANE of GND`: how much track lies in a plane you have opened, the longest slot and where, and whether the plane falls into pieces. Show the person.
 - `it would have cost X a line that is joined now`: with `--may-move`, X found no way back, so it stays as it was, and what stood in its room went back.
