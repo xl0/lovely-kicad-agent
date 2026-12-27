@@ -1815,6 +1815,7 @@ def headless(out):
         run.kc('py', stdin=BY_NAME.replace('PATTERN', '/PC-*').replace('CLASS', 'POWER'))
         r = run.kc('py', stdin="with sch.edit('Two') as e:\n    e.rename_net('PC-DATA-OUT', 'A7')\n    e.rename_net('PC-CLOCK-OUT', 'A6')")
         run.check('nets that leave a class together are told in one line', r.count('net class lost') == 1 and '/PC-CLOCK-OUT, /PC-DATA-OUT (2 nets) are /A6, /A7 now' in r, r)
+        run.check('and the second rename of a block does not name the first one\'s net as brought along', 'with it, on the other use' not in r, r)
         run.kc('py', stdin="with sch.edit('Back') as e:\n    e.rename_net('A7', 'PC-DATA-OUT')\n    e.rename_net('A6', 'PC-CLOCK-OUT')")
         run.kc('py', stdin=BY_NAME.replace('PATTERN', '/PC-*').replace('CLASS', ''))
         run.kc('py', stdin=UNLOOSE)

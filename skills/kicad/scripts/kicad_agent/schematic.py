@@ -1070,11 +1070,12 @@ class SchematicEdit(Edit):
                     self.update(i, scope)
         if not count:
             raise Problem(f'no label spells {base!r}: the net has its name from a power symbol or a pin. Place another symbol, or a label')
-        self.renamed.update({n: n[:len(n) - len(base)] + new for (_, key), n in nets.items() if key in done and n.split('/')[-1] == base})
+        along = {n: n[:len(n) - len(base)] + new for (_, key), n in nets.items() if key in done and n.split('/')[-1] == base}
+        self.renamed.update(along)
         for n in self.renamed.values():
             if n in nets.values():
                 raise Problem(f'there is a net {n} already: the two would become one')
-        others = ' '.join(n for o, n in self.renamed.items() if o != full)
+        others = ' '.join(n for o, n in along.items() if o != full)  # not what the block renamed before
         self.changes.append(f'net {full} renamed to {self.renamed[full]}: {count} label{"s" if count > 1 else ""} and sheet pins' +
                             (f'; with it, on the other use of the sheet: {others}' if others else '') + (f'; other labels on it stay: {" ".join(sorted(kept))}' if kept else ''))
 
