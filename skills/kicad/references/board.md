@@ -69,7 +69,10 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
 `kc sync` is "Update PCB from Schematic" with both documents as they are open; nothing needs saving. It names the new parts,
 which KiCad drops beside the board: place them. Footprints whose symbol is gone are removed: see `kc sync --dry` first. Parts
 are matched by their link to the symbol; `--by-reference` for boards that lost it. Where a footprint would go and one of the same reference
-and footprint would come, `kc sync` changes nothing and says so; `--anew` if they are meant to be other parts. It tells in full what is changed on parts that were
+and footprint would come, `kc sync` changes nothing and says so; `--anew` if they are meant to be other parts. So too where the
+board's footprint of a part is marked 'not in schematic' and a second one would come: take the mark off it.
+Fields, groups and the attributes 'exclude from position files / BOM / simulation' and 'do not place' come from the schematic, over what
+the board has: `--dry` names the parts; `--keep` leaves them their groups and these attributes. It tells in full what is changed on parts that were
 there (a footprint field, a group, ...) and counts what is routine (fields and pins of new parts, sheet names and unit metadata): `--verbose` lists all. It also names the parts whose footprint
 is not as in their library any more (pads, number of shapes, 3D models): `sync` leaves those as they are, `kc update` (below) exchanges them.
 Copper goes to another net with its pads; if some is left without a net, `sync` warns.

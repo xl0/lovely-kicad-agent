@@ -696,6 +696,18 @@ with pcb.edit('Link') as e:
     part.item.proto.symbol_path.path[-1].value = '00000000-0000-0000-0000-000000000001'
     e.update(part.item)
 '''
+# what a sync takes from the board: an attribute the symbol hasn't, a group the schematic hasn't
+OWN_OF_BOARD = '''
+from kipy.board_types import Group
+with pcb.edit('Of the board') as e:
+    p = pcb.part('R5'); p.item.attributes.exclude_from_position_files = True; e.update(p.item)
+group = Group(); group.proto.name = 'resistors'
+for ref in ('R5', 'R6'):
+    group.proto.items.add().value = pcb.part(ref).item.id.value
+commit = pcb.api.begin_commit(); pcb.api.create_items(group); pcb.api.push_commit(commit, 'group')
+'''
+BOARD_HAS = "print(pcb.part('R5').item.attributes.exclude_from_position_files, [len(g.proto.items) for g in pcb.api.get_groups() if g.name == 'resistors'])"
+MARK = "with pcb.edit('Mark') as e: p = pcb.part('R5'); p.item.attributes.not_in_schematic = {}; e.update(p.item)"
 BAD_FOOTPRINT = '''
 with sch.edit('A footprint nobody has', sheet=1) as e:
     r = e.place('Device:R', at=(254, 177.8), value='1K', footprint='NoSuchLibrary:R_0603')
@@ -1748,6 +1760,21 @@ def headless(out):
         run.says('a footprint that lost its symbol is not thrown away and added anew unasked', r, 'nothing changed', 'R5', '--by-reference', '--anew')
         run.says('by reference it is linked again', run.kc('sync', '--by-reference'), 'R5')
         run.check('and stays so', 'LINK LOST' not in (r := run.kc('sync', '--dry')) and 'R5' not in r, r)
+        run.kc('py', stdin=MARK.format(True))
+        r = run.kc('sync', code=1)
+        run.says('a part marked not in schematic is not doubled unasked', r, 'nothing changed', "MARKED 'NOT IN SCHEMATIC': R5", "p = pcb.part('R5')", '--anew')
+        run.says('and a dry sync says it first', run.kc('sync', '--dry').splitlines()[0], "MARKED 'NOT IN SCHEMATIC': R5")
+        run.kc('py', stdin=MARK.format(False))
+        run.kc('py', stdin=OWN_OF_BOARD)
+        r = run.kc('sync', '--dry')
+        run.says('what a sync takes from the board is told by part', r, "'exclude from position files' would come off R5",
+                 'R5 R6 would leave their groups', '`kc sync --keep`')
+        r = run.kc('sync', '--keep')
+        run.says('which can be kept', r, "kept as on the board: 'exclude from position files' is on R5", '`kc undo` twice')
+        run.check('and is', run.kc('py', stdin=BOARD_HAS) == 'True [2]', run.kc('py', stdin=BOARD_HAS))
+        r = run.kc('sync')
+        run.says('else it goes, and that is said', r, "'exclude from position files' came off R5", 'R5 R6 left their groups', '1 group of the board is gone')
+        run.check('and has', run.kc('py', stdin=BOARD_HAS) == 'False []', run.kc('py', stdin=BOARD_HAS))
         run.kc('py', stdin=ORDER_NUMBER)
         r = run.kc('export', 'gerbers', 'pos', 'bom', 'pdf', '-o', f'{out}/hand')
         drill = text(f'{out}/hand/gerbers/pic_programmer-PTH.drl')

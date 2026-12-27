@@ -77,6 +77,7 @@ command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do i
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}),
         ('--verbose', {**FLAG, 'help': 'every line KiCad reports, also those about the new parts'}),
+        ('--keep', {**FLAG, 'help': "parts that are there keep the board's groups and attributes (position files, BOM, do not place), not the symbols'"}),
         ('--anew', {**FLAG, 'help': 'delete and add anew footprints of the same reference and footprint, not refuse'}))
 command('update', 'bring placed symbols and footprints up to the version in their libraries; without parts and --all only tell which differ',
         ('parts', {'nargs': '*', 'help': "U1 'C*': all units, symbol and footprint"}), ('--all', {**FLAG, 'help': 'update every part that differs from its library: this changes the documents (--dry only tells)'}),
@@ -298,7 +299,7 @@ def run(a):
     elif a.command == 'refill':
         print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
-        changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose, a.anew)
+        changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose, a.anew, a.keep)
         print('\n'.join(changes) or 'the board has it all already')
         if stale := s.pcb.differing():
             print(f'their footprints differ from the library now, which this leaves as they are: {facts.names(stale)}. `kc update --footprints` tells how')
