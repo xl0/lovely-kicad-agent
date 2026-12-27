@@ -414,14 +414,27 @@ def net_classes_left(project, before, after):
         """{class: the pattern that gives it}"""
         return {r.netclass: r.pattern for r in rules.pattern_assignments if matches(r.pattern, name)}
 
-    lines = []
-    for old, found in sorted(moves.items()):
+    lost_by = {}  # what is lost and what is left: [(old name, new name)]
+    for old, found in sorted(moves.items(), key=lambda i: natural(i[0])):
         new = found.most_common(1)[0][0]
         had = classes(old)
         has = {*classes(new), *(c for a in rules.assignments if a.net == new for c in a.netclasses)}  # assignments: from labels
         if lost := sorted(had.keys() - has):
-            lines.append(f'net class lost: {old} is {new} now and has left ' + ', '.join(f'{c} (the pattern {had[c]!r} does not hold for the new name)' for c in lost) +
-                         f', it has {", ".join(sorted(has)) or "Default"}. A pattern {new!r} would keep it (references/board.md, "Net classes")')
+            lost_by.setdefault((tuple((c, had[c]) for c in lost), tuple(sorted(has))), []).append((old, new))
+    lines = []
+    for (lost, has), nets in lost_by.items():
+        (old, new), more = nets[0], len(nets) - 1
+        olds, news = (', '.join(names[:3]) + ' ...' * (len(names) > 3) for names in zip(*nets))
+        keep = f'A pattern {new!r} would keep it'
+        if more:
+            # one pattern for all, where each new name is the old one with the same in front, as '/' from a sheet
+            front = new.removesuffix(old)
+            wider = [front + pattern for _, pattern in lost]
+            one = all(n == front + o and all(matches(w, n) for w in wider) for o, n in nets)
+            keep = ('The pattern' + 's' * (len(wider) > 1) + f' {", ".join(map(repr, wider))} would keep them') if one else 'Patterns for the new names would keep them'
+        lines.append(f'net class lost: {olds}{f" ({len(nets)} nets) are" if more else " is"} {news} now and {"have" if more else "has"} left ' +
+                     ', '.join(f'{c} (the pattern {pattern!r} does not hold for the new name{"s" * bool(more)})' for c, pattern in lost) +
+                     f', {"they have" if more else "it has"} {", ".join(has) or "Default"}. {keep} (references/board.md, "Net classes")')
     return lines
 
 
