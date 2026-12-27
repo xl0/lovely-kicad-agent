@@ -2,11 +2,13 @@
 undo step."""
 import collections
 import fnmatch
+import os
 import re
 import shlex
 
 from kipy.proto.board import board_commands_pb2 as board_commands
 from kipy.proto.common.commands import library_commands_pb2 as library
+from kipy.proto.common.types.enums_pb2 import PathType
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 from kipy.proto.schematic import schematic_editing_pb2 as schematic_commands
 
@@ -49,8 +51,8 @@ def update(session, patterns, every=False, symbols=True, footprints=True, dry=Fa
         request, answer_type = (symbol_request, schematic_commands.UpdateSymbolsFromLibraryResponse) if kind == 'symbol' else \
             (footprint_request, board_commands.UpdateFootprintsFromLibraryResponse)
 
-        def ask(ids, dry_run):
-            r = request(ids, fields, texts, attributes, overrides, keep_models)
+        def ask(ids, dry_run, keep=keep_models):
+            r = request(ids, fields, texts, attributes, overrides, keep)
             r.header.document.CopyFrom(document.api._doc)
             r.dry_run = dry_run
             if kind == 'symbol':
@@ -72,16 +74,28 @@ def update(session, patterns, every=False, symbols=True, footprints=True, dry=Fa
         others = [r for r in results if r.status not in (library.LUS_UPDATED, library.LUS_UNCHANGED)]
         good &= not others and (dry or not held)
 
+        ids = [r.symbol if kind == 'symbol' else r.footprint for r in news]
+        # Footprints whose library names a 3D model that is not there: with the old one there, they keep it
+        kept, warnings = [], []
+        if kind == 'footprint' and not keep_models:
+            updated = {i.value for i in ids}
+            kept, warnings = missing_models(session, document, [p for p in parts[kind] if p.item.id.value in updated], dry)
+
         if news and not dry:
             def told(response, kind=kind):
                 done = answer_type.FromString(response.value)
-                edit.changes += described(kind, [r for r in (done.symbols if kind == 'symbol' else done.footprints) if r.status == library.LUS_UPDATED])
-            ids = [r.symbol if kind == 'symbol' else r.footprint for r in news]
-            with document.edit(f'Update {" ".join(refs(news)) if len(refs(news)) < 4 else count(news, kind)} from library') as edit:
-                edit.then(ask(ids, False), told=told)
+                if done := [r for r in (done.symbols if kind == 'symbol' else done.footprints) if r.status == library.LUS_UPDATED]:
+                    edit.changes.append(f'CHANGED, this was no dry run: {count(done, kind)} as in the library now (`kc undo` takes it back)')
+                    edit.changes += described(kind, done)
+            # in the past tense, and said again below: whoever took this for a list of what would change is to see that it has
+            with document.edit(f'Updated {" ".join(refs(news)) if len(refs(news)) < 4 else count(news, kind)} from library') as edit:
+                edit.changes += warnings
+                for keep, group in (keep_models, [i for i in ids if i.value not in kept]), (True, [i for i in ids if i.value in kept]):
+                    if group:
+                        edit.then(ask(group, False, keep), told=told)
         elif news:
             lines.append(f'{document.name}: {count(news, kind)} would be updated')
-            lines += ['  ' + l for l in described(kind, news)]
+            lines += ['  ' + l for l in described(kind, news)] + warnings
         elif not others and not held:
             lines.append(f'{document.name}: ' + ('they are' if patterns else 'all symbols are' if kind == 'symbol' else 'all footprints are') + ' as in their libraries')
         if held:
@@ -111,6 +125,39 @@ def update(session, patterns, every=False, symbols=True, footprints=True, dry=Fa
     if dry and not (patterns or every) and any(' would ' in l for l in lines):
         lines.append('nothing was changed: name parts, or --all')
     return lines, good
+
+
+def missing_models(session, document, parts, dry):
+    """What an update of these footprints would do to their 3D models where the library names a file that is not there: (ids of those that
+    keep the models they have, as those files are there; lines that say it)."""
+    stock = session.client.get_paths()[PathType.PATH_STOCK_3DMODELS]
+    folder = os.path.dirname(document.session.project)
+
+    def there(model):
+        if model.filename.startswith('kicad-embed:'):
+            return True
+        path = document.api.expand_text_variables(model.filename, expand_env_vars=True)
+        stem, ext = os.path.splitext(path)
+        # for a .wrl that is not there KiCad shows the STEP file of that name: the stock libraries have no others
+        names = [path, *(stem + e for e in ('.step', '.stp', '.stpz') if ext.lower() in ('.wrl', '.wrz'))]
+        return any(os.path.exists(os.path.join(base, n)) for base in (folder, stock) for n in names)  # an absolute path stays itself
+
+    found, library_models = {}, {}
+    for p in parts:
+        if p.lib not in library_models:
+            library_models[p.lib] = session.client.get_library_footprint(p.lib, document.api._doc).models
+        have = p.item.definition.models
+        gone = [m.filename for m in library_models[p.lib] if not there(m) and m.filename not in [h.filename for h in have]]
+        if gone:
+            found.setdefault((tuple(gone), any(map(there, have))), []).append(p)
+    kept, lines = set(), []
+    for (gone, old), group in found.items():
+        names = facts.names(sorted((p.ref for p in group), key=natural))
+        kept |= {p.item.id.value for p in group} if old else set()
+        lines.append(f'WARNING: the library\'s 3D model of {names} is not there: {", ".join(gone)}. ' +
+                     (f'The old one {"would be" if dry else "is"} kept' if old else
+                      f'There {"would be" if dry else "is"} none to see: the old one is not there either, or there was none'))
+    return kept, lines
 
 
 def refs(results):

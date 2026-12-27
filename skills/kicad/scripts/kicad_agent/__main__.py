@@ -79,7 +79,7 @@ command('sync', 'update the board from the schematic, both as they are open', ('
         ('--verbose', {**FLAG, 'help': 'every line KiCad reports, also those about the new parts'}),
         ('--anew', {**FLAG, 'help': 'delete and add anew footprints of the same reference and footprint, not refuse'}))
 command('update', 'bring placed symbols and footprints up to the version in their libraries; without parts and --all only tell which differ',
-        ('parts', {'nargs': '*', 'help': "U1 'C*': all units, symbol and footprint"}), ('--all', {**FLAG, 'help': 'every part that differs from its library'}),
+        ('parts', {'nargs': '*', 'help': "U1 'C*': all units, symbol and footprint"}), ('--all', {**FLAG, 'help': 'update every part that differs from its library: this changes the documents (--dry only tells)'}),
         ('--symbols', {**FLAG, 'help': 'only in the schematic'}), ('--footprints', {**FLAG, 'help': 'only on the board'}),
         ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--fields', {'nargs': '+', 'default': [], 'metavar': 'FIELD', 'help': "take the library's text for these even if it was changed here: Footprint Datasheet Value"}),

@@ -473,6 +473,15 @@ with sch.edit('A free text') as e: e.text(words, words='other words', size=2, by
 with sch.edit('Gone') as e: e.text('other words', remove=True)
 print('sheet texts', 'other words' in [t.value for t in sch.api.get_text()])
 '''
+# the library's footprint of a part gets a 3D model whose file is not there
+MODEL_GONE = '''
+from kipy.board_types import Footprint3DModel
+fp = session.client.get_library_footprint(pcb.part('REF').lib, pcb.api._doc)
+model = Footprint3DModel()
+model.filename = '${KIPRJMOD}/gone.step'
+fp.add_item(model)
+session.client.save_library_footprint(fp)
+'''
 RULES = '''
 from kipy.project_types import NetClassAssignments, NetClassPatternAssignment
 project = pcb.api.get_project()
@@ -798,8 +807,8 @@ def steps(run, step):
     new_lines = [l for l in synced[0].splitlines() if re.match(r'(Connected|Changed|Updated|Reconnected) (REF\*\* \w+ \w+ to )?(C8|R22)\b|Added net', l)]
     run.check('and no line of KiCad about a new part or net is left, whatever its wording', not new_lines and re.search(r'\d new nets: .*NEWNET', synced[0]), synced[0])
     step('place', 'PCB', lambda: says('place it', kc('py', stdin=PLACE), 'C8 to 173,112'))
-    step('update', 'PCB', lambda: says('a footprint as in the library', kc('update', 'Q1', '--footprints'), 'Update Q1 from library', '3D models: '))
-    step('update symbols', 'Schematic', lambda: says('a symbol, its texts too', kc('update', 'R1', '--symbols', '--texts'), 'Update R1 from library', "Text of 'Datasheet' placed"))
+    step('update', 'PCB', lambda: says('a footprint as in the library', kc('update', 'Q1', '--footprints'), 'Updated Q1 from library', '3D models: '))
+    step('update symbols', 'Schematic', lambda: says('a symbol, its texts too', kc('update', 'R1', '--symbols', '--texts'), 'Updated R1 from library', "Text of 'Datasheet' placed"))
     r = kc('drc', code=None)
     says('design rules see the open pads', r, 'unconnected_items', 'C8.2 [GND]')
     run.check('and both ends of the missing line', re.search(r'unconnected_items: .*C8\.2 \[GND\].* at [\d.]+,[\d.]+ to (about )?[\d.]+,[\d.]+', r), r)
@@ -1825,8 +1834,11 @@ def headless(out):
         run.says('footprints that differ from the library are named', run.kc('sync', code=None), 'differ from the library now', ref)
         r = run.kc('update', '--footprints')
         run.says('and what an update would change', r, 'would be updated', f'mine:R_DRILL_1.2  {ref}\n    Pad 1 drill size differs', 'nothing was changed: name parts, or --all')
-        run.says('updated by name', run.kc('update', ref), f'board: Update {ref} from library')
+        run.says('updated by name', run.kc('update', ref), f'board: Updated {ref} from library')
         run.check('it is as in the library then', ref not in (r := run.kc('sync', code=None) + run.kc('update')), r)
+        run.kc('py', stdin=MODEL_GONE.replace('REF', ref))
+        run.says('a 3D model that the library names and that is not there is told before', run.kc('update', ref, '--dry'), 'WARNING', 'gone.step')
+        run.says('and at the update, which says it has changed things or keeps what was', run.kc('update', ref), 'WARNING', 'gone.step')
         run.says('a part that is not there', run.kc('update', 'R1', 'R999', code=1), 'no part R999: nothing done')
         lock = f"p = pcb.part({ref!r})\np.item.locked = {{}}\npcb.api.update_items([p.item])"
         run.kc('py', stdin=lock.format(True))

@@ -88,6 +88,9 @@ works as before; `kc update REF` mends the spelling.
                                      # A locked part only by its own name, not for a `*`
     kc update --all --footprints     # all that differ, but for locked parts; or --symbols
 
+Parts or `--all` without `--dry` change the documents. Where the library names a 3D model whose file is not there, both say so, and a part
+whose old model is there keeps its models.
+
 - What the person has of their own stays: references, values, places, nets, variants, texts on the board, and a symbol's field whose text was
   changed on the sheet (it says "keeps its Footprint"). `--fields Footprint Datasheet` takes the library's all the same, `--texts` its places and
   sizes of texts, `--attributes` DNP, not in BOM and the like, `--overrides` a footprint's clearance, mask, paste and thermal settings.
