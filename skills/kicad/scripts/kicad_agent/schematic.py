@@ -9,6 +9,7 @@ import uuid
 from kipy.errors import ApiError
 from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType, PageOrientation, PageSize
+from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetSymbol)
@@ -26,6 +27,11 @@ PAGES = {getattr(PageSize, f'PS_{name}'): size for name, size in dict(  # landsc
 SPIN = {(-1, 0): st.SLSS_LEFT, (1, 0): st.SLSS_RIGHT, (0, -1): st.SLSS_UP, (0, 1): st.SLSS_BOTTOM}
 
 APART = 'move and remove in blocks of their own; `kc undo` takes back both, if one `kc py` made them'  # what hangs loose is found before a move
+
+
+# What is not taken for a new field's name: arguments of one call given to another, or meant for one
+NO_FIELD = {'angle', 'rotation', 'mirror', 'at', 'to', 'by', 'pin', 'unit', 'ref', 'reference', 'new_ref', 'lib', 'position', 'orientation', 'sheet', 'variant', 'dnp', 'in_bom',
+            'on_board', 'in_pos_files', 'datasheet', 'description'}
 
 
 def mm(v):
@@ -444,6 +450,7 @@ class SchematicEdit(Edit):
 
     def __init__(self, document, message, sheet=None):
         super().__init__(document, message)
+        self._scopes = {}
         self.sheet = document.sheet(sheet) if sheet is not None or len(document.sheets()) == 1 else None
         self._parts = {(p.ref, p.unit): p for p in document.parts(power=True)}
         self._before = self._pin_nets()
@@ -459,6 +466,17 @@ class SchematicEdit(Edit):
     def _pin_nets(self):
         return {str(p): n for n, pins in self.document.net_pins().items() for p in pins}
 
+    def at_sheet(self, sheet):
+        """`sch.api` of a sheet: one object for each, as a block's items go by it"""
+        return self._scopes.setdefault(sheet_key(sheet), self.document.api.for_sheet(sheet))
+
+    def _where(self, item):
+        """The scope of an item that none was named with: a symbol and a sheet's box know their sheet; else the block's, or without one the sheet in the editor"""
+        path = getattr(item.proto, 'path', None)
+        if path is not None and path.path and (sheet := next((s for *_, s in self.document.sheets() if s.path.proto.path == path.path), None)):
+            return self.at_sheet(sheet)
+        return self.scope if self.sheet is not None else None
+
     def _on(self, sheet):
         if self.sheet is None:
             self.sheet = sheet
@@ -471,7 +489,7 @@ class SchematicEdit(Edit):
         if self.sheet is None:
             self.sheet = self.document.sheet()
         if not hasattr(self, '_scope'):
-            self._scope = self.document.api.for_sheet(self.sheet)
+            self._scope = self.at_sheet(self.sheet)
         return self._scope
 
     def create(self, item, scope=None, say=True):
@@ -481,9 +499,15 @@ class SchematicEdit(Edit):
             item.page_number = next(n for n in map(str, itertools.count(1)) if n not in taken)
         return super().create(item, scope or (self.scope if self.sheet is not None else None), say)
 
+    def update(self, item, scope=None):
+        return super().update(item, scope or self._where(item))
+
+    def delete(self, item, scope=None):
+        super().delete(item, scope or self._where(item))
+
     def _scope_of(self, part):
         if isinstance(part, Part) and (self.sheet is None or sheet_key(part.sheet) != sheet_key(self.sheet)):
-            return self.document.api.for_sheet(part.sheet)
+            return self.at_sheet(part.sheet)
         return self.scope
 
     def _pin(self, name):
@@ -498,6 +522,9 @@ class SchematicEdit(Edit):
     def _part(self, ref):
         if isinstance(ref, Part):
             return ref
+        if isinstance(ref, SchematicSymbolInstance):  # as read from `scope`
+            sheet = next(s for *_, s in self.document.sheets() if s.path.proto.path == ref.proto.path.path)
+            return Part(self.document, sheet, ref)
         for (r, _), p in self._parts.items():
             if r == ref:
                 return p
@@ -520,9 +547,9 @@ class SchematicEdit(Edit):
                           '  '.join(f'{x * GRID:g},{y * GRID:g}' for x, y in near))
         return (round(p[0], 4), round(p[1], 4)), None
 
-    def place(self, lib, at, by=(0, 0), pin=None, ref=None, value=None, footprint=None, angle=0, mirror=None, unit=1, **fields):
+    def place(self, lib, at, by=(0, 0), pin=None, ref=None, value=None, footprint=None, angle=0, mirror=None, unit=1, dnp=None, in_bom=None, **fields):
         """Puts a library symbol on the sheet and returns its Part. `at`: a point, moved `by` (dx, dy); the symbol's
-        origin goes there, or its pin `pin`. `ref`: the next free one if left out. `mirror`: 'x' (upside down) or 'y'."""
+        origin goes there, or its pin `pin`. `ref`: the next free one if left out. `mirror`: 'x' (upside down) or 'y'. `dnp`, `in_bom`, fields: as in `set`."""
         (x, y), _ = self._point(at)
         library = self.document.session.library_item(lib)
         s = SchematicSymbolInstance()
@@ -534,6 +561,7 @@ class SchematicEdit(Edit):
         for f in ('reference', 'value', 'footprint', 'datasheet', 'description'):
             getattr(p, f'{f}_field').CopyFrom(getattr(library.proto, f'{f}_field'))
         p.attributes.CopyFrom(library.proto.attributes)
+        self._attributes(p, dnp, in_bom)
         s.transform.orientation = ANGLES[angle % 360]
         s.transform.mirror_x, s.transform.mirror_y = mirror == 'x', mirror == 'y'
         part = Part(self.document, self.sheet or self.document.sheet(), s)
@@ -569,8 +597,17 @@ class SchematicEdit(Edit):
         return f'{prefix}{n:0{4 if prefix.startswith("#") else 1}d}'
 
     @staticmethod
+    def _attributes(own, dnp, in_bom):
+        if dnp is not None:
+            own.attributes.do_not_populate = dnp
+        if in_bom is not None:
+            own.attributes.exclude_from_bill_of_materials = not in_bom
+
+    @staticmethod
     def _fields(part, fields):
         have = {f.name: f for f in part.item.user_fields}
+        if wrong := [name for name in fields if name not in have and name in NO_FIELD]:
+            raise Problem(f'nothing done: {", ".join(wrong)} is no argument here, and would have become a field of that name')
         for name, text in fields.items():
             if name not in have:
                 f = SchematicField()
@@ -677,10 +714,13 @@ class SchematicEdit(Edit):
         return p, out
 
     def power(self, net, at, stub=0, lib=None):
-        """A power symbol (`power:GND`, or `lib`) at a point, or at the end of a stub out of a pin. Ground stands upright
-        under its point, a supply above; at a pin that points sideways it lies that way. The words of a PWR_FLAG are hidden."""
+        """A power symbol at a point, or at the end of a stub out of a pin: that of the net's name in `power` or the project's libraries, else a stock
+        one that gets the name as its value; or `lib`. Ground stands upright under its point, a supply above; at a pin that points
+        sideways it lies that way. The words of a PWR_FLAG are hidden."""
         p, out = self._stub(at, stub)
-        lib = lib or f'power:{net}'
+        if not lib and ':' in net:
+            lib, net = net, net.partition(':')[2]
+        lib = lib or self._power_symbol(net)
         pins = self.document.session.library_item(lib).pins
         ground = bool(pins) and OUT.get(pins[0].orientation) == (0, -1)  # its body hangs below its pin
         angle = 0
@@ -692,6 +732,17 @@ class SchematicEdit(Edit):
         if lib.endswith(':PWR_FLAG'):  # its shape says it all, its words lie on the labels beside it
             part.item.value_field.visible = False
         return part
+
+    def _power_symbol(self, net):
+        client = self.document.session.client
+        own = [r.nickname for r in client.get_library_table(LibraryType.LT_SYMBOL, LibraryTableScope.LTS_PROJECT).rows if not r.disabled]
+        for nickname in ['power', *own]:
+            with contextlib.suppress(ApiError):
+                if client.get_library_symbol(f'{nickname}:{net}').proto.type in (st.SST_GLOBAL_POWER, st.SST_LOCAL_POWER):
+                    return f'{nickname}:{net}'
+        lib = 'power:GND' if re.search('GND|VSS|VEE', net, re.I) else 'power:VCC'
+        self.changes.append(f'  no power symbol {net} in the libraries: {lib} with that value, which names the net')
+        return lib
 
     def label(self, net, at, stub=2.54, kind='local'):
         """A label on a point, or at the end of a stub out of a pin. kind: 'local' (this sheet), 'global', 'hierarchical'."""
@@ -747,10 +798,7 @@ class SchematicEdit(Edit):
                 if new_ref is not None:
                     s.reference = new_ref
                 self._fields(p, fields)
-            if dnp is not None:
-                own.attributes.do_not_populate = dnp
-            if in_bom is not None:
-                own.attributes.exclude_from_bill_of_materials = not in_bom
+            self._attributes(own, dnp, in_bom)
             self.update(s, self.scope if sheet_key(p.sheet) == sheet_key(self.sheet) else self.document.api.for_sheet(p.sheet))
         self.changes.append(told if variant else '; design variant '.join([told, *part.variants()]))
         return part
@@ -827,7 +875,7 @@ class SchematicEdit(Edit):
         the person drags. Would that connect or part any pins, the edit is refused and says which; `nets=True` moves all the same, as
         to put a part into a wire. `wires=False` leaves the wires where they are."""
         from kipy.proto.schematic.schematic_editing_pb2 import MS_NETS_WOULD_CHANGE, MoveItemsResponse  # not in every KiCad's bindings
-        parts = [self._part(r) for r in ([refs] if isinstance(refs, (str, Part)) else refs)]
+        parts = [self._part(r) for r in ([refs] if isinstance(refs, (str, Part, SchematicSymbolInstance)) else refs)]
         for p in parts:
             self._on(p.sheet)
         if self._left:
@@ -870,7 +918,7 @@ class SchematicEdit(Edit):
             for w in what:
                 self.remove(w, stubs)
             return
-        if isinstance(what, (str, Part)):
+        if isinstance(what, (str, Part, SchematicSymbolInstance)):
             part = self._part(what)
             self._on(part.sheet)
             if self._moved:
@@ -1021,7 +1069,7 @@ class SchematicEdit(Edit):
                     on(name(k), name(o))
                 elif any(meet(body(k, 0.2), line) and end not in own for end, _, line in pins(o)):
                     on(name(k), f'the pins of {name(o)}')
-                elif any(meet(body(o, 0.2), line) for line in own.values()):
+                elif any(meet(body(o, 0.2), line) and end not in {e for e, *_ in pins(o)} for end, line in own.items()):
                     on(name(k), name(o), 'pins')
         for w in self._drawn:
             for k in bounds:

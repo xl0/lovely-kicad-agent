@@ -4,9 +4,9 @@ A point is `'U2.1'` or `'U2.VDD'` (a pin), a pin object, or `(x, y)` in mm. Pins
 One block works on one sheet: `sheet=` (page number, name or path; refused if several have it), else that of the first pin or part it mentions.
 
     with sch.edit('What it does', sheet=2) as e:
-        p = e.place('Device:R', at='U2.3', by=(7.62, 0), pin=1, angle=90, value='10k', footprint='...', LCSC='C25804')
+        p = e.place('Device:R', at='U2.3', by=(7.62, 0), pin=1, angle=90, value='10k', footprint='...', LCSC='C25804')     # also dnp=, in_bom=
         e.wire('U2.3', p.pin(1))               # KiCad finds the way; more pins: joined in a row
-        e.power('+3V3', p.pin(2))              # a power symbol; stub=2.54 puts it at the end of a wire
+        e.power('+3V3', p.pin(2))              # a power symbol; stub=2.54 puts it at the end of a wire; any name, below
         e.label('SDA', 'U2.4', stub=5.08)      # kind='global' or 'hierarchical'; default local
         e.no_connect('U2.7')
         e.set('R3', value='4.7k', LCSC='...')  # also footprint=, dnp=, in_bom=, new_ref=; of one design variant: variant='Lite'
@@ -21,6 +21,9 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
 - `move` takes the wires along, not the power symbols (name them too), and leaves all connections as they are. If the new place
   would connect or part something, nothing is done and it tells what: try another place. `nets=True` does it all the same, as to
   drop a two-pin part into a wire. `wires=False` leaves the wires behind.
+- `power` takes the symbol of that name from `power:`, else from the project's libraries; if there is none, a stock one that gets the name as its
+  value, which names the net. The report says which. Another one: `e.power('mine:VDDA', pin)`, or `lib='power:VBUS'`.
+- `move`, `remove` and `update` also take symbols, wires and boxes of sheets as read from `e.scope` or `sch.api`.
 - `remove` leaves the part's wires, and lists what of them, labels and power symbols now serves nothing: `stubs=True` takes
   that along. Also for a list, or items from `e.scope.get_labels()` and `get_lines()`.
 - Find symbols with `kc lib LM358` (part of the name) or a glob, `kc lib 'Device:C*'` (with a library: much faster), and see

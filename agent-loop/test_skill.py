@@ -112,6 +112,28 @@ with sch.edit('LED', sheet=1) as e:
     e.power('GND', d.pin(1))
 print('parts', r.ref, d.ref, f.ref)
 '''
+OBJECTS = '''
+from kicad_agent.schematic import mm, vec
+other = next(p for p in sch.parts(sheet=2) if p.ref.startswith('C'))
+gnd = [i for i in sch.api.for_sheet(sch.sheet(1)).get_symbols() if i.reference.startswith('#') and i.value == 'GND'][:2]
+box = sch.api.for_sheet(sch.sheet(1)).get_sheet_symbols()[0]
+was, size = mm(gnd[0].position), mm(box.size)
+other.item.value, box.size = '47p', vec((size[0], size[1] + 2.54))
+with sch.edit('Items as they were read') as e:
+    e.update(other.item)  # each on its own sheet, whichever is shown
+    e.update(box)
+    e.move(gnd[0], by=(0, 2.54), nets=True)
+with sch.edit('Out') as e: e.remove(gnd[1])
+now = {i.id.value: i for i in sch.api.for_sheet(sch.sheet(1)).get_items()}
+assert sch.part(other.ref).value == '47p' and mm(now[box.id.value].size) == (size[0], round(size[1] + 2.54, 4))
+assert mm(now[gnd[0].id.value].position) == (was[0], round(was[1] + 2.54, 4)) and gnd[1].id.value not in now
+with sch.edit('Not in the BOM', sheet=1) as e:
+    p = e.place('Device:R', at=(200.66, 250.19), in_bom=False, dnp=True)
+    e.power('+0V9', p.pin(1))
+    e.power('AGND2', p.pin(2))
+p = sch.part(p.ref)
+print('BOM', p.item.proto.attributes.exclude_from_bill_of_materials, p.item.proto.attributes.do_not_populate, p.fields(), p.pin(1).net, p.pin(2).net)
+'''
 TAKE_LED = '''
 with sch.edit('No LED') as e:
     for ref in REFS: e.remove(ref, stubs=True)
@@ -633,6 +655,12 @@ class Run:
         self.check(what, all(p in text for p in parts), f'wanted {parts} in:\n{text}')
 
 
+def objects(run):
+    """Items as they were read, and all arguments of `place`: on a sheet that is not the one shown, too"""
+    run.says('items as they were read', run.kc('py', stdin=OBJECTS), 'BOM True True {} +0V9 AGND2', 'no power symbol +0V9 in the libraries: power:VCC with that value',
+             'AGND2 (power:GND)')
+
+
 def steps(run, step):
     """What both kinds of KiCad do. `step(name, editor, function)` is one undo step in that editor."""
     kc, says = run.kc, run.says
@@ -749,6 +777,9 @@ def steps(run, step):
     says('files', ' '.join(os.listdir(f'{run.out}/fab')), *(f'pic_programmer{e}' for e in ('.pdf', '-gerbers.zip', '-bom.csv', '-pos.csv')))
     with open(f'{run.out}/fab/pic_programmer.pdf', 'rb') as f:
         run.check('the pdf has a page for each sheet', len(re.findall(rb'/Type\s*/Page\b', f.read())) == 2)
+    before = kc('py', stdin=STATE)
+    says('what is no argument there is refused', kc('py', code=1, stdin="with sch.edit('x') as e: e.set('R1', angle=90)"), 'angle is no argument here')
+    run.check('nor done', before == kc('py', stdin=STATE))
     says('net classes and the stackup are read and set', kc('py', stdin=RULES), 'class POWER 600000', 'core 1000000')
     kc('py', stdin=OWN)
     here = os.path.basename(run.out) == 'headless'
@@ -920,6 +951,11 @@ def gui(out, film):
         run.kc('undo')
         run.says('and wires may stay behind', run.kc('py', stdin=SHORT.replace('by=', 'wires=False, by=')), 'R2.1: /VPP_ON -> Net-(D2-A)')
         run.kc('undo')
+
+        before = run.kc('py', stdin=STATE)
+        objects(run)
+        run.kc('undo')
+        run.check('undone', before == (r := run.kc('py', stdin=STATE)), r)
 
         def step(name, editor, function):
             before = run.kc('py', stdin=STATE)
@@ -1693,6 +1729,7 @@ def headless(out):
         r = run.kc('py', stdin=TURN)
         run.says('the board turned over: every pad where it should be, on the other side', r, 'wrong 0')
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
+        objects(run)
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
         made = f'{os.path.dirname(run.project)}/second/second'
         run.says('a new project', run.kc('start', '--new', made), f'{made}: a KiCad without a window')
