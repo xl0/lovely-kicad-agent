@@ -128,7 +128,7 @@ After an edit: `kc look` at it, and take it back if it came out badly. A drawing
 ## Check and hand over
 
     kc erc                   # after schematic edits
-    kc overlaps              # texts on a sheet that sit on each other or on a line
+    kc overlaps --mine       # texts on a sheet that sit on each other or on a line, of what you made or changed; without --mine: all
     kc drc --parity          # after board edits, and whether board and schematic agree
     kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME
 

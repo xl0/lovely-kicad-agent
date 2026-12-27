@@ -882,7 +882,7 @@ class Steps:
         key = f'{session.project} {session.client._client._kicad_token}'
         self.path = f'{SOCKETS}/undo-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json'
         # agent: (done, undone), groups, the last one last: [process, [[kind of document, commit id, message], ...]]. Those of steps_apart
-        # have `process/number`, so that each stands for itself
+        # have `process/number`, so that each stands for itself. A schematic's step has the ids of its items too
         self.every = {}
         if os.path.exists(self.path):
             with open(self.path) as f:
@@ -910,11 +910,23 @@ class Steps:
 
     def owner(self, commit):
         """The agent that made a step, or None"""
-        return next((name for name, lists in self.every.items() for groups in lists for _, group in groups if commit in [c for _, c, _ in group]), None)
+        return next((name for name, lists in self.every.items() for groups in lists for _, group in groups if commit in [c for _, c, *_ in group]), None)
 
     def ours(self, process=None):
         """The ids of this agent's steps, or of those that a process of it made"""
-        return {commit for p, group in self.done + self.undone if process is None or str(p).split('/')[0] == str(process) for _, commit, _ in group}
+        return {commit for p, group in self.done + self.undone if process is None or str(p).split('/')[0] == str(process) for _, commit, *_ in group}
+
+    def items(self, commit, ids):
+        """Notes the items of a step just added"""
+        with held(self.path) as every:
+            for step in (s for _, group in every.get(me(), ([], []))[0] for s in group if s[1] == commit):
+                step[3:] = [sorted(ids)]
+
+    def mine(self):
+        """The ids of all items of the schematic that this agent's steps made or changed, but for those undone"""
+        if self.session.headless:
+            raise Problem('a KiCad without a window keeps no list of what you did')
+        return {i for _, group in self.done for step in group for i in (step[3] if len(step) > 3 else ())}
 
     def take_back(self, document):
         """Undoes the step that was added last, and forgets it"""
@@ -930,7 +942,7 @@ class Steps:
         word, source, target = ('redo', self.undone, self.done) if redo else ('undo', self.done, self.undone)
         if self.session.headless:
             raise Problem('a KiCad without a window has no undo: make the reverse edit: parts that you moved go back with `e.move`, those that `kc place` moved with `kc place --back N`; only what you added goes with `e.remove([...], stubs=True)`. `kc stop --discard` drops everything since the last save')
-        documents, ours = {d.kind: d for d in self.session.opened()}, {commit for _, group in source for _, commit, _ in group}
+        documents, ours = {d.kind: d for d in self.session.opened()}, {commit for _, group in source for _, commit, *_ in group}
         while source:
             count = 1 if block else next((n for n, (process, _) in enumerate(reversed(source)) if process != source[-1][0]), len(source))
             taken = source[:-count - 1:-1]
@@ -938,7 +950,7 @@ class Steps:
             if any(kind not in documents for kind, *_ in group):
                 raise Problem('the editor of that change was closed since, and its undo steps are gone with it: make the reverse edit')
             calls = []
-            for kind, commit, message in group:
+            for kind, commit, message, *_ in group:
                 api = documents[kind].api
                 there, back = (api.redo_commit, api.undo_commit) if redo else (api.undo_commit, api.redo_commit)
                 try:
@@ -981,6 +993,7 @@ class Edit:
         self.touched = {}  # id() of an item: (scope, item) that the edits change
         self.new = {}  # the same: those they make
         self.relied = {}  # the same: those they only rely on
+        self.by_kicad = set()  # the ids of what KiCad made or changed for them, such as wires it drew
         self.changes = []  # what happened, in words, after the block
         self._open = False
 
@@ -1099,6 +1112,8 @@ class Edit:
         for (_, told), response in zip(self.edits, responses):
             if told:
                 told(response)
+        if answer.changed and self.document.kind == SCH and not self.document.session.headless:
+            self.document.session.steps.items(step.value, self.by_kicad | {i.id.value for _, i in [*self.touched.values(), *self.new.values()]})
         self.report()
         if answer.zones_stale:
             self.changes.append('the zones are not filled again: the person has cancelled that. `pcb.refill()` does it')

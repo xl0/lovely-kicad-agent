@@ -72,7 +72,8 @@ command('circuit', 'which pins each net joins, as JSON to keep; or what is joine
 command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG, 'help': 'warnings in full too'}))
 command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help': 'warnings in full too'}),
         ('--parity', {**FLAG, 'help': 'compare with the schematic too'}))
-command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}))
+command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}),
+        ('--mine', {'action': 'store_true', 'help': 'only where something is involved that your edits made or changed'}))
 command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do it themselves')
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
         ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}),
@@ -289,8 +290,9 @@ def run(a):
             return 1 if lines else 0
         print(json.dumps(sorted([net, sorted(pins, key=natural)] for pins, net in s.sch.circuit().items()), indent=0))
     elif a.command == 'overlaps':
+        mine = s.steps.mine() if a.mine else None
         for sheet in [s.sch.sheet(a.sheet)] if a.sheet else [x[3] for x in s.sch.sheets()]:
-            print(f'sheet {sheet.page_number} {sheet.name!r}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet)) or ' nothing'))
+            print(f'sheet {sheet.page_number} {sheet.name!r}:' + (''.join('\n  ' + l for l in facts.overlaps(s.sch, sheet, mine)) or ' nothing'))
     elif a.command == 'annotate':
         if a.pages:
             lines = s.sch.number_pages(a.dry)

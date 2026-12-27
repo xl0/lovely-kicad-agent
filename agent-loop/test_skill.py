@@ -852,7 +852,8 @@ def steps(run, step):
     r = kc('py', code=1, stdin=SHORT)
     says('a move that would connect others is refused', r, 'nothing done', 'R1 pin 2: Net-(D2-A) -> /VPP_ON')
     step('drag', 'Schematic', lambda: run.check('move a part with its wires', (r := kc('py', stdin=DRAG)) ==
-                                                 'schematic: Move C9\n  C9 to 142.24,25.4\n  ! C9: its footprint on wire 142.24,29.21 - 142.24,31.75', r))
+                                                 'schematic: Move C9\n  C9 to 142.24,25.4\n    4 wires drawn along: 142.24,19.05 - 142.24,21.59, 142.24,19.05 - 154.94,19.05, '
+                                                 '142.24,29.21 - 142.24,31.75, 142.24,31.75 - 154.94,31.75\n  ! C9: its footprint on wire 142.24,29.21 - 142.24,31.75', r))
     step('move', 'PCB', lambda: says('move a part', kc('py', stdin=MOVE), 'R8 to 139.015,91.059'))
     step('capacitor', 'Schematic', lambda: says('add a capacitor', kc('py', stdin=CAPACITOR), 'C8.1: /pic_sockets/VCC_PIC', 'C8.2: GND'))
     says('electrical rules', kc('erc'), 'ERC: 0 errors')
@@ -1075,6 +1076,10 @@ def gui(out, film):
         run.check('what is up to date is left alone', 'filled anew' not in r and before == run.kc('py', stdin=STATE), r)
         run.says('and the redo list with it', run.kc('redo'), 'redone: Move R8 (board)')
         run.kc('undo')
+        run.kc('py', stdin="with sch.edit('On R17', sheet=1) as e: e.text('R18', 'value', to=sch.part('R17').at)")
+        run.says('what our own edits put on something', run.kc('overlaps', '--mine'), 'R18 Value')
+        run.kc('undo')
+        run.check('and no longer when undone', 'R18' not in (r := run.kc('overlaps', '--mine')), r)
         run.kc('py', stdin=TEXT)
         run.kc('undo')
         r = run.kc('selection')

@@ -171,10 +171,10 @@ def selection(session):
     return lines
 
 
-def overlaps(schematic, sheet):
-    """Texts of a sheet that sit on another or that a line runs through. KiCad's checks do not look at this."""
+def overlaps(schematic, sheet, only=None):
+    """Texts of a sheet that sit on another or that a line runs through. KiCad's checks do not look at this. `only`: where one of these items has a part in it."""
     scope = schematic.api.for_sheet(schematic.sheet(sheet))
-    found = scope.get_text_overlaps()
+    found = [o for o in scope.get_text_overlaps() if only is None or {o.item.value, o.other_item.value} & only]
     ids = {i.value: i for o in found for i in (o.item, o.other_item)}
     name = {i.id.value: describe_item(i) for i in scope.get_items_by_id(list(ids.values()))} if ids else {}
     return [f'{o.box.position.x_nm / 1e6:.1f},{o.box.position.y_nm / 1e6:.1f} {" ".join(filter(None, (name[o.item.value], o.field, repr(o.text))))} ' +

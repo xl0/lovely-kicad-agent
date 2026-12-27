@@ -827,8 +827,9 @@ class SchematicEdit(Edit):
     def _connected(self, response):
         from kipy.proto.schematic.schematic_editing_pb2 import CS_ALREADY_CONNECTED, CS_OK, CS_USE_LABELS, ConnectPinsResponse
 
-        refused = []
-        for ends, r in zip(self._pairs, ConnectPinsResponse.FromString(response.value).pairs):
+        refused, result = [], ConnectPinsResponse.FromString(response.value)
+        self.by_kicad |= {w.id.value for w in _wires(result)}
+        for ends, r in zip(self._pairs, result.pairs):
             a, b = (str(p) if isinstance(p, Pin) else p.text.value for p in ends)
             if r.status == CS_OK:
                 self.changes.append(f'+ wire {a} to {b}: ' + ' - '.join(f'{p.x_nm / 1e6:g},{p.y_nm / 1e6:g}' for p in r.path) +
@@ -1111,6 +1112,11 @@ class SchematicEdit(Edit):
                 changes = [f'{c.description}: {c.old_net or "no net"} -> {c.new_net or "no net"}' for c in result.net_changes]
                 raise Problem('nothing done: the move would change what is connected: ' + '; '.join(changes[:12]) + f' and {len(changes) - 12} more' * (len(changes) > 12) +
                     '. Another place, or `nets=True` if that is meant')
+            drawn = _wires(result)
+            self.by_kicad |= {w.id.value for w in drawn}
+            if others := [w for w in drawn if w.id.value not in {i.id.value for i in items}]:
+                lines = [' - '.join('{:g},{:g}'.format(*p) for p in w) for w in sorted(sorted((mm(w.start), mm(w.end))) for w in others)]
+                self.changes.append(f'  {len(lines)} wire{"s" * (len(lines) > 1)} drawn along: ' + ', '.join(lines[:4]) + ' ...' * (len(lines) > 4))
 
         self.then(scope.move_command(items, d, drag=wires, allow_net_changes=nets), items, scope, told)
         self._placed |= {i.id.value for i in items}
@@ -1572,6 +1578,16 @@ class SchematicEdit(Edit):
                 on(name(other), name(own) + (f' {o.field} {o.text!r}' if o.field else ''), o.other_field.lower())
         return [f'! {who}: ' + '; '.join((f'its {text} on ' if text else 'on ') + ', '.join(whats) for text, whats in sorted(texts.items()))
                 for who, texts in found.items()]
+
+
+def _wires(response):
+    """The wires that KiCad made or changed, of the response to a move or to pins to be joined"""
+    found = []
+    for packed in (*response.updated_items, *response.created_items):
+        line = st.SchematicLine()
+        if packed.Unpack(line) and line.type == st.SLT_WIRE:
+            found.append(SchematicLine(line))
+    return found
 
 
 def page_size(scope):

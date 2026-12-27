@@ -96,6 +96,7 @@
   is judged after it is made and taken back: by KiCad's undo or, without a window, by sending every sheet's items as they were read (`put_back`).
   A pin that all units of a part share is in the circuit once for each, `U2A.7`: one unit's may be open while KiCad gives the pad the others' net.
   Where a turned part goes, and which wires become labels, is judged beforehand by corners and by what is in the way (`_best_place`); KiCad draws the rest.
+  The undo file keeps with each schematic step the ids of its items, for `kc overlaps --mine`.
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
   `BoardEdit.vias_in` judges each place by `Room.objections`, not `Room.free`, which keeps out of pads.
   `kc drc` names what is cut off from each unconnected net (`facts.cut_off`): a marker does not say which end is alone. The groups
