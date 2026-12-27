@@ -136,6 +136,7 @@ print('BOM', p.item.proto.attributes.exclude_from_bill_of_materials, p.item.prot
 '''
 TURNS = '''
 import random
+from kicad_agent.schematic import SchematicEdit
 r, count = random.Random(1), {'turned': 0, 'refused': 0}
 for _ in range(20):  # with wires, labels and grounds on them: each stays the part it is, joined to what it was, or nothing is done
     p, how, was = r.choice([p for p in sch.parts() if len(p.pins) < 4]), r.choice([90, 180, 270, 'x', 'y']), sch.circuit()
@@ -153,6 +154,19 @@ for _ in range(20):  # with wires, labels and grounds on them: each stays the pa
             [c + d for c, d in zip((x, y), to(v[0] - x, v[1] - y))], q.pin(n).at)), (p, how, at, q.pins)
     assert not sch.compare(was), (p, how, sch.compare(was))
 print('of 20', 'enough' if count['turned'] > 14 else count)
+was, u = sch.circuit(), next(p for p in sch.parts() if p.ref in ('U2', 'U20') and p.unit == 4)
+with sch.edit('One unit without its ground', sheet=1) as e: e.remove(e.hanging(u.pin(7)))  # a pin that all units share
+print('one unit', [l.split('|')[1].strip() for l in sch.compare(was)], sum(map(len, sch.circuit())) == len(set().union(*sch.circuit())))
+with sch.edit('Two gates', sheet=1) as e:
+    gates = [e.place(u.lib, at=(38.1 + 35.56 * k, 247.65), unit=k, ref='U78') for k in (1, 2)]
+    for g in gates: e.power('GND', g.pin(7))
+as_is = SchematicEdit._turned
+SchematicEdit._turned = lambda e, item, *_: e.delete(item, e.scope)  # as if it forgot the ground, which the other gate still has
+try:
+    with sch.edit('Turn') as e: e.turn(next(p for p in sch.parts() if p.ref == 'U78' and p.unit == 1), 90)
+except Problem as problem: print('forgotten', 'U78A.7 (unconnected-' in str(problem))
+SchematicEdit._turned = as_is
+with sch.edit('No gates', sheet=1) as e: e.remove([p for p in sch.parts() if p.ref == 'U78'], stubs=True)
 was = sch.circuit()
 try:
     with sch.edit('A short', same=True) as e: e.wire('C9.1', 'C9.2')
@@ -779,7 +793,7 @@ def objects(run):
 
 
 def turns(run):
-    run.says('parts that turn keep what they are joined to, wires are found by their pins', run.kc('py', stdin=TURNS), 'of 20 enough',
+    run.says('parts that turn keep what they are joined to, wires are found by their pins', run.kc('py', stdin=TURNS), 'of 20 enough', 'D.7 (unconnected-(U', 'D-GND-Pad7))\'] True', 'forgotten True',
              'nothing done, as pins would be joined otherwise than before: joined in', 'as before True', "stub 3 ['GND']", 'way True', 'parted True')
     with open(f'{run.out}/circuit.json', 'w') as f:
         f.write(run.kc('circuit'))

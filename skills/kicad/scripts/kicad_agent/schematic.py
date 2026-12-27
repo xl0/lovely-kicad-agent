@@ -1167,7 +1167,7 @@ class SchematicEdit(Edit):
         return self._transform(ref, change, (lambda x, y: (x, -y)) if axis == 'x' else (lambda x, y: (-x, y)), wires, nets, 'upside down' if axis == 'x' else 'left to right')
 
     def _transform(self, ref, change, turned, wires, nets, told):
-        from .circuit import Wiring
+        from .circuit import Wiring, named_pins
         part = self._part(ref)
         self._on(part.sheet)
         if self._left or self._moved:
@@ -1181,7 +1181,7 @@ class SchematicEdit(Edit):
         if wires:
             if not nets:
                 self._note()
-                self._kept += map(str, before)
+                self._kept += [name for name, _ in named_pins(part)]
             items = self.scope.get_items()
             labels = [i for i in items if isinstance(i, (LocalLabel, GlobalLabel, HierarchicalLabel))]
             others = [q for p in self._parts.values() if sheet_key(p.sheet) == sheet_key(part.sheet) and p.item.id.value != part.item.id.value for q in p.pins]
@@ -1332,9 +1332,10 @@ class SchematicEdit(Edit):
 
     def report(self):
         """Every pin whose net is another than before: what was meant, and what was not."""
+        from .circuit import named_pins
         circuit = self.document.circuit()
         after = {p: n or None for pins, n in circuit.items() for p in pins}
-        others = lambda c, p: next(({q for q in pins if q in self._before and q in after} for pins in c if p in pins), set())
+        others = lambda c, p: {q for pins in c if p in pins for q in pins if q in self._before and q in after}
         if self._same and circuit.keys() != self._circuit.keys() or any(others(circuit, p) != others(self._circuit, p) for p in self._kept):
             why = '; '.join(self.document.compare(self._circuit))
             raise Problem(f'{self._taken_back()}, as pins would be joined otherwise than before: {why}' + ('. A part that turns needs room: move it first, or `nets=True` if that is meant' if self._kept else ''))
@@ -1350,14 +1351,20 @@ class SchematicEdit(Edit):
             if circuit.keys() == self._circuit.keys():
                 self.changes.append('the same circuit: every net joins the pins it did')
         self._before = {p: self.renamed.get(n, n) for p, n in self._before.items()}
-        for pin in sorted(after, key=natural):
+        told = {}  # what is said of a pin: those pins
+        for pin in after:
             if after[pin] != self._before.get(pin) and not (after[pin] or '').startswith('unconnected-'):
-                self.changes.append(f'{pin}: {self._before[pin]} -> {after[pin]}' if pin in self._before else
-                                    f'{pin}: {after[pin]}')
-        lost = [p for p in self._before if p in after and (after[p] or 'unconnected-').startswith('unconnected-')
-                and not (self._before[p] or 'unconnected-').startswith('unconnected-')]
+                told.setdefault((f'{self._before[pin]} -> ' if pin in self._before else '') + f'{after[pin]}', set()).add(pin)
+        lost = {p for p in self._before if p in after and (after[p] or 'unconnected-').startswith('unconnected-')
+                and not (self._before[p] or 'unconnected-').startswith('unconnected-')}
+        whole = {}  # 'U2.7': the names of that pin in all units that share it
+        for part in self.document.parts():
+            for name, pin in named_pins(part):
+                whole.setdefault(str(pin), set()).add(name)
+        some = lambda pins: {w for w, names in whole.items() if names <= pins} | {n for names in whole.values() if not names <= pins for n in names & pins}
+        self.changes += [f'{pin}: {what}' for pin, what in sorted(((p, what) for what, pins in told.items() for p in some(pins)), key=lambda i: natural(i[0]))]
         if lost:
-            self.changes.append('no longer connected: ' + ', '.join(sorted(lost, key=natural)))
+            self.changes.append('no longer connected: ' + ', '.join(sorted(some(lost), key=natural)))
         self.changes += lost_classes
         bare = [p for p in self.document.parts() if p.ref.endswith('?') and p.item.id.value in self._placed] if self._placed else ()
         if bare:

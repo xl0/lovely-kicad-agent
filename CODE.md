@@ -94,6 +94,7 @@
   KiCad gives a sheet's pins only with its box: `relies_on` takes that.
   `circuit.py`: nets compared as sets of pins, and wires as a graph of points (`Wiring`). An edit with `same=True`, or one that turns a part (`SchematicEdit._kept`),
   is judged after it is made and taken back: by KiCad's undo or, without a window, by sending every sheet's items as they were read (`put_back`).
+  A pin that all units of a part share is in the circuit once for each, `U2A.7`: one unit's may be open while KiCad gives the pad the others' net.
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
   `BoardEdit.vias_in` judges each place by `Room.objections`, not `Room.free`, which keeps out of pads.
   `kc drc` names what is cut off from each unconnected net (`facts.cut_off`): a marker does not say which end is alone. The groups
