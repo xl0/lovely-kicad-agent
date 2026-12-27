@@ -89,6 +89,8 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
 - `left open, as the way found is a detour`: more than ten times as long as straight, and by 30 mm at least. Nobody wants such a line, and it takes others'
   room: make room where it starts (a part, a via, a track in the way), or `--far`.
 - Differential pairs are left alone and named, unless you say `--pairs`. Nets that are only named like one (`VIN+`, `VIN-`): `--single 'VIN*'`.
+  KiCad knows a pair only by P and N, or + and -, at the end of its names. For `USB_DP`/`USB_DM`, `CAN_H`/`CAN_L` and the like, with pads side by side,
+  the answer gives the `kc rename` that makes them one: the person's names, so ask first.
 - `--pairs`: the pairs first, side by side, then the rest around them. A pair that is in the way of other lines is taken up and laid again
   elsewhere, a few rounds at most; `NO WAY FOUND` names those that it did not work out for. Skew is told but not evened out. Takes some
   minutes on a board with dozens of pairs. Not with `--may-move` or `--inside`. KiCad knows a pair by names that differ in the last P

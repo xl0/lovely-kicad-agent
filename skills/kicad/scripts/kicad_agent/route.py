@@ -42,7 +42,7 @@ from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_place
 from . import bundle  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
-from .pairs import lay_all, match, net_lengths  # noqa: E402
+from .pairs import lay_all, like_pairs, match, net_lengths  # noqa: E402
 from .room import AHEAD, BETTER, PASTE, New, Room, around  # noqa: E402
 
 ROOT = f'{tempfile.gettempdir()}/kicad-route-{os.getuid()}'
@@ -501,6 +501,9 @@ def lay_open(c, a, d):
             told.append(f'no pairs by their names, so laid as single tracks: {some(single, 8)}. KiCad knows a pair by names that differ in the last P and N, or + and -, only')
     elif skipped := sorted(twins) if a.again else open_twins:
         told.append(f'left alone, differential pairs: {some(skipped)}. --pairs lays them side by side; as two single tracks: --single')
+    for x, y, how in like_pairs([(p.net, p.part.ref, p.at) for p in pads if p.net]):
+        if {x, y} & (asked - singles):
+            told.append(f'{short(x)} and {short(y)} look like a differential pair. KiCad knows one only by P and N, or + and -, at the end of the names: `{how}`, then --pairs lays them side by side')
     if not names and not pairs:
         return ['nothing to lay: ' + ('all that is asked for are differential pairs, and those go with --pairs only' if twins and (a.again or open_twins) and asked <= twins else
                                       'all of these nets are whole' + (' but the pairs' if open_twins else '')), *told], None

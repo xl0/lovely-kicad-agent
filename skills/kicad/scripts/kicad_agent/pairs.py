@@ -7,6 +7,8 @@ Also nets of equal length: KiCad draws out the short ones (MatchLengths)."""
 import collections
 import contextlib
 import math
+import re
+import shlex
 import time
 
 from kipy.board_types import Zone
@@ -21,6 +23,31 @@ LONG = 20  # seconds for one of them
 SHORT = 2  # seconds for a connection of a pair past the zones: who finds none goes on without heed to them
 DISTANCES = {getattr(board_rules_pb2, f'DRCET_{x}') for x in ('CLEARANCE', 'SHORTING_ITEMS', 'TRACKS_CROSSING', 'HOLE_CLEARANCE', 'DRILLED_HOLES_TOO_CLOSE',
                                                               'EDGE_CLEARANCE', 'SOLDERMASK_BRIDGE', 'COPPER_SLIVER') if hasattr(board_rules_pb2, f'DRCET_{x}')}
+
+CUSTOMS = ('P', 'M'), ('(?:(?<=_)|(?<=CAN))H', 'L'), ('POS', 'NEG'), ('p', 'n'), ('p', 'm')  # how others than KiCad end the names of a pair
+
+
+def like_pairs(pads):
+    """[(net, other, commands that rename them)] of nets that are pairs by another custom than KiCad's, which takes only P and N, or + and -, at the end (and
+    digits after them), and that have pads side by side on some part. pads: [(net, part, (x, y))], all of the board"""
+    parts, every, out = collections.defaultdict(list), {net for net, *_ in pads}, []
+    for net, part, at in pads:
+        parts[part].append((net, at))
+    called = lambda net: net if sum(n.split('/')[-1] == net.split('/')[-1] for n in every) > 1 else net.split('/')[-1]
+
+    def side_by_side(a, b):
+        for all_ in parts.values():
+            theirs = [at for net, at in all_ if net == b]
+            for at in (at for net, at in all_ if net == a and theirs):
+                if min(math.dist(at, x) for x in theirs) <= 1.5 * min(d for _, x in all_ if (d := math.dist(at, x))):
+                    return True
+    for a in sorted(every):
+        for positive, negative in CUSTOMS:
+            if m := re.fullmatch(rf'(.*){positive}([\d_]*)', a):
+                b, new = m[1] + negative + m[2], (m[1] + 'P' + m[2], m[1] + 'N' + m[2])
+                if b in every and not (set(new) - {a}) & every and side_by_side(a, b):
+                    out.append((a, b, ' && '.join(f'kc rename {shlex.quote(called(x))} {shlex.quote(y.split("/")[-1])}' for x, y in zip((a, b), new) if x != y)))
+    return out
 
 
 def copper(board):

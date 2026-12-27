@@ -141,14 +141,17 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 
 class Small(Project):
     """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer;
-    planes: {layer: net} of zones over all of the board"""
-    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}):
+    planes: {layer: net} of zones over all of the board; chip: nets whose first pad belongs to one part, U1"""
+    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}, chip=()):
         self.dir, self.errors = f'{TMP}/{name}', collections.Counter()
         self.pro = f'{self.dir}/{name}.kicad_pro'
         os.makedirs(self.dir)
         number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3]), *planes.values()]))}
         parts = [f'(footprint "x:P" (layer "{side}") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) '
-                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at)]
+                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at) if k or n not in chip]
+        if chip:
+            parts.append(f'(footprint "x:U" (layer "{side}") (at 0 0) (property "Reference" "U1" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) ' + ' '.join(
+                f'(pad "{k + 1}" smd rect (at {pads[n][0][0]} {pads[n][0][1]}) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}"))' for k, n in enumerate(chip)) + ')')
         corner = [(5, 5), (60, 5), (60, 50), (5, 50)]
         lines = [f'(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.2) (layer "{layer}") (net {number.get(n, 0)}))' for layer, (a, b), (c, d), n in tracks]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
@@ -453,6 +456,16 @@ with pcb.edit('Begun') as e:
     check('a signal layer with a pour is used, and it is said what it is taken for', not code and plan and not plan['open'] and re.search(r'In2.Cu \(has 8\d\d mm of tracks of 5 nets in its GND and is taken for a signal layer; '
           r'if it is a plane: --planes In2.Cu\): [1-9]\d* mm went there', out), out)
     pour.kc('stop', '--discard')
+    # Pairs by other customs than KiCad's; the pads of SEL_H and SEL_L do not lie side by side
+    nets = 'SEL_H', 'USB0_DP', 'USB0_DM', 'CAN_H', 'CAN_L', 'SEL_L', 'OK_P', 'OK_N'
+    custom = Small('custom', {n: ((15, 12 + 3 * k), (45, 12 + 3 * k)) for k, n in enumerate(nets)}, [], chip=nets)
+    custom.kc('start', '--convert')
+    code, out, plan, _ = custom.route(*nets, '--pairs')
+    check('names that look like a pair to people, but not to KiCad: told, with what renames them', not code and re.findall(r'^(\S+) and (\S+) look like .*: `(.*?)`', out, re.M) ==
+          [('CAN_H', 'CAN_L', 'kc rename CAN_H CAN_P && kc rename CAN_L CAN_N'), ('USB0_DP', 'USB0_DM', 'kc rename USB0_DM USB0_DN')], out)
+    code, out, plan, _ = custom.route('SEL_*', 'USB0_DP', '--single', 'USB0_DP')
+    check('  not of nets that --single names', not code and 'look like' not in out, out)
+    custom.kc('stop', '--discard')
 
     walled = Walled()
     walled.kc('start', '--convert')
