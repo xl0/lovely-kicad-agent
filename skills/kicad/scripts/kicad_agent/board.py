@@ -518,10 +518,12 @@ class BoardEdit(Edit):
             self.changes.append(f'  {len(loose)} track ends that were on its pads are not any more')
         return part
 
-    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference', free=False, words=None, size=None, remove=False):
-        """Texts. `ref`: parts, by reference, 'R*' or a list: their 'reference' or 'value' (`field`). Or texts of their own: by their
+    def text(self, ref, to=None, by=None, angle=None, visible=None, field='reference', free=False, words=None, size=None, thickness=None,
+             remove=False):
+        """Texts. `ref`: parts, by reference, 'R*' or a list: their 'reference' or 'value' (`field`), or 'texts', those drawn in the footprint
+        (of these only `size`, `thickness` and `angle`). Or texts of their own: by their
         words ('rev*'), by the place (x, y) of one, or as read from `pcb.api`. `to` a point (one text) or `by` (dx, dy), `angle`, `visible`,
-        `size` mm high. `free`: a part's text to the first place round the part where it covers no pad, courtyard or other text (told if
+        `size` mm high, the line then 0.15 of it unless `thickness` says. `free`: a part's text to the first place round the part where it covers no pad, courtyard or other text (told if
         there is none: it stays; parts moved in the same block count where they were). Texts of their own also: `words`, `remove`."""
         def own():
             if self._texts is None:
@@ -529,8 +531,18 @@ class BoardEdit(Edit):
             return self._texts
         found, texts = text_targets(ref, lambda: self._every, own)
         name = field.lower()
-        if found and name not in ('reference', 'value'):
-            raise Problem(f"only the texts 'reference' and 'value' can be moved, not {field!r}")
+        if found and name not in ('reference', 'value', 'texts'):
+            raise Problem(f"a part's texts are 'reference', 'value' and 'texts' (those drawn in its footprint), not {field!r}")
+        if found and name == 'texts' and (to is not None or by is not None or visible is not None or free):
+            raise Problem("of a footprint's own texts only `size`, `thickness` and `angle`")
+
+        def styled(attributes):
+            if size is not None:
+                attributes.size = vec((size, size))
+            if size is not None or thickness is not None:
+                attributes.stroke_width = round((size * 0.15 if thickness is None else thickness) * 1e6)
+            if angle is not None:
+                attributes.angle = angle
         if to is not None and len(found) + len(texts) > 1:
             raise Problem(f'`to` is for one text, these are {len(found) + len(texts)}: `by`')
         if found and (words is not None or remove):
@@ -538,12 +550,24 @@ class BoardEdit(Edit):
         if texts and (visible is not None or free):
             raise Problem('a text of its own cannot be hidden (`remove=True`), and `free` is for the texts of parts')
         same, changes = 0, len(self.changes)
-        for part in found:
+        for part in found if name == 'texts' else ():
+            items = list(part.item.definition.items)
+            drawn = [i for i in items if isinstance(i, BoardText)]
+            before = [i.proto.SerializeToString() for i in drawn]
+            for text in drawn:
+                styled(text.attributes)
+            if [i.proto.SerializeToString() for i in drawn] == before:
+                same += len(drawn)
+                continue
+            part.item.definition.items = items
+            self.update(part.item)
+            self.changes.append(f'{len(drawn)} text{"s" * (len(drawn) > 1)} in the footprint of {part.ref}')
+        for part in found if name != 'texts' else ():
             field = part.item.reference_field if name == 'reference' else part.item.value_field
 
             def state():
                 attributes = field.text.attributes
-                return in_board(part.item, field.text.position), attributes.angle, attributes.size.x, field.visible
+                return in_board(part.item, field.text.position), attributes.angle, attributes.size.x, attributes.stroke_width, field.visible
             before, target = state(), to
             if free:
                 target = self._free_text(part, field)
@@ -554,11 +578,7 @@ class BoardEdit(Edit):
                 target = before[0][0] + by[0], before[0][1] + by[1]
             if target is not None:
                 field.text.position = from_board(part.item, self._point(target))
-            if angle is not None:
-                field.text.attributes.angle = angle
-            if size is not None:
-                field.text.attributes.size = vec((size, size))
-                field.text.attributes.stroke_width = round(size * 0.15 * 1e6)
+            styled(field.text.attributes)
             if visible is not None:
                 field.visible = visible
             if state() == before:
@@ -574,15 +594,11 @@ class BoardEdit(Edit):
                 continue
             box = hasattr(item, 'top_left')
             attributes = item.attributes
-            state = lambda: (mm(item.top_left if box else item.position), attributes.angle, attributes.size.x, item.value)
+            state = lambda: (mm(item.top_left if box else item.position), attributes.angle, attributes.size.x, attributes.stroke_width, item.value)
             before = state()
             if words is not None:
                 item.value = words
-            if size is not None:
-                attributes.size = vec((size, size))
-                attributes.stroke_width = round(size * 0.15 * 1e6)
-            if angle is not None:
-                attributes.angle = angle
+            styled(attributes)
             if by is not None or to is not None:
                 dx, dy = by if by is not None else (self._point(to)[0] - at[0], self._point(to)[1] - at[1])
                 for corner in ('top_left', 'bottom_right') if box else ('position',):

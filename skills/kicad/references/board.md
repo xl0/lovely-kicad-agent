@@ -8,6 +8,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.move('J1', to='U2.7', pad='3', angle=0)   # pad='3': it is that pad that goes there (or by); angle alone: turns about it
         e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=
         e.text('R*', field='value', visible=False)  # many at once: 'R*' or a list; size= mm; only what differs is changed
+        e.text('R*', field='texts', size=0.8, thickness=0.12)  # those drawn in the footprints; thickness= for reference and value too
         e.text('rev*', words='rev B', size=1.5)     # a text of its own, by its words, its place (x, y) or as read: also to=, by=, angle=, remove=True
         e.text('C5', free=True)                     # to the first place round the part that covers no pad, courtyard or text (their real boxes, from KiCad); told if none
         e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
