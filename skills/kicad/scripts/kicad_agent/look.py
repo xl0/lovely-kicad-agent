@@ -23,7 +23,7 @@ from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
 
 from .board import around, layer_name
 from .schematic import mm, sheet_key, vec
-from .session import Problem
+from .session import PREFIX, Problem
 
 SIDES = {'front': ['F.Cu', 'F.Mask', 'F.SilkS', 'F.CrtYd', 'Edge.Cuts'], 'back': ['B.Cu', 'B.Mask', 'B.SilkS', 'B.CrtYd', 'Edge.Cuts']}
 
@@ -149,6 +149,59 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
         if asked and tuple(asked) != area:
             what += f" (cut at the page's edge; asked for {','.join(f'{v:g}' for v in asked)})"
     return out, area, scale, what
+
+
+def render(document, targets=(), area=None, side='top', rotate=None, high=False, out=None, width=1600):
+    """A 3D picture of the board as it is open, unsaved edits included; returns (path, what it shows). All of it, or what is around
+    `targets` or `area` (from the top or bottom). kicad-cli draws a copy, on half the CPUs and niced: in the person's own KiCad it
+    would take all of them and stop the window."""
+    if width < 200:  # asked for 32x32, KiCad takes memory without end; what it draws is some pixels less than asked
+        raise Problem('a 3D picture is 200 pixels wide or more')
+    edge = side not in ('top', 'bottom')
+    if edge and (targets or area):
+        raise Problem('targets and --area are seen from the top or bottom')
+    outline = document.outline()
+    if targets or area:
+        if not outline:
+            raise Problem('the board has no outline: no place is known in a 3D picture without one')
+        area = area or board_area(document, targets)
+    out = target(document, out)
+    args = ['--side', side, '--quality', 'high' if high else 'basic', '--preset', 'legacy colors', '-w', str(width)]  # the look of the made board
+    if outline and not edge and not rotate:
+        x1, y1, x2, y2 = area or outline
+        height = min(max(round(width * (y2 - y1) / (x2 - x1)), width // 3, 200), width)
+    else:
+        height = max(width * 9 // 16, 200)
+    args += ['--height', str(height)]
+    if outline and not edge and (area or not rotate):
+        x1, y1, x2, y2 = area or outline
+        # At zoom 1 KiCad draws the board's longer side as 0.964 of the picture's height; the pivot is from its middle, in cm, y up
+        longer = max(outline[2] - outline[0], outline[3] - outline[1])
+        zoom = 0.94 * min(width / (x2 - x1), height / (y2 - y1)) / (0.964 * height / longer)
+        args += ['--zoom', f'{zoom:.3f}']
+        if area:
+            args += ['--pivot', f'{(x1 + x2 - outline[0] - outline[2]) / 20:.3f},{(outline[1] + outline[3] - y1 - y2) / 20:.3f},0']
+    if rotate:
+        args += ['--rotate', rotate]
+    if variant := document.variant():
+        args += ['--variant', variant]
+    cpus = sorted(os.sched_getaffinity(0))
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = f'{tmp}/{os.path.basename(document.session.project)}.kicad_pcb'
+        document.api.save_as(copy)
+        with open(copy) as f:
+            text = f.read()
+        # 3D models named from the project's folder are there, not beside the copy
+        text = re.sub(r'(\(model\s+")(?:\$[{(]KIPRJMOD[})]/|(?![/$]|kicad-embed:))',
+                      lambda m: m[1] + os.path.dirname(os.path.abspath(document.session.project)) + '/', text)
+        with open(copy, 'w') as f:
+            f.write(text)
+        done = subprocess.run(['nice', f'{PREFIX}/bin/kicad-cli', 'pcb', 'render', *args, '-o', out, copy], capture_output=True, text=True,
+                              preexec_fn=lambda: os.sched_setaffinity(0, cpus[:max(1, len(cpus) // 2)]))
+    if done.returncode or not os.path.exists(out):
+        raise Problem(f'KiCad drew nothing: {(done.stderr or done.stdout).strip()[-500:]}')
+    seen = {'top': 'from the top', 'bottom': 'from the bottom'}.get(side, f'from the {side} edge')
+    return out, f'board in 3D, {seen}' + (f', turned {rotate}' if rotate else '') + (', around ' + ' '.join(targets) if targets else '')
 
 
 def target(document, out):

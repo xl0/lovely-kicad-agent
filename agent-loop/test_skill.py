@@ -638,6 +638,10 @@ def steps(run, step):
     says('library by glob', kc('lib', 'Device:LED_R*'), 'Device:LED_RGB\n')
     says('a picture cut at the page says so', kc('look', '--layers', 'F.Cu', '--area', '185,25,335,175', '-o', f'{run.out}/cut.png'),
          "cut at the page's edge; asked for 185,25,335,175", 'x 185.00..297.00')
+    r = kc('look', '--3d', 'U1', '--side', 'bottom', '-o', f'{run.out}/3d.png')
+    run.check('a 3D picture of the open board', 'board in 3D, from the bottom, around U1' in r
+              and int.from_bytes(open(f'{run.out}/3d.png', 'rb').read(20)[16:], 'big') > 1500, r)
+    says('a small 3D picture is not drawn', kc('look', '--3d', '--width', '199', code=1), '200 pixels wide or more')
     r = kc('parts', 'U*', 'Q1')
     run.check('several patterns', len(r.splitlines()) == 7 and 'Q1  BC237' in r, r)
     r = kc('py', code=1, stdin="with pcb.edit('x') as e:\n    e.move('R99', by=(1, 1))")

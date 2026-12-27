@@ -56,6 +56,8 @@
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
   `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`, `symbol.py` (`session.symbol`: a box with pins as KiCad's own libraries draw it).
+  The 3D picture (`look.render`) is `kicad-cli pcb render` of a saved copy, niced, on half the CPUs, not the API's render job: that one takes
+  every CPU in the person's KiCad and stops its window. Its zoom and pivot are reckoned from the board's outline.
   Edits are collected and sent as one request when the block ends (`ApplyEdits`), so no commit stays open. With them goes how the
   items were when read; if one is another now, KiCad does nothing and says what differs. What KiCad works out itself (`MoveItems`)
   is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,

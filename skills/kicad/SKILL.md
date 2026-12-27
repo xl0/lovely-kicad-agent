@@ -65,6 +65,7 @@ longer. Reading goes on, and a tool that is only switched on is in nobody's way.
     kc look                  # a PNG of what the person sees, for each editor. Prints its path and area in mm: view the file
     kc look U1 C3            # the board around these; `--sch`: the schematic. Or --area x1,y1,x2,y2
     kc look --all            # all of the board or, with `--sch`, the sheet. Also --sheet 2, --side back, --layers F.Cu,Edge.Cuts
+    kc look --3d             # the board in 3D as it is open, from the top; --side bottom|left|..., --rotate=-45,0,45, or around U1 C3
     kc show U1 SCL           # zoom to, select and highlight in the person's editors: when you talk about a thing, show it
     kc highlight SCL         # without moving their view; `--off` ends it
 

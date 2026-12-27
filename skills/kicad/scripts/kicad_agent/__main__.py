@@ -12,7 +12,7 @@ from kipy.proto.common.types.library_types_pb2 import LibraryType
 
 from . import facts, session as sessions
 from .export import KINDS, export
-from .look import look, view
+from .look import look, render, view
 from .pointing import editors, highlight, show
 from .schematic import natural, net_classes_along, sheet_key
 from .session import Busy, Problem
@@ -50,7 +50,10 @@ command('highlight', 'highlight nets in the person\'s editors, without moving th
 command('look', "a PNG: with no argument what the person sees in each editor, else what is around the targets",
         ('targets', {'nargs': '*', 'help': 'U1, U1.3, /SCL'}), ('--sch', {**FLAG, 'help': 'of the schematic (default: the board)'}),
         ('--all', {**FLAG, 'help': 'the whole board or sheet'}), ('--area', {'help': 'x1,y1,x2,y2 in mm'}),
-        ('--sheet', {'help': 'page number, name or path'}), ('--side', {'choices': ['front', 'back'], 'default': 'front'}),
+        ('--sheet', {'help': 'page number, name or path'}), ('--side', {'choices': ['front', 'back', 'top', 'bottom', 'left', 'right'],
+                    'help': 'front or back copper; with --3d: top (default), bottom, or the edge seen from left, right, front, back'}),
+        ('--3d', {**FLAG, 'dest': 'solid', 'help': 'a 3D picture of the board, or around the targets'}),
+        ('--rotate', {'help': "with --3d: X,Y,Z degrees; --rotate=-45,0,45 (with the =) is a view from a corner"}), ('--high', {**FLAG, 'help': 'with --3d: shadows, reflections; slow'}),
         ('--layers', {'help': 'F.Cu,In1.Cu,... bottom first, instead of a side\'s'}), ('-o --out', {}),
         ('--width', {'type': int, 'default': 1600, 'help': 'pixels'}))
 command('parts', 'every part: reference, value, footprint, place', ('patterns', {'nargs': '*', 'default': ['*'], 'help': "'C*' U2"}))
@@ -180,8 +183,17 @@ def run(a):
         print('\n'.join(highlight(s, a.nets)) or 'nothing is highlighted')
     elif a.command == 'look':
         area = tuple(map(float, a.area.split(','))) if a.area else None
-        if s.headless or a.targets or area or a.all or a.sheet or a.layers or a.side == 'back':
-            taken = [look(s.sch if a.sch or a.sheet else s.pcb, a.targets, area, a.sheet, a.layers.split(',') if a.layers else None, a.side, a.out, a.width)]
+        if a.solid:
+            if a.sch or a.sheet or a.layers:
+                raise Problem('--3d is a picture of the board: no --sch, --sheet or --layers')
+            path, what = render(s.pcb, a.targets, area, a.side or 'top', a.rotate, a.high, a.out, a.width)
+            print(f'{path}\n{what}')
+            taken = []
+        elif a.rotate or a.high or a.side in ('left', 'right'):
+            raise Problem('--rotate, --high and --side left or right are of the 3D picture: --3d')
+        elif s.headless or a.targets or area or a.all or a.sheet or a.layers or a.side in ('back', 'bottom'):
+            side = 'back' if a.side in ('back', 'bottom') else 'front'
+            taken = [look(s.sch if a.sch or a.sheet else s.pcb, a.targets, area, a.sheet, a.layers.split(',') if a.layers else None, side, a.out, a.width)]
         else:
             shown = [d for d in editors(s) if d.name == 'schematic' or not a.sch]
             if a.out and len(shown) > 1:
