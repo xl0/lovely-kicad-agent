@@ -407,6 +407,9 @@ def start(project=None, window=False):
     return session
 
 
+STOPPED = set()  # the sockets of the KiCads that this process has told to end
+
+
 def stop(project=None, discard=False, asked=False):
     """Ends a KiCad without a window that `start` started; the person's, with a window, only if `asked` (they agreed): its editors are closed
     as a click would, then it is ended by the process number, which leaves its lock files (`clear_locks` takes them away)."""
@@ -416,6 +419,8 @@ def stop(project=None, discard=False, asked=False):
     unsaved = [d.name for d in (session.documents() if session.headless else session.opened()) if d.modified()]
     if unsaved and not discard:
         raise Problem(f'unsaved edits in {" and ".join(unsaved)}: `kc save`{" (`--asked`)" if not session.headless else ""}, or `kc stop{" --asked" if asked else ""} --discard`')
+    session.remember()
+    STOPPED.add(session.socket)
     if session.headless:
         session.client.quit_server(force=discard)
         while os.path.exists(session.socket):
@@ -452,6 +457,15 @@ class Session:
         self._documents = {}
         self._rules_told = False
         self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
+
+    def remember(self):
+        """`remember` of each document that was looked at. A KiCad that is busy says nothing of it, and nothing is noted. One that
+        is ending or gone is not asked: each question would wait a minute for its answer."""
+        if not self.tells or self.socket in STOPPED or not listens(self.socket):
+            return
+        for document in self._documents.values():
+            with contextlib.suppress(ApiError, ConnectionError, Busy):
+                remember(document)
 
     def open(self):
         """Both editors, where the project has the file."""
@@ -883,32 +897,86 @@ def describe(item):
     return ' '.join([*words, ' - '.join(f'{p.x / 1e6:g},{p.y / 1e6:g}' for p in ends if p)]).strip()
 
 
+def seen(project):
+    """(path, what is noted there) of what the commands saw of a project: {document's name: KiCad's mark at the last look,
+    `name files`: [mark, digest of its files, whether a command ended so] (`remember`), 'rules': digests of the rules files}"""
+    path = f'{SOCKETS}/seen-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:10]}.json'
+    if not os.path.exists(path):
+        return path, {}
+    with open(path) as f:
+        return path, json.load(f)
+
+
+def note(path, noted):
+    with open(f'{path}.{os.getpid()}', 'w') as f:
+        json.dump(noted, f)
+    os.replace(f.name, path)
+
+
+def files_digest(project, kind):
+    """The files of the board, or of the schematic with all its sheets, as one hash; None if one of them is not there"""
+    digest, paths, done = hashlib.sha1(), [project + SUFFIX[kind]], set()
+    while paths:
+        path = os.path.normpath(paths.pop())
+        if path in done:
+            continue
+        done.add(path)
+        try:
+            with open(path, 'rb') as f:
+                data = f.read()
+        except FileNotFoundError:
+            return None
+        digest.update(f'{os.path.relpath(path, os.path.dirname(project))} {len(data)} '.encode() + data)
+        if kind == SCH:
+            paths += [os.path.join(os.path.dirname(path), name) for name in re.findall(r'\(property "Sheetfile" "([^"]*)"', data.decode(errors='replace'))]
+    return digest.hexdigest()
+
+
+def others(document, changes):
+    """`happened` of these changes, ours told from the others'"""
+    steps = document.session.steps
+    return happened(changes, {commit for _, group in steps.done + steps.undone for _, commit, _ in group})
+
+
 def meanwhile(document):
     """Prints what others did to the document since the last command that looked at it. To standard error, so that it is seen even if
     the command's own output goes through a filter."""
     project = os.path.realpath(document.session.project)
-    path = f'{SOCKETS}/seen-{hashlib.sha1(project.encode()).hexdigest()[:10]}.json'  # {document's name: KiCad's mark}
-    seen = {}
-    if os.path.exists(path):
-        with open(path) as f:
-            seen = json.load(f)
-    known = seen.get(document.name, '')
+    path, noted = seen(project)
+    known = noted.get(document.name, '')
+    mark, digest, ended = noted.get(f'{document.name} files', (None, None, False))
+    if ended:  # until this command ends well
+        noted[f'{document.name} files'] = [mark, digest, False]
+        note(path, noted)
     answer = document.api.get_changes_since(known)
     if answer.now == known:
         return
-    with open(f'{path}.{os.getpid()}', 'w') as f:
-        json.dump({**seen, document.name: answer.now}, f)
-    os.replace(f.name, path)
+    note(path, {**noted, document.name: answer.now})
     if not answer.complete:
+        if ended and not document.modified() and digest == files_digest(project, document.kind):
+            print(f'(the {document.name} was opened anew: it is as you last saw it)', file=sys.stderr)
+            return
         print(f'meanwhile the {document.name} was opened again or read from its files anew, or more has happened than KiCad keeps: what you know '
               'of it may be out of date. READ AGAIN what you rely on, also what you have placed and changed yourself', file=sys.stderr)
         return
-    steps = document.session.steps
-    ours = {commit for _, group in steps.done + steps.undone for _, commit, _ in group}
-    lines = happened(answer.changes, ours)
+    lines = others(document, answer.changes)
     if lines:
         print(f'meanwhile, in the {document.name}:' + ''.join(f'\n  {line}' for line in lines[-20:]) +
               (f'\n  and {len(lines) - 20} changes before these' if len(lines) > 20 else ''), file=sys.stderr)
+
+
+def remember(document):
+    """Notes what a command leaves the document as, for `meanwhile` of a KiCad that has opened it anew: a digest of its files, if
+    nothing is unsaved and nothing came from others since the command looked. The digest belongs to KiCad's mark: while that
+    stands, the document in KiCad is what it was, and files that another program has written since are not what was seen."""
+    project = os.path.realpath(document.session.project)
+    path, noted = seen(project)
+    mark, digest, _ = noted.pop(f'{document.name} files', (None, None, False))
+    if not document.modified():
+        answer = document.api.get_changes_since(noted.get(document.name, ''))
+        if answer.complete and not others(document, answer.changes):
+            noted[f'{document.name} files'] = [answer.now, digest if mark == answer.now else files_digest(project, document.kind), True]
+    note(path, noted)
 
 
 RULE_FILES = {'.kicad_dru': 'custom rules', '.kicad_pro': 'net classes and rule settings'}
@@ -935,18 +1003,12 @@ def rules_meanwhile(project):
     """Tells if the project's `.kicad_dru` or the rules in its `.kicad_pro` are other than when the last command looked: they change what a
     rule check and `kc route` say. Not what we did: nothing of ours writes them. The first time there is nothing to compare with."""
     project = os.path.realpath(project)
-    path = f'{SOCKETS}/seen-{hashlib.sha1(project.encode()).hexdigest()[:10]}.json'
-    seen = {}
-    if os.path.exists(path):
-        with open(path) as f:
-            seen = json.load(f)
+    path, noted = seen(project)
     now = {suffix: rules_digest(project + suffix) for suffix in RULE_FILES}
-    before = seen.get('rules')
+    before = noted.get('rules')
     if before == now:
         return
-    with open(f'{path}.{os.getpid()}', 'w') as f:
-        json.dump({**seen, 'rules': now}, f)
-    os.replace(f.name, path)
+    note(path, {**noted, 'rules': now})
     changed = [f'{os.path.basename(project)}{suffix} ({RULE_FILES[suffix]})' for suffix in RULE_FILES if before and before.get(suffix) != now[suffix]]
     if changed:
         print(f'meanwhile, a rules file changed on disk: {", ".join(changed)}. What `kc drc` and `kc route` say may be another now', file=sys.stderr)
@@ -1031,6 +1093,7 @@ def state(project=None):
                         lines.append('    the person sees: ' + '; '.join(d.api.get_view().text.splitlines()))
                 elif os.path.exists(p + SUFFIX[k]):
                     lines.append(f'  {"board" if k == PCB else "schematic"}: its editor is closed')
+            session.remember()
         if not projects:
             lines.append('a KiCad with no project open')
     if project and os.path.realpath(project) not in {p for _, _, ps in here for p in ps}:

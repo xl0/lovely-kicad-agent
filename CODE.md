@@ -63,6 +63,8 @@
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/steps-*.json`; what one `kc` process did is undone together.
   What others did since the last `kc` is told by `session.meanwhile` (KiCad's `GetChangesSince`), its mark in `seen-*.json` there.
+  A KiCad that opened a document anew can't say (incomplete answer): quiet if the files' digest is the one `remember` noted at
+  the end of a command (and `kc stop`), with nothing unsaved then or now.
   The project's `.kicad_dru` and the rules in its `.kicad_pro` (net classes, board and ERC settings, not what KiCad writes there on
   every save) are noted there by hash too (`rules_meanwhile`): a change is told once. `kc status` waits for nothing (`running(0)`);
   other commands wait 10 s (`--wait`), then raise `Busy` with KiCad's words. `Busy` is no `Problem`: that means "not there" to lookups.

@@ -1,5 +1,6 @@
 """kc: a person's open KiCad, from the command line. Millimetres; parts by reference, pins as U1.3, nets by name."""
 import argparse
+import atexit
 import fnmatch
 import glob
 import os
@@ -156,6 +157,7 @@ def run(a):
         return 0
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
     bindings_for([s.socket])
+    atexit.register(s.remember)  # however the command ends; one that is killed leaves no note
     if a.command == 'start':
         print(f'{s.project}: {"a KiCad without a window" if s.headless else "in the open KiCad"}')
         for d in s.documents():

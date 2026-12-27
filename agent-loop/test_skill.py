@@ -1016,7 +1016,62 @@ def gui(out, film):
         run.says('ended, with its editors closed and no lock left', r, 'locks []')
     finally:
         bed.down()
+    bed = beds.Bed.up(PROJECT, f'test-{os.getpid()}')
+    run.env, run.project = bed.env(), bed.project
+    try:
+        anew_is_quiet(bed, run)
+    finally:
+        bed.down()
     return run
+
+
+def anew_is_quiet(bed, run):
+    """A KiCad that opened a document anew: quiet only if the files are what the last command saw, and nothing was unsaved."""
+    base = run.project[:-len('.kicad_pro')]
+    sheet = f'{os.path.dirname(run.project)}/pic_sockets.kicad_sch'
+
+    def change(path, what, to):  # by hand or by git
+        changed = re.sub(what, to, text(path), count=1)
+        with open(path, 'w') as f:
+            f.write(changed)
+
+    def width(mm):  # of one track
+        change(f'{base}.kicad_pcb', r'(\(segment\s[^\0]*?\(width )[\d.]+', rf'\g<1>{mm}')
+
+    def anew(between=lambda: None):
+        told = run.kc('stop', '--asked')
+        between()
+        return told + run.kc('start', '--window')
+
+    for editor in 'PCB', 'Schematic':  # the person quits the bed's own KiCad, which on its first run does not end on TERM
+        with contextlib.suppress(SystemExit):
+            bed.key('ctrl+q', editor)
+        time.sleep(0.3)
+    bed.wait(lambda: not os.path.exists(f'{bed.dir}/tmp/kicad/api.sock'), 'that KiCad to quit', 30)
+    run.kc('start', '--window')
+    run.kc('parts', 'C6')
+    run.kc('save', '--asked')
+    r = anew()
+    run.says('opened anew with the same files: nothing to read again', r, 'the board was opened anew: it is as you last saw it',
+             'the schematic was opened anew: it is as you last saw it')
+    run.check('and no warning', 'READ AGAIN' not in r, r)
+    r = anew(lambda: width(0.33))
+    run.says('a board changed in between is to be read again, the schematic not', r, 'the board was opened again', 'READ AGAIN',
+             'the schematic was opened anew: it is as you last saw it')
+    width(0.34)  # under the running KiCad: what was seen there is not in the file, unless KiCad reads it, which is told
+    run.kc('parts', 'C6')
+    run.says('so is one changed under the running KiCad', anew(), 'the board was opened again', 'READ AGAIN')
+    r = anew(lambda: change(sheet, r'(\(property "Value" "[^"]*)', r'\1x'))
+    run.says('and a sheet below the root', r, 'the schematic was opened again', 'the board was opened anew: it is as you last saw it')
+    run.kc('show', 'C6')
+    bed.key('Escape', 'PCB')
+    bed.click(955, 606, 'PCB')
+    bed.key('r', 'PCB')  # the person turns it, and `stop` is the next command
+    time.sleep(1)
+    r = run.kc('stop', '--asked', '--discard', code=None)
+    run.says('what the person did just before is told', r, "meanwhile, in the board:\n  the person did 'Rotate'")
+    r = run.kc('start', '--window')
+    run.says('and with that thrown away, the board is not as it was seen', r, 'the board was opened again', 'READ AGAIN')
 
 
 def scratch(project, out, libraries):
