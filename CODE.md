@@ -139,6 +139,9 @@
     Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
   - `along.py`: how far two pads of a net are from each other along its copper; plain numbers in, no KiCad. Used by kicad-review's `read.py`, there for `kc place` too.
+  - `mating.py`: which way a connector's mouth looks (shape, name, board edge: two must agree) and what stands before it, plain numbers; its distances are our
+    judgement, at the top of the file. `plugs.py`: what a part is, its height (package name, or the points of its STEP file, some ms), what plugs into it, with
+    sources; the freecad skill reads that table too (`agent_parts.py`), by its path. Both used by kicad-review, there for `kc place`.
   - `place.py` (`kc place`) likewise plans on a copy: `placeio.py` says what each part is for (`roles`) and writes the board for
     `bin/kicad-placer`; the best three tries are routed with `boardio.snapshot`, and the router chooses, never the placer's cost. Some tries mend the board as it
     lies (`mends` in placer.cpp); parts whose move was good for nothing by the router's result go back (`bound`). A part that
@@ -178,7 +181,7 @@
     the hole nearest to its mask opening, and for ground the nearest via **in the same piece of copper on its side** (a straight line crosses gaps in the fill).
     `ways`: from each pin to the capacitors on its net along the copper, by `kicad_agent/along.py` of the kicad skill (plain numbers, no KiCad needed): tracks by
     length, vias by depth, a filled area nothing if it is broad. `Design.way` says what counts of it: a plane only within 20 mm.
-    `geometry.py` has the areas and distances. Custom rules are not asked. `screws`: the copper round each mounting hole.
+    `geometry.py` has the areas and distances. Custom rules are not asked. `screws`: the copper round each mounting hole. `plugging`: the connectors, by `mating.py`.
     `heat` of a pad (large, in the middle of its footprint): holes in and beside it, the filled areas they reach.
   - `pins.py`: pin table of a data sheet from `pdftotext -layout`: finds the pages by names that stand beside their number, takes the package's column by
     agreement. What it can't read it prints as it stands there, never as "agrees". `--typed` compares with a table the agent typed, word for word.
@@ -215,7 +218,7 @@
     the person's only with `asked`; it clears the window's modified mark, which `fc stop` goes by.
   - `agent_case.py`: building blocks for cases from `fc board`'s facts (`scripts/board_facts.py`, run by `kc py`):
     Board and Params sheets, sketches on origin planes with formula offsets, rectangles and circles as formulas, and the
-    edge plan: every part at an edge, what it is (`agent_parts.py`: kinds and the mating plugs' sizes, with sources),
+    edge plan: every part at an edge, what it is (`agent_parts.py`: kinds and the mating plugs' sizes, from the kicad skill's `plugs.py`),
     opening or why not. Plan and facts stay on BoardModel for the check. `references/case_example.py` puts them
     together for any board (holes, or corner clamps without them; the board as a plug sticking out).
   - `agent_checks.py`: `verdict` (print, put together, hold, use; one line, problems, doubts grouped by kind; exit 1 in

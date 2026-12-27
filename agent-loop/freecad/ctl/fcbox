@@ -35,6 +35,7 @@ case $cmd in
   sync)
     on "mkdir -p $base/r/skills $base/r/agent-loop $base/boards $base/out"
     rsync -a --delete --exclude __pycache__ "$here/skills/freecad" "$(to r/skills/)"
+    rsync -aR "$here/./skills/kicad/scripts/kicad_agent/plugs.py" "$(to r/)"   # the table of plugs, which agent_parts.py reads
     rsync -a --delete --exclude __pycache__ "$here/agent-loop/freecad" "$(to r/agent-loop/)"
     [ -n "${1:-}" ] && rsync -a "$1/" "$(to boards/)"
     true ;;

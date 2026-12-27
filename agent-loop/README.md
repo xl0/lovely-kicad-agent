@@ -123,7 +123,7 @@ through `kc` on a copy of cm5_minima in a KiCad without a window, a minute.
     skills/kicad/.venv/bin/python agent-loop/test_review.py [--demo [NAME...]]
 
 What the script of skills/kicad-review decides, 1 s: every check on a small design with the fault and on the same without it, part numbers, pin
-tables. `--demo`, a minute, in a KiCad without a window: `kr read` of twelve demos against the netlist of kicad-cli, an unsaved edit it must see, and
+tables. `--keep DIR` leaves each demo's JSON of `read.py` (all.sh does, in its logs): try a check on them without a KiCad. `--demo`, a minute, in a KiCad without a window: `kr read` of twelve demos against the netlist of kicad-cli, an unsaved edit it must see, and
 the faults it tells there; in one of them (tiny_tapeout) faults of assembly are written into the file and must be found. Each of those was looked at by hand (`FOUND`): a new one is either true and goes in the list, or a false alarm.
 A new check needs a case with the fault and one without. How well an agent reviews with the skill this doesn't tell: that takes boards with faults
 somebody else has put in, and fresh agents.

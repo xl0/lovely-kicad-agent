@@ -9,24 +9,25 @@
 #                                middles: {body, courtyard, pads: [x, y] from the footprint's origin}, spans: {the same: [width, height]}, silk: [polyline], texts,
 #                                pads: [{num, net, at, size, pin, type, hole, and of `making` below: copper, paste, via, ground, heat}]}}
 #             (pads and silk: `at` on the board; silk only of footprints with two pads)
-#             screws: the mounting holes with the copper near them, see `screws` below; ways: from pins to capacitors along the copper, see `ways`
+#             screws: the mounting holes with the copper near them, see `screws` below; plugging: the connectors and what stands before them, see `plugging`; ways: from pins to capacitors along the copper, see `ways`
 #             tracks: {net: {layer: {width: length}}}, vias: {net: [[drill, count]]}, zones: {net: {layer: filled area}}}
+import glob
 import json
 import math
 import os
 import re
 import sys
 
-from kicad_agent import along
+from kicad_agent import along, mating, plugs
 from kicad_agent.boardio import MM, arc_line, flat, in_board as on_board, shape_lines
 from kicad_agent.board import PadOf, in_board, layer_name
 from kicad_agent.schematic import mm, natural, sheet_key
-from kipy.board_types import BoardLayer, BoardText, Pad
+from kipy.board_types import BoardLayer, BoardText, Footprint3DModel, Pad
 from kipy.proto.board import board_pb2, board_types_pb2
 from kipy.proto.common.types.base_types_pb2 import GFT_FILLED
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))))
-from kicad_review import geometry  # noqa: E402
+from kicad_review import checks, geometry  # noqa: E402
 from kicad_review.design import is_ground  # noqa: E402
 
 out = {'project': session.project, 'documents': [d.name for d in session.documents()], 'sheets': [], 'parts': {}}
@@ -151,6 +152,88 @@ def ways(b, parts, depths):
                 keep = {*sorted(to, key=lambda r: to[r].mm)[:12], *straight}
                 out[name] = {r: [w.mm, w.vias, [layer_name(a) for a in w.areas]] for r, w in to.items() if r in keep}
     return out
+
+
+def model_file(name, project):
+    """The STEP file of a footprint's model, or None: KiCad's own library has one beside each VRML file"""
+    found = re.match(r'\$\{(\w+)\}[/\\]?(.*)', name)
+    rest = found[2] if found else name
+    if found and found[1] == 'KIPRJMOD' or not found and not os.path.isabs(name):
+        places = [os.path.dirname(project)]
+    elif found:
+        places = [os.environ.get(found[1], ''), os.path.join(os.environ.get('KICAD_LIBRARY_DATA', ''), '3dmodels'), *sorted(glob.glob('/usr/share/kicad*/3dmodels'), reverse=True)]
+    else:
+        places = ['']
+    stem = os.path.splitext(rest)[0]
+    return next((f for p in places for end in ('.step', '.stp', '.STEP', '.STP') if os.path.isfile(f := os.path.join(p, stem + end))), None)
+
+
+def tall(f, project):
+    """(mm above the board or None, where that is from)"""
+    v = lambda p: (p.x, p.y, p.z)
+    for m in (i for i in f.items if isinstance(i, Footprint3DModel)):
+        path = m.visible and model_file(m.filename, project)
+        if path and (mm_ := plugs.model_height(path, v(m.offset), v(m.rotation), v(m.scale))):
+            return mm_, 'by its 3D model'
+    return plugs.about('testpoint' if re.match(r'TP\d', f.ref) else plugs.kind(f.ref, f.lib, f.value)[0], f.lib)
+
+
+def plugging(b, parts, project, screws_):
+    """[{ref, kind: side, upright or unsure, ways: [[x, y]] out of the mouth, signs, flat, high, plug: {name, w, h} or null, edge: mm of board before the mouth,
+    ahead: [{way, mm, aside, what, high, why, room, hit}], nail, round: [[mm, what, high]]}] of the connectors, as `kicad_agent/mating.py` sees them"""
+    edges = []
+    for owner, items in ((None, b.get_shapes()), *((f, f.items) for f in parts)):
+        for i in items:
+            if getattr(i, 'layer', None) == BoardLayer.BL_Edge_Cuts and hasattr(i.proto, 'shape'):
+                for line in shape_lines(i.proto.shape):
+                    line = on_board(owner.item, line) if owner else line
+                    edges += zip(line, line[1:])
+    boxes, sides = {}, {'front': [], 'back': []}
+    for f in parts:
+        drawn = [q for i in f.items if FRAMES.get(getattr(i, 'layer', None)) == 'body' and hasattr(i.proto, 'shape') for line in shape_lines(i.proto.shape) for q in line]
+        laid = []
+        for i in f.items:
+            if isinstance(i, Pad):
+                (x, y), size = mm(i.position), max((mm(l.size) for l in i.padstack.copper_layers), default=(0, 0))
+                a = i.proto.pad_stack.angle.value_degrees % 180
+                w, h = size[::-1] if 45 < a < 135 else size
+                laid += [(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)]
+        points = drawn or laid
+        if not points:
+            continue
+        x0, y0, x1, y1 = geometry.box([(points, None)])
+        boxes[id(f)] = (x0, y0, x1, y1), on_board(f.item, [(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+        if not f.proto.attributes.do_not_populate and f.ref not in {s['ref'] for s in screws_}:
+            sides[f.side if f.side in sides else 'front'].append((f, mating.Part(f.ref, boxes[id(f)][1], *tall(f, project))))
+    for s in screws_:  # the heads of screws, on both sides
+        if size := checks.screw_of(s):
+            r, (x, y) = checks.HEADS[size][0] / 2, s['at']
+            for some in sides.values():
+                some.append((None, mating.Part(f"the head of the screw at {s['ref']}", [(x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r)], size, f'an M{size:g} socket head')))
+    out, rows = [], {'front': [], 'back': []}
+    for f in parts:
+        what, plug = plugs.kind(f.ref, f.lib, f.value)
+        name = f'{f.lib.split(":")[-1]} {f.value}'
+        if what not in ('connector', 'header') or id(f) not in boxes or f.proto.attributes.do_not_populate or len(f.held) < 2 or mating.NO_PLUG.search(name):
+            continue
+        box, corners = boxes[id(f)]
+        side = f.side if f.side in sides else 'front'
+        at, others = f.at, [p for g, p in sides[side] if g is not f]
+        m = mating.mouth(name, at, f.angle, [(i.number, mm(i.position)) for i in f.items if isinstance(i, Pad)], box, edges)
+        flat, high = bool(mating.FLEX.search(name)), next((p.height for g, p in sides[side] if g is f), None)
+        size = (plug or {}).get('w') or None, (plug or {}).get('h') or None
+        row = {'ref': f.ref, 'kind': m.kind, 'ways': m.ways, 'signs': m.signs, 'flat': flat, 'high': high, 'plug': plug and {'name': plug['name'], 'w': size[0], 'h': size[1]}, 'edge': None, 'ahead': []}
+        for way in m.ways:
+            row['ahead'] += [{'way': way, 'mm': d, 'aside': aside, 'what': p.ref, 'high': p.height, 'why': p.why, 'room': room, 'hit': hit}
+                             for d, aside, p, room, hit in mating.ahead(corners, way, others, flat, high, size)]
+        if len(m.ways) == 1:
+            row['edge'] = mating.off_edge(mating.face_of(corners, m.ways[0])[0], m.ways[0], edges)
+        near = mating.around(corners, others, high, mating.NAIL if flat else mating.BESIDE) if flat or m.kind == 'upright' else []
+        row['round'] = [[d, p.ref, p.height] for d, p in near]
+        if m.kind == 'side':
+            rows[side].append((f.ref, corners, m.ways[0], size[0]))
+        out.append(row)
+    return {'each': out, 'rows': [r for some in rows.values() for r in mating.beside(some)], 'reach': [mating.AHEAD, mating.FLAT, mating.NAIL, mating.BESIDE]}
 
 
 def making(b, parts):
@@ -404,5 +487,5 @@ if 'board' in out['documents']:
             d = zones.setdefault(z.net.name, {})
             d[layer_name(layer)] = d.get(layer_name(layer), 0) + sum(area(p.outline) - sum(map(area, p.holes)) for p in polys)
     out['board'] = {'outline': pcb.outline(), 'copper': copper, 'thickness': thickness, 'classes': classes, 'sizes': sizes,
-                    'footprints': footprints, 'screws': screws(b, board_parts), 'ways': ways(b, board_parts, depths), 'tracks': tracks, 'vias': vias, 'zones': zones}
+                    'footprints': footprints, 'screws': (holes := screws(b, board_parts)), 'plugging': plugging(b, board_parts, session.project, holes), 'ways': ways(b, board_parts, depths), 'tracks': tracks, 'vias': vias, 'zones': zones}
 json.dump(out, open(sys.argv[1], 'w'))

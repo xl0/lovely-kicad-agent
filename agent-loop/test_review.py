@@ -27,9 +27,17 @@ import xml.etree.ElementTree as ET
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEMOS = os.environ.get('KICAD_DEMOS', f'{ROOT}/kicad/demos')
 sys.path.insert(0, f'{ROOT}/skills/kicad-review/scripts')
-spec = importlib.util.spec_from_file_location('along', f'{ROOT}/skills/kicad/scripts/kicad_agent/along.py')  # needs no KiCad, unlike the package
-along = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(along)
+
+
+def alone(name):
+    """A module of the kicad skill that needs no KiCad, unlike its package"""
+    spec = importlib.util.spec_from_file_location(name, f'{ROOT}/skills/kicad/scripts/kicad_agent/{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+along, mating, plugs = map(alone, ('along', 'mating', 'plugs'))
 from kicad_review import checks, design, geometry, notes, pins, words  # noqa: E402
 
 failed = []
@@ -346,6 +354,71 @@ def copper():
     check('capacitor near, no track yet', not told_far(4, None)[0])
 
 
+def plugging():
+    """Which way a connector is plugged, and what stands in the way."""
+    board = [((0, 0), (100, 0)), ((100, 0), (100, 60)), ((100, 60), (0, 60)), ((0, 60), (0, 0))]
+    row = [(str(n), (n - 3, -1)) for n in range(1, 6)]  # five pads in a row; the body reaches 6 mm further on one side
+    body, square = (-4, -2, 4, 5), (-4, -2.5, 4, 0.5)
+
+    def look(name, at=(50, 30), angle=0, pads=row, box=body):
+        m = mating.mouth(name, at, angle, pads, box, board)
+        return m.kind, [mating_name(w) for w in m.ways], m.signs
+    mating_name = checks.side_of
+    check('mouth: by shape and name', look('Conn_Horizontal') == ('side', ['bottom'], ['its shape', 'its name']), look('Conn_Horizontal'))
+    for angle, side in ((90, 'right'), (180, 'top'), (270, 'left')):
+        check(f'mouth: turned by {angle} degrees', look('Conn_Horizontal', angle=angle)[1] == [side], look('Conn_Horizontal', angle=angle))
+    check('mouth: by shape and the edge', look('XY-123', at=(50, 54)) == ('side', ['bottom'], ['its shape', 'the edge']), look('XY-123', at=(50, 54)))
+    check('mouth: by shape alone it isn\'t sure', look('XY-123')[:2] == ('unsure', ['bottom']), look('XY-123'))
+    check('mouth: the edge behind it contradicts', look('Conn_Horizontal', at=(50, 3))[0] == 'unsure', look('Conn_Horizontal', at=(50, 3)))
+    check('mouth: by name and the edge', look('USB_X', at=(50, 58), box=square) == ('side', ['bottom'], ['its name', 'the edge']), look('USB_X', at=(50, 58), box=square))
+    check('mouth: nothing says it', look('XY-123', box=square)[:2] == ('unsure', ['bottom', 'top']), look('XY-123', box=square))
+    check('mouth: an outline smaller than the pads says nothing', look('USB_X', box=(-1, -0.5, 1, 6))[0] == 'unsure')
+    check('mouth: upright by name', look('JST_SH_BM04B-SRSS-TB_1x04_Vertical')[0] == 'upright' and look('PinHeader_1x06_P2.54mm_Vertical')[0] == 'upright')
+    check('mouth: a horizontal header is not upright', look('PinHeader_1x06_P2.54mm_Horizontal')[0] == 'side')
+
+    around = lambda x, y, s=0.5: [(x - s, y - s), (x + s, y - s), (x + s, y + s), (x - s, y + s)]
+    part = lambda x, y, high, ref='C1': mating.Part(ref, around(x, y), high, 'made up')
+    own = [(46, 28), (54, 28), (54, 35), (46, 35)]
+    before = lambda *parts, **o: [(p.ref, mm, aside, hit) for mm, aside, p, _, hit in mating.ahead(own, (0, 1), parts, **o)]
+    for high, y, hit in ((0.65, 35.6, True), (0.35, 35.6, False), (0.95, 40, False), (1.8, 40, True), (1.8, 38.5, True), (None, 40, None)):
+        got = before(part(50, y, high), flat=True, high=2)
+        check(f'flat cable: a part {high} mm high {y - 35.5:.1f} mm before it', len(got) == 1 and got[0][3] is hit, got)
+    check('flat cable: 15 mm, no more', before(part(50, 49, 3), flat=True) and not before(part(50, 51, 3), flat=True))
+    check('a plug: 10 mm, no more', before(part(50, 44, 3)) and not before(part(50, 46, 3)))
+    check('beside the way: not told', not before(part(56, 38, 3)) and before(part(56, 38, 3), plug=(14, 7)))
+    check('behind it: not told', not before(part(50, 26, 9)))
+    check('copper only: not told', not before(part(50, 38, 0)))
+    check('a high plug in a low socket needs all the room', before(part(50, 38, 0.35), high=3.2, plug=(12, 7))[0][3] is True)
+    check('a plug lower than its socket passes over', before(part(50, 38, 0.35), high=6, plug=(8, 4))[0][3] is False)
+    check('nothing known of its height: low parts are no matter', not before(part(50, 38, 0.6)) and before(part(50, 38, 2))[0][3] is None)
+    check('a taller part beside an upright one', [mm for mm, _ in mating.around(own, [part(56, 30, 9), part(56, 30, 3), part(60, 30, 9)], 5, 3)] == [1.5])
+    pair = lambda gap, wide: mating.beside([('J1', own, (0, 1), wide), ('J2', [(x + gap, y) for x, y in own], (0, 1), wide)])
+    check('two plugs beside each other', pair(9, 12) == [('J1', 'J2', 9, 12)] and pair(9, None) == [('J1', 'J2', 9, None)] and not pair(20, 12), (pair(9, 12), pair(20, 12)))
+
+    said = lambda each=(), rows=(): [(i[0], i[1], i[3]) for i in checks.run(made('R1 1 | 1=/a 2=GND', board={'plugging': {'each': list(each), 'rows': list(rows), 'reach': [10, 15, 3, 3]}}))
+                                     if i[1] in ('plug', 'plug_edge', 'latch', 'side_by_side')]
+    item = {'way': [0, 1], 'mm': 3.0, 'aside': 0, 'what': 'C7', 'high': 1.8, 'why': 'by its 3D model', 'room': 0.75, 'hit': True}
+    plug = {'ref': 'J1', 'kind': 'side', 'ways': [[0, 1]], 'signs': ['its shape', 'its name'], 'flat': True, 'high': 2, 'plug': None, 'edge': 9.0, 'ahead': [item], 'round': []}
+    got = said([plug])
+    check('told: a part before a flat cable', [i[:2] for i in got] == [('odd', 'plug')] and 'looks to the bottom' in got[0][2] and 'within 15 mm' in got[0][2] and 'C7 3 mm before it, 1.8 mm high (by its 3D model)' in got[0][2], got)
+    check('told: a low one is not', not said([plug | {'ahead': [item | {'hit': False}]}]))
+    check('told: height not known, a number', [i[0] for i in said([plug | {'ahead': [item | {'hit': None, 'high': None}]}])] == ['number'])
+    check('told: mouth not sure, a number', [i[0] for i in said([plug | {'kind': 'unsure', 'ways': [[0, 1], [0, -1]]}])] == ['number'])
+    usb = plug | {'flat': False, 'high': 3.2, 'plug': {'name': 'USB-C plug', 'w': 12.85, 'h': 7.0}, 'ahead': [], 'edge': 4.0}
+    check('told: board before the mouth of a flat socket', [i[:2] for i in said([usb])] == [('odd', 'plug_edge')] and not said([usb | {'edge': 0.4}]) and not said([usb | {'high': 7}]), said([usb]))
+    check('told: plugs that collide', [i[:2] for i in said(rows=[('J1', 'J2', 9, 12)])] == [('odd', 'side_by_side')] and not said(rows=[('J1', 'J2', 13, 12)]))
+
+    with tempfile.TemporaryDirectory() as t:
+        with open(f'{t}/m.step', 'w') as f:
+            f.write('( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n' + ''.join(f"#{n} = CARTESIAN_POINT('',({x},{y},{z}));\n" for n, (x, y, z) in enumerate(((-1, -2, 0), (1, 2, 1.25), (0, 1.5E0, 5.E-1)))))
+        check('height of a 3D model', plugs.model_height(f'{t}/m.step') == 1.25 and plugs.model_height(f'{t}/m.step', offset=(0, 0, 0.5)) == 1.75)
+        check('height of a model laid on its side', plugs.model_height(f'{t}/m.step', rotation=(90, 0, 0)) == 2 and plugs.model_height(f'{t}/m.step', scale=(1, 1, 2)) == 2.5)
+        check('no model', plugs.model_height(f'{t}/none.step') is None)
+    for lib, want in (('Capacitor_SMD:C_1206_3216Metric', 1.8), ('Capacitor_SMD:CP_Elec_6.3x5.4', 5.4), ('Package_SO:SOIC-8_3.9x4.9mm_P1.27mm', 2.0), ('Mine:Thing', None), ('Jumper:SolderJumper-2_P1.3mm', 0.0)):
+        got = plugs.about(plugs.kind('C1' if 'Cap' in lib else 'U1', lib, '')[0], lib)[0]
+        check(f'height by package: {lib}', got == want, got)
+
+
 def screws():
     hole = lambda near, name='MountingHole_2.7mm_M2.5', mm=2.7, net='', value='', bodies={}: made('R1 1 | 1=/a 2=GND', board={'screws': [
         {'ref': 'H1', 'value': value, 'lib': 'MountingHole:' + name, 'at': [0, 0], 'hole': mm, 'net': net, 'near': {'F.Cu': near}, 'bodies': bodies}]})
@@ -653,6 +726,20 @@ def plant(path, data):
         f.write(text)
 
 
+def plant_cable(path, data):
+    """cm5_minima: the socket J802 for a flat cable 9 mm in from the edge that its mouth looks over, C711 (1.25 mm high) 3 mm before it, C102 (0.5 mm) beside that"""
+    with open(path) as f:
+        text = f.read()
+    j = data['board']['footprints']['J802']  # turned by 90 degrees: what is down in the footprint is to the right on the board
+    x, y = j['at'][0] - 9, j['at'][1]
+    mouth = x + j['middles']['body'][1] + j['spans']['body'][1] / 2
+    for ref, place in (('J802', (x, y)), ('C711', (mouth + 4, y)), ('C102', (mouth + 4, y + 4))):
+        start = next(m.start() for m in re.finditer(r'\n\t\(footprint ', text) if f'"Reference" "{ref}"' in text[m.start():text.index('\n\t)', m.start())])
+        text = text[:start] + re.sub(r'\n\t\t\(at \S+ [^\s)]+', '\n\t\t(at {:g} {:g}'.format(*place), text[start:], count=1)
+    with open(path, 'w') as f:
+        f.write(text)
+
+
 def demos(names):
     kc, kr = (f'{ROOT}/skills/{s}/scripts/{c}' for s, c in (('kicad', 'kc'), ('kicad-review', 'kr')))
     prefix = os.environ.get('KICAD_AGENT_PREFIX', f'{ROOT}/dist/lovely-kicad')
@@ -673,6 +760,8 @@ def demos(names):
                 faults = [l.split()[0] for l in got.stdout.split('ODD:')[0].split('FAULTS:')[-1].split('\n')[1:] if l.startswith('  ')]
                 check(f'{name}: faults told {faults}', faults == FOUND[name], got.stdout[:1500])
                 run(kc, 'py', f'{ROOT}/skills/kicad-review/scripts/kicad_review/read.py', f'{t}/x.json')
+                if a.keep:
+                    shutil.copy(f'{t}/x.json', f'{a.keep}/{name.split("/")[0].replace(" ", "_")}.json')
                 with open(f'{t}/x.json') as f:
                     data = json.load(f)
                 nets, values = netlist(f'{prefix}/bin/kicad-cli', project + '.kicad_sch', t)
@@ -685,6 +774,15 @@ def demos(names):
                     edited = run(kc, 'py', input=EDIT)
                     got = run(kr, 'again', 'R1')
                     check('an edit that no file has yet is seen', '123k' in got.stdout, edited.stderr + got.stdout)
+                if name.startswith('cm5_minima'):
+                    in_way = lambda d: [i[3] for i in checks.run(d) if i[:2] == ('odd', 'plug') and i[2] == ['J802']]
+                    check('nothing before the flat cable', not in_way(design.Design(data)), in_way(design.Design(data)))
+                    run(kc, 'stop', '--discard')
+                    plant_cable(project + '.kicad_pcb', data)
+                    run(kc, 'start')
+                    run(kc, 'py', f'{ROOT}/skills/kicad-review/scripts/kicad_review/read.py', f'{t}/x.json')
+                    got = in_way(design.load(f'{t}/x.json'))
+                    check('planted: a capacitor before a flat cable, not the low one', len(got) == 1 and 'looks to the right' in got[0] and re.search(r'C711 [23](\.\d)? mm before it, 1\.\d+ mm high', got[0]) and 'C102' not in got[0], got)
                 if name.startswith(PLANTED):
                     before = design.Design(data)
                     check('nothing of what is planted is told before', not [i for i in checks.run(before) if i[0] == 'odd' and i[1] in ('origin', 'return', 'head', 'heat', 'far') or i[1] == 'wick' and 'R1.' in i[3]])
@@ -706,9 +804,10 @@ def demos(names):
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--demo', nargs='*', metavar='NAME')
+p.add_argument('--keep', metavar='DIR', help='with --demo: put what read.py gave for each demo there as JSON, to try checks on')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), copper(), screws(), heat(), rails(), sheets(), shared(), outside(), accepted(), tables()
+    reading(), cases(), on_board(), making(), copper(), plugging(), screws(), heat(), rails(), sheets(), shared(), outside(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))

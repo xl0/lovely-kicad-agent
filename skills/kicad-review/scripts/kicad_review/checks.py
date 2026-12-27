@@ -916,6 +916,13 @@ def returns(d):
 HEADS = {1.6: (3, 4), 2: (3.8, 5), 2.5: (4.5, 6), 3: (5.5, 7), 4: (7, 9), 5: (8.5, 10)}
 
 
+def screw_of(hole):
+    """3 for M3, by the name of a mounting hole or its size; None: a pin, a peg, or no metric screw"""
+    said = re.search(r'(?<![A-Z0-9])M(\d(?:\.\d)?)(?![\d.])', f'{hole["value"]} {hole["lib"].split(":")[-1]}'.replace('_', ' '))
+    size = float(said[1]) if said else next((m for m in HEADS if 0.1 <= hole['hole'] - m <= 0.35), None)
+    return size if size in HEADS else None
+
+
 @check
 def heads(d):
     """What lies under the heads of screws: copper of other nets, as the mask wears through and head or washer joins them; and other parts."""
@@ -923,14 +930,13 @@ def heads(d):
     for h in (d.board or {}).get('screws', []):
         if d.parts.get(h['ref'], {}).get('dnp'):
             continue
-        said = re.search(r'(?<![A-Z0-9])M(\d(?:\.\d)?)(?![\d.])', f'{h["value"]} {h["lib"].split(":")[-1]}'.replace('_', ' '))
-        size = float(said[1]) if said else next((m for m in HEADS if 0.1 <= h['hole'] - m <= 0.35), None)
+        size = screw_of(h)
         for layer in {**h['near'], **h.get('bodies', {})}:
             # ground around a hole that is on no net is what most people want there
             found = sorted([(mm, d.name(net)) for net, mm in h['near'].get(layer, {}).items() if net and not (is_ground(net) and not h['net'])] +
                            [(mm, f'the body of {ref}') for ref, mm in h.get('bodies', {}).get(layer, {}).items() if not d.parts.get(ref, {}).get('dnp')])
             say = lambda some: f'{h["ref"]} {layer}: ' + ', '.join(f'{what} {mm:.1f} mm' for mm, what in some[:4]) + (' ...' if len(some) > 4 else '')
-            if size not in HEADS:  # a pin, a peg, or no metric screw
+            if not size:  # a pin, a peg, or no metric screw
                 if some := [i for i in found if i[0] < h['hole'] / 2 + 1.5]:
                     unknown.append(f'{say(some)} (hole {h["hole"]:g})')
                 continue
@@ -947,6 +953,58 @@ def heads(d):
         yield 'number', 'head', 'washers', f'outside the smallest head of an M{size:g} screw ({HEADS[size][0]:g} mm across), but under its washer ({HEADS[size][1]:g} mm); {from_middle}{"; ".join(found)}. What goes on there?'
     if unknown:
         yield 'number', 'head', 'holes', f'mounting holes that fit no metric screw by name or size, with copper or a part less than 1.5 mm from their edge; {from_middle}{"; ".join(unknown)}. What goes through them?'
+
+
+def side_of(way):
+    """A direction on the board as one sees it on the screen, the front towards you"""
+    return ('right' if way[0] > 0 else 'left') if abs(way[0]) > abs(way[1]) else ('bottom' if way[1] > 0 else 'top')
+
+
+@check
+def plugs(d):
+    """What stands in the way of plug, cable and finger at a connector."""
+    p = (d.board or {}).get('plugging')
+    if not p:
+        return
+    far, flat, nail, beside = p['reach']
+    unsure, upright = [], []
+    tell = lambda a: f'{a["what"]} {a["mm"]:g} mm before it' + (f' and {a["aside"]:g} mm off its middle' if a['aside'] else '') + (f', {a["high"]:g} mm high ({a["why"]})' if a['high'] else ', height not known')
+    more = lambda some, n: '; '.join(map(tell, some[:n])) + (f'; and {len(some) - n} more' if len(some) > n else '')
+    for c in p['each']:
+        ref, reach = c['ref'], flat if c['flat'] else far
+        if c['kind'] == 'upright':
+            if c['round']:
+                upright.append(f'{ref}: ' + ', '.join(f'{what} {mm:g} mm off' + (f' ({high:g} high)' if high else ' (height not known)') for mm, what, high in c['round'][:3]))
+            continue
+        if c['kind'] == 'unsure':
+            tall = [a for a in c['ahead'] if a['hit'] is not False and a['mm'] < 5]
+            if tall:
+                unsure.append(f'{ref}: ' + ' or '.join(f'{side_of(w)}: ' + (', '.join([f'{a["what"]} {a["mm"]:g} mm' for a in tall if a['way'] == w][:4]) or 'nothing within 5 mm') for w in c['ways']))
+            continue
+        plug = c['plug'] or {}
+        where = f'its mouth looks to the {side_of(c["ways"][0])} (by {" and ".join(c["signs"])}); within {reach} mm of it'
+        leaves = 'a flat cable leaves some 0.5 mm above the board and rises slowly' if c['flat'] else f'the {plug["name"]} is {plug["h"]:g} mm high' if plug.get('h') and c['high'] else \
+            f'the connector is {c["high"]:g} mm high' if c['high'] else 'how high it is isn\'t known'
+        sure, maybe = ([a for a in c['ahead'] if a['hit'] is h] for h in (True, None))
+        if sure:
+            yield 'odd', 'plug', ref, f'{where}: {more(sure, 4)}. In the way of plug, cable or fingers? {leaves[0].upper() + leaves[1:]}'
+        elif maybe:
+            yield 'number', 'plug', ref, f'{where}: {more(maybe, 4)}; {leaves}'
+        room = (plug.get('h') or 0) / 2 - (c['high'] or 0) / 2
+        if c['edge'] and c['edge'] > 1 and c['high'] and room > 0.3 and not c['flat']:
+            yield 'odd', 'plug_edge', ref, (f'the board goes on for {c["edge"]:.1f} mm before its mouth (by {" and ".join(c["signs"])}), and the {plug["name"]} ({plug["h"]:g} mm high, the connector {c["high"]:g}) reaches '
+                                            f'{room:.1f} mm below the board\'s surface: does it go in all the way?')
+        if c['flat'] and c['round']:
+            yield 'number', 'latch', ref, f'taller parts within {nail} mm, for the finger nail at its latch, which opens in front or behind: ' + ', '.join(f'{what} {mm:g} mm off' + (f' ({high:g} high)' if high else ' (height not known)') for mm, what, high in c['round'][:5])
+    for one, two, apart, need in p['rows']:
+        if need and need > apart:
+            yield 'odd', 'side_by_side', one, f'{one} and {two} look the same way, their middles {apart:g} mm apart: their plugs need {need:g}'
+    if rows := [f'{one} and {two} {apart:g} mm' for one, two, apart, need in p['rows'] if not need]:
+        yield 'number', 'side_by_side', 'plugs', f'connectors beside each other that look the same way, from middle to middle: {", ".join(rows)}. How wide are their plugs?'
+    if unsure:
+        yield 'number', 'plug', 'unsure', f'connectors whose mouth isn\'t sure, and what stands on the sides where it may be: {"; ".join(unsure)}'
+    if upright:
+        yield 'number', 'plug', 'upright', f'upright connectors with taller parts within {beside} mm, for the plug\'s body and the fingers: {"; ".join(upright)}'
 
 
 @check
