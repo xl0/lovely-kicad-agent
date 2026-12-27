@@ -447,7 +447,22 @@ with pcb.edit('Begun') as e:
     for named in ('--cost', 'In2.Cu=3'), ('--planes', 'none'), ('--planes', 'In1.Cu'):
         code, out, plan, _ = plane.route('A', *named)
         check(f'  {" ".join(named)}: it does', not code and plan and not plan['open'] and re.search(r'In2.Cu \d+ mm', out) and 'LEFT ALONE' not in out, out)
+        check('    and the answer says what it cuts, if that is not just a millimetre', 'In2.Cu 1 mm' in out or re.search(r'CUTS INTO THE PLANE of GND on In2.Cu: \d+ mm of tracks lie in it; the longest slot is \d+ mm across, x \d+..\d+, y \d+..\d+, of A; the plane stays in one piece', out), out)
     plane.kc('stop', '--discard')
+    # Both halves of a plane hang on a neck 0.4 mm wide, and the only way for A leads through it
+    neck = Small('neck', dict(A=((37, 15), (27, 40))), [*((x, (5.7, y), (59.3, y), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for y in (22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)), *((x, (32, a), (32, b), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for a, b in ((5.7, 22), (32, 49.3))),
+                 ('In2.Cu', (31.5, 5.7), (31.5, 30), None), ('In2.Cu', (32.5, 24), (32.5, 49.3), None)],
+                 2, planes={'In2.Cu': 'GND'})
+    neck.kc('start', '--convert')
+    code, out, plan, _ = neck.route('A', '--cost', 'In2.Cu=3')
+    check('a plane that a track cuts through: told, and into how many pieces', plan and not plan['open'] and 'the plane falls into 2 pieces, 1 before' in out, out)
+    neck.kc('stop', '--discard')
+    # Three lines of one chip and one of another part, all behind a wall
+    chip = Small('chip', {**{f'N{k}': ((15, 20 + 2 * k), (45, 20 + 2 * k)) for k in range(3)}, 'M': ((20, 35), (40, 35))}, [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
+    chip.kc('start', '--convert')
+    code, out, plan, _ = chip.route('N*', 'M')
+    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average. If it can' in out, out)
+    chip.kc('stop', '--discard')
     # With 5 m of tracks of another net on 25 cm2 the same layer is a signal layer with a pour
     pour = Small('pour', dict(A=((20, 20), (40, 20))), [*((x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')), *(('In2.Cu', (7, 8 + k), (58, 8 + k), f'N{k % 5}') for k in range(0, 40, 2) if not 16 < 8 + k < 24)],
                  2, planes={'In2.Cu': 'GND'})

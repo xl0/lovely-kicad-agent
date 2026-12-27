@@ -133,6 +133,7 @@
     Not from the start: that costs the others vias where nothing was wrong.
     `bundle.py` (`--bundle`): lines in the same order at both ends of a bus, laid first and side by side; `sideBySide` in `router.cpp`: each line as close as it
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
+    `advice.py`: what the answer says beyond the lines: slots that new tracks cut into planes, the part most open lines end at.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
     The copy's pads get the nets, and the rest goes on as always.

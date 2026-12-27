@@ -84,6 +84,8 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
 
 - `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.
   "no way through, even across the other new lines": something fixed is in the way, more time won't help.
+- `U22 has 7 of the 9 open lines`: that part stands badly for its lines. Ask whether it may move, before you open a plane or give more time.
+- `CUTS INTO THE PLANE of GND`: how much track lies in a plane you have opened, the longest slot and where, and whether the plane falls into pieces. Show the person.
 - `it would have cost X a line that is joined now`: with `--may-move`, X found no way back, so it stays as it was, and what stood in its room went back.
   The rest of the plan holds. `NOTHING GAINED`: no line found a way; nothing is moved then.
 - `left open, as the way found is a detour`: more than ten times as long as straight, and by 30 mm at least. Nobody wants such a line, and it takes others'

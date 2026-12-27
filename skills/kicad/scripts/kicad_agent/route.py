@@ -39,7 +39,7 @@ from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlign
 
 from .board import layer_name, on_layers, within as in_zone  # noqa: E402
 from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, ratsnest, refill, simple, snapshot  # noqa: E402
-from . import bundle  # noqa: E402
+from . import advice, bundle  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, like_pairs, match, net_lengths  # noqa: E402
@@ -512,7 +512,9 @@ def lay_open(c, a, d):
     of_pairs = {n for p in pairs for n in p}
 
     # On what terms
-    planes, costs, via, (of_power, dear) = wishes(a, board, power_layers(f'{c.project}.kicad_pcb', board))
+    own_planes = power_layers(f'{c.project}.kicad_pcb', board)
+    planes, costs, via, (of_power, dear) = wishes(a, board, own_planes)
+    whole_planes = advice.fills(api, own_planes[0])
     widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(a.width, '--width') for n in matching([pattern], every)]
     apart, keep_apart = [], []
     for both, v in pairs_in(a.apart, '--apart'):
@@ -922,6 +924,8 @@ def lay_open(c, a, d):
         lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, cost.get(e.net.name, e.net.name if e.net.name in kept else ''), e.net.name in poured, detours.get(e.net.name)))
     if len(is_open) > FEW:
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
+    if share := advice.hang_on(is_open, {p.id: p for p in pads}):
+        lines.append(share)
     if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:
         lines.append(f'NOT LOOKED FOR to the end, as the time was up: {sum(hurried.values())} open lines in {some(sorted(hurried))}. Give more --seconds than {a.seconds}, or fewer nets at once')
     if more := {n: still[n] - was_open[n] for n in still if n not in names and still[n] > was_open[n]}:
@@ -1004,6 +1008,7 @@ def lay_open(c, a, d):
                      f'--cost {next(reversed(of_power))}.Cu=3 opens one to tracks, which cut it; --planes none opens all')
     if dear:
         lines.append('tracks avoid ' + ', '.join(f'{x}.Cu ({why})' for x, why in dear.items()) + f': {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
+    lines += advice.slots(whole_planes, advice.fills(api, own_planes[0]), tracks)
     thin_between = {k: mm for k, mm in laminates(api).items() if mm <= THIN}
     if over := [x for x in upon(tracks, after.values(), thin_between, poured) if x[0] >= LONG_OVER]:
         lines.append(f'{len(over)} pairs of lines run over one another on neighbouring copper layers, with nothing but laminate between, for {LONG_OVER} mm and more: ' +
