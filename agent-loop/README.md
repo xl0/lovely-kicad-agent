@@ -210,6 +210,15 @@ without KiCad.
 
 The tests of `skills/freecad`, with FreeCAD in containers on the build host: `freecad/README.md`.
 
+## speed/: how long `kc` takes
+
+    agent-loop/speed/speed.py run before.json;  (change something)  agent-loop/speed/speed.py run after.json
+    agent-loop/speed/speed.py table before.json after.json
+
+The everyday commands on a small, a middle and a large demo, on the build host: seconds, CPU of `kc` and of KiCad, memory, and
+whether the answers are the same. Without a window unless `--window`: as a person has KiCad, which answers small requests
+in a tenth of the time. `--tree` measures another working copy, `--build` another KiCad, `--ops read,edit --demos small` some of it.
+
 ## routing/
 
 A router outside KiCad, jobs beside a person, and what compares ways to route: `routing/README.md`.
