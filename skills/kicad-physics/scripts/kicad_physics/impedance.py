@@ -162,18 +162,8 @@ def check(d, wanted=(), nets=(), tol=10.0, jobs=None, rise=None, long=False):
     for t in d['tracks']:
         widest[t['net'], t['layer']] = max(widest[t['net'], t['layer']], t['w'])
     samples, todo, where = [], {}, {}
-    walked = {n for n, v in tg.items() if v[1] != 'd' or pair_of(n)[1]}
-    expect = sum(max(1, np.linalg.norm(Bp - A) / STEP) for t in d['tracks'] if t['net'] in walked for A, Bp in pieces(t))
-    told = False
+    places = []                                       # where to cut, net by net
     for net, (z0, mode, source, given) in tg.items():
-        spent = time.time() - t0
-        if not told and spent > 3 and samples:      # how long the cuts take, early: they run in this process
-            est = spent * (expect / len(samples) - 1)
-            print(f'cutting {expect:.0f} places: about {est:.0f} s more, then the solving', file=sys.stderr, flush=True)
-            told = True
-            if est > LONG and not long:
-                raise Problem(f'this would take more than {(est + 59) // 60:.0f} minutes ({expect:.0f} cuts of {len(tg)} nets); '
-                              'name fewer nets or a class (--target CLASS=Zd), or pass --long')
         partner = None
         if mode == 'd':
             partner, positive = pair_of(net)
@@ -189,79 +179,93 @@ def check(d, wanted=(), nets=(), tol=10.0, jobs=None, rise=None, long=False):
                 L = np.linalg.norm(Bp - A)
                 if L < 1e-6:
                     continue
-                run = len(samples)               # the cuts of one straight piece share this
+                run = len(places)                # the cuts of one straight piece share this
                 u = (Bp - A) / L
                 n = np.array([-u[1], u[0]])
                 for x in np.arange(min(STEP / 2, L / 2), L, STEP):
                     c = A + x * u
                     if any(np.linalg.norm(c - q) < r for q, r in vias[net] + vias.get(partner, [])):
                         continue               # in a via's antipad: no line
-                    cut, planes, sec, got, half, air = B.window(c, n, t['layer'], drive)
-                    s = {'net': net, 'pair': partner if mode == 'd' else None, 'layer': t['layer'], 'at': c.tolist(), 'dir': u.tolist(), 'w': t['w'],
-                         'len': min(STEP, L), 'refs': B.refs(planes, t['layer']), 'target': z0, 'mode': mode,
-                         'rise': rise_of(net, d['nets'][net]['class'], rise), 'run': run}
-                    samples.append(s)
-                    # the nearest neighbour of another net on this layer, a track (not a plane's copper), within reach
-                    mine = [r for r in cut[t['layer']] if r[2] in drive and r[0] <= 0 <= r[1]]
-                    if not mine or not 0.85 * t['w'] < mine[0][1] - mine[0][0] < 1.15 * t['w']:
-                        s['kind'] = 'bend'     # the cut runs along a track or over a pad: no line here
-                        continue
-                    s['window'] = (half, air)
-                    span = (min(b[0] for b in sec.conductors), max(b[1] for b in sec.conductors))
-                    h = min((b[2] for b in sec.conductors), default=1) or 0.1
-                    reach = max(0.25, 5 * min(h, sec.height - sec.conductors[0][3]))
-                    near = [(min(abs(r[0] - span[1]), abs(span[0] - r[1])), r) for r in cut[t['layer']]
-                            if r[2] and r[2] not in drive and r[2] not in quiet and r[1] - r[0] < 1.0
-                            and (r[0] >= span[1] or r[1] <= span[0])]
-                    near = [x for x in near if x[0] <= reach]
-                    if got[:2] == [0, 1] and sec.conductors[1][1] - sec.conductors[1][0] > 1.15 * widest[partner, t['layer']]:
-                        s['kind'] = 'bend'     # the cut runs along the partner
-                        continue
-                    if got[:2] == [0, 1]:
-                        s['kind'] = 'pair' if mode == 'd' else 'se'
-                        a, b = sorted(sec.conductors[:2])
-                        s['gap'] = b[0] - a[1]
-                    else:
-                        s['kind'] = 'single'
-                        sec.conductors = sec.conductors[:1]
-                    if s['refs'] == [None, None]:
-                        s['kind'] = 'noplane'
-                        continue
-                    # and the nearest one on another layer with no plane between: a track that runs along (not one that crosses)
-                    over = []
-                    for l in B.order:
-                        if l == t['layer']:
-                            continue
-                        (y, th), (yl, tl) = B.layer_y[t['layer']], B.layer_y[l]
-                        away, plane = (y - yl - tl, sec.planes[0]) if yl < y else (yl - y - th, sec.planes[1])
-                        if away > reach or plane is not None and away > plane - 1e-6:
-                            continue
-                        for r in cut[l]:
-                            aside = max(0.0, r[0] - span[1], span[0] - r[1])
-                            if r[2] and r[2] not in drive and r[2] not in quiet and aside <= reach and r[1] - r[0] <= 1.15 * widest[r[2], l]:
-                                over.append((math.hypot(aside, away), aside, away, l, r))
-                    beside = [min(near)[1]] if near else []
-                    aggressors = [(t['layer'], r) for r in beside]
-                    if near:
-                        s['aggressor'], s['spacing'] = beside[0][2], min(near)[0]
-                    if over:
-                        _, aside, away, l, r = min(over)
-                        s['broad'] = (r[2], l, away, aside, B.layer_y[l][0] > B.layer_y[t['layer']][0])
-                        aggressors.append((l, r))
-                    ylo = B.layer_y[t['layer']][0] - sec.conductors[0][2]          # the section's floor
-                    for l, r in aggressors:
-                        yl, tl = B.layer_y[l]
-                        box = (r[0], r[1], yl - ylo, yl + tl - ylo)
-                        sec.grounds = [g for g in sec.grounds if not all(abs(p - q) < 1e-9 for p, q in zip(g, box))]
-                        sec.conductors.append(box)
-                    s['key'] = k = key(sec, (s['kind'], len(aggressors), bool(near)))
-                    todo.setdefault(k, sec)
-                    where.setdefault(k, (c, n, t['layer'], drive + ([s['aggressor']] if near else []), half, air))
-                    s['cut'] = (c, n, t['layer'], drive + ([s['aggressor']] if near else []))
-    t_cut = time.time() - t0
+                    places.append((net, z0, mode, partner, drive, t, L, u, run, c, n))
     jobs = jobs or len(os.sched_getaffinity(0))
     global BOARD
-    BOARD = B                                         # for the mends, in the pool's processes (forked)
+    BOARD = B                                         # for the pools' processes (forked)
+    windows, told = [], False
+    with Pool(jobs) as pool:
+        for w in pool.imap(_window, [(c, n, t['layer'], drive) for _, _, _, _, drive, t, _, _, _, c, n in places], chunksize=4):
+            windows.append(w)
+            first = time.time() if len(windows) == 1 else first    # the processes are at work from here on
+            spent = time.time() - first
+            if not told and spent > 3 and len(windows) > 8 * jobs:      # how long the cuts take, early
+                est = spent * (len(places) - len(windows)) / len(windows)
+                print(f'cutting {len(places)} places: about {est:.0f} s more, then the solving', file=sys.stderr, flush=True)
+                told = True
+                if est > LONG and not long:
+                    raise Problem(f'this would take more than {(est + 59) // 60:.0f} minutes ({len(places)} cuts of {len(tg)} nets); '
+                                  'name fewer nets or a class (--target CLASS=Zd), or pass --long')
+    for (net, z0, mode, partner, drive, t, L, u, run, c, n), (cut, planes, sec, got, half, air) in zip(places, windows):
+        s = {'net': net, 'pair': partner if mode == 'd' else None, 'layer': t['layer'], 'at': c.tolist(), 'dir': u.tolist(), 'w': t['w'],
+             'len': min(STEP, L), 'refs': B.refs(planes, t['layer']), 'target': z0, 'mode': mode,
+             'rise': rise_of(net, d['nets'][net]['class'], rise), 'run': run}
+        samples.append(s)
+        # the nearest neighbour of another net on this layer, a track (not a plane's copper), within reach
+        mine = [r for r in cut[t['layer']] if r[2] in drive and r[0] <= 0 <= r[1]]
+        if not mine or not 0.85 * t['w'] < mine[0][1] - mine[0][0] < 1.15 * t['w']:
+            s['kind'] = 'bend'     # the cut runs along a track or over a pad: no line here
+            continue
+        s['window'] = (half, air)
+        span = (min(b[0] for b in sec.conductors), max(b[1] for b in sec.conductors))
+        h = min((b[2] for b in sec.conductors), default=1) or 0.1
+        reach = max(0.25, 5 * min(h, sec.height - sec.conductors[0][3]))
+        near = [(min(abs(r[0] - span[1]), abs(span[0] - r[1])), r) for r in cut[t['layer']]
+                if r[2] and r[2] not in drive and r[2] not in quiet and r[1] - r[0] < 1.0
+                and (r[0] >= span[1] or r[1] <= span[0])]
+        near = [x for x in near if x[0] <= reach]
+        if got[:2] == [0, 1] and sec.conductors[1][1] - sec.conductors[1][0] > 1.15 * widest[partner, t['layer']]:
+            s['kind'] = 'bend'     # the cut runs along the partner
+            continue
+        if got[:2] == [0, 1]:
+            s['kind'] = 'pair' if mode == 'd' else 'se'
+            a, b = sorted(sec.conductors[:2])
+            s['gap'] = b[0] - a[1]
+        else:
+            s['kind'] = 'single'
+            sec.conductors = sec.conductors[:1]
+        if s['refs'] == [None, None]:
+            s['kind'] = 'noplane'
+            continue
+        # and the nearest one on another layer with no plane between: a track that runs along (not one that crosses)
+        over = []
+        for l in B.order:
+            if l == t['layer']:
+                continue
+            (y, th), (yl, tl) = B.layer_y[t['layer']], B.layer_y[l]
+            away, plane = (y - yl - tl, sec.planes[0]) if yl < y else (yl - y - th, sec.planes[1])
+            if away > reach or plane is not None and away > plane - 1e-6:
+                continue
+            for r in cut[l]:
+                aside = max(0.0, r[0] - span[1], span[0] - r[1])
+                if r[2] and r[2] not in drive and r[2] not in quiet and aside <= reach and r[1] - r[0] <= 1.15 * widest[r[2], l]:
+                    over.append((math.hypot(aside, away), aside, away, l, r))
+        beside = [min(near)[1]] if near else []
+        aggressors = [(t['layer'], r) for r in beside]
+        if near:
+            s['aggressor'], s['spacing'] = beside[0][2], min(near)[0]
+        if over:
+            _, aside, away, l, r = min(over)
+            s['broad'] = (r[2], l, away, aside, B.layer_y[l][0] > B.layer_y[t['layer']][0])
+            aggressors.append((l, r))
+        ylo = B.layer_y[t['layer']][0] - sec.conductors[0][2]          # the section's floor
+        for l, r in aggressors:
+            yl, tl = B.layer_y[l]
+            box = (r[0], r[1], yl - ylo, yl + tl - ylo)
+            sec.grounds = [g for g in sec.grounds if not all(abs(p - q) < 1e-9 for p, q in zip(g, box))]
+            sec.conductors.append(box)
+        s['key'] = k = key(sec, (s['kind'], len(aggressors), bool(near)))
+        todo.setdefault(k, sec)
+        where.setdefault(k, (c, n, t['layer'], drive + ([s['aggressor']] if near else []), half, air))
+        s['cut'] = (c, n, t['layer'], drive + ([s['aggressor']] if near else []))
+    t_cut = time.time() - t0
     print(f'{len(samples)} cuts in {t_cut:.0f} s; solving {len(todo)} cross-sections on {jobs} processes', file=sys.stderr, flush=True)
     with Pool(jobs) as pool:
         # a sample spread over all sections (they come net by net) first: each process one at a time, so the time of the
@@ -396,6 +400,12 @@ def mend(remake, pair, w0, z0, target):
 
 
 BOARD = None
+
+
+def _window(place):
+    return BOARD.window(*place)
+
+
 CHECKED = 0.9     # share of a net's length on a layer whose sections a mend is checked at (the longest first), at most 40
 
 

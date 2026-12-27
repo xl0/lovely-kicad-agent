@@ -468,7 +468,12 @@ if 'board' in out['documents']:
             'mount': {board_types_pb2.FMS_SMD: 'smd', board_types_pb2.FMS_THROUGH_HOLE: 'th'}.get(a.mounting_style, ''),
             'dnp': a.do_not_populate, 'no_bom': a.exclude_from_bill_of_materials, 'no_pos': a.exclude_from_position_files})
     tracks, vias, zones = {}, {}, {}
+    alike = {}  # {what a track is: how many times it is there}; its length counts once
     for t in b.get_tracks():
+        this = t.net.name, layer_name(t.layer), t.width, *sorted((mm(t.start), mm(t.end))), mm(t.mid) if hasattr(t, 'mid') else None
+        alike[this] = alike.get(this, 0) + 1
+        if alike[this] > 1:
+            continue
         layer = tracks.setdefault(t.net.name, {}).setdefault(layer_name(t.layer), {})
         w = f'{t.width / MM:g}'
         layer[w] = layer.get(w, 0) + t.length() / MM
@@ -487,5 +492,5 @@ if 'board' in out['documents']:
             d = zones.setdefault(z.net.name, {})
             d[layer_name(layer)] = d.get(layer_name(layer), 0) + sum(area(p.outline) - sum(map(area, p.holes)) for p in polys)
     out['board'] = {'outline': pcb.outline(), 'copper': copper, 'thickness': thickness, 'classes': classes, 'sizes': sizes,
-                    'footprints': footprints, 'screws': (holes := screws(b, board_parts)), 'plugging': plugging(b, board_parts, session.project, holes), 'ways': ways(b, board_parts, depths), 'tracks': tracks, 'vias': vias, 'zones': zones}
+                    'footprints': footprints, 'screws': (holes := screws(b, board_parts)), 'plugging': plugging(b, board_parts, session.project, holes), 'ways': ways(b, board_parts, depths), 'tracks': tracks, 'doubled': [[*k[:2], *k[3:5], n] for k, n in alike.items() if n > 1], 'vias': vias, 'zones': zones}
 json.dump(out, open(sys.argv[1], 'w'))

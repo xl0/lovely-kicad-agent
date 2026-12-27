@@ -14,6 +14,26 @@ minutes, and it waits while two builds run there; a FAIL line as soon as a part 
 if the connection goes: start it again (`build/README.md` has how). `--here`: on this machine, on a copy of the build, three
 suites at a time, 15 to 30 minutes.
 
+## remote_review.sh: what can be computed for a review, on the build host
+
+    agent-loop/remote_review.sh https://HOST/REPO.git COMMIT FOLDER OUT [--drops FILE]
+
+For a board in a public repository: nothing is computed on this machine. FOLDER is the one with the `.kicad_pro`, COMMIT a whole
+hash or a branch, OUT a new directory here. Read `OUT/index.md` first: failed steps, then the commit, versions and a line for each step.
+
+- What runs, side by side on 16 CPUs: `kr read` (`review/`), `kc drc --parity` and `kc erc` (`log/`), `kp impedance` for what the
+  classes ask and for every net (`impedance/`), `kp drop` (`drops/`), the copper layers (`plots/`), 3D from six sides (`3d/`).
+- FILE has a line for each `kp drop`, with what is wanted: `5V --source U2.6 --load J8.1,J8.2=0.5   # < 50 mV`. The index says whether
+  it holds. A return in GND is a line of its own: source at the load's ground pins, load at the supply's. Add the two yourself.
+- "ran" means that a step did its work, not that the board is right. Exit code 1: a step failed; 2: nothing was computed.
+- Only FOLDER is fetched, without credentials, in a container of its own; the steps run in another without a network. Nothing of the
+  repository is run. Libraries and 3D models outside FOLDER are missing then: the index names them.
+- One review at a time, but it doesn't wait for the tests' slots. Containers and clone go at the end, after Ctrl-C at once, and after a
+  lost connection within two minutes.
+- It takes KiCad from `dist/lovely-kicad` and the skills of `master`; `SKILLS=TREE-ISH` for others.
+
+The host's part is `build/ctl/review.sh` and `review_clone.sh`; the steps are in `review_steps.py`; `store.sh` is shared with `all.sh`.
+
 ## Watching an agent work
 
     agent-loop/bed.py list               # the beds that are up

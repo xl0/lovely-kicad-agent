@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,8 @@ def command(name, help, *arguments):
         c.add_argument(*names.split(), **options)
 
 
-command('read', 'write the design as it is open in KiCad to text files, and tell what the checks found')
+command('read', 'write the design as it is open in KiCad to text files, and tell what the checks found',
+        ('--json', {'metavar': 'FILE', 'help': 'what was read of the design there too, for other tools'}))
 command('again', 'parts, pins or nets as they are now, in full', ('names', {'nargs': '+', 'help': 'U1 U1.3 /SCL'}))
 command('pins', 'the pins of a part against the pin table of its data sheet', ('ref', {}), ('file', {'help': 'the PDF, or its text'}),
         ('--pages', {'help': 'only these: 4 or 4-6'}),
@@ -71,8 +73,8 @@ def on_disk(named):
     return found[0][:-len('.kicad_pro')] if len(found) == 1 else None
 
 
-def read(project):
-    """(Design, its directory for files, notes), fresh from KiCad."""
+def read(project, keep=None):
+    """(Design, its directory for files, notes), fresh from KiCad. keep: what was read goes to that file too"""
     with tempfile.TemporaryDirectory() as t:
         told = kc(project, 'py', os.path.join(HERE, 'read.py'), t + '/design.json')
         if told.returncode:
@@ -81,6 +83,8 @@ def read(project):
             print(told.stdout.strip())
         with open(t + '/design.json') as f:
             data = json.load(f)
+        if keep:
+            shutil.copy(t + '/design.json', keep)
     place = files_of(data['project'])
     if not data['parts']:
         sys.exit(f'kr: {data["project"]} has no schematic with parts in KiCad: a review goes by the schematic')
@@ -214,7 +218,7 @@ def main(a):
             sys.exit(f'kr: no project at {a.project} (or several: name one)')
         place = files_of(project or 'no-project')
     else:
-        d, place, said = read(a.project)
+        d, place, said = read(a.project, getattr(a, 'json', None))
         project = d.data['project']
     if a.command == 'read':
         files = words.text(d)

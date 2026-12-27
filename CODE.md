@@ -52,7 +52,8 @@
   The branches named below went into it; `next` is the same as it was before, with an older form of the fixes.
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
 - `build/`: container and scripts that build KiCad into `dist/` (ignored), and run the tests of `agent-loop/` on the build host
-  (`agent-loop/all.sh`, `build/ctl/test.sh`).
+  (`agent-loop/all.sh`, `build/ctl/test.sh`) and what can be computed for a review of a public repository's board
+  (`agent-loop/remote_review.sh`, `build/ctl/review.sh`).
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `calllog.py` (a line for every call of
   `kc`, `kp`, `kr`, `kb` in `~/.cache/kicad-agent/calls.jsonl` when it begins and

@@ -20,6 +20,18 @@ def from_segment(p, a, b):
     return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy), t * math.sqrt(n)
 
 
+def cells(points, r):
+    """The squares of 1 mm that a line of half the width r passes, and maybe some beside it"""
+    out = set()
+    for a, b in zip(points, points[1:]):
+        (x0, y0), (x1, y1) = sorted((a, b))
+        for x in range(math.floor(x0 - r), math.floor(x1 + r) + 1):
+            s, t = ((min(max(at, x0), x1) - x0) / (x1 - x0) if x1 > x0 else k for k, at in enumerate((x - r, x + 1 + r)))
+            ys = y0 + s * (y1 - y0), y0 + t * (y1 - y0)
+            out.update((x, y) for y in range(math.floor(min(ys) - r - 1e-6), math.floor(max(ys) + r + 1e-6) + 1))
+    return out
+
+
 class Fill:
     """A closed outline, for many questions: its edges are kept by the millimetre of y they pass"""
 
@@ -59,11 +71,11 @@ class Net:
 
     def __init__(self, depths):
         self.depths, self.next, self.number = depths, collections.defaultdict(list), itertools.count()
-        self.tracks, self.vias, self.pads, self.fills = [], [], [], []
+        self.tracks, self.vias, self.pads, self.fills = {}, [], [], []
         self.built = False
 
     def track(self, layer, points, width):
-        self.tracks.append((layer, points, width / 2))
+        self.tracks[layer, tuple(points), width / 2] = None  # one that lies there many times counts once
 
     def via(self, at, size, layers):
         self.vias.append((at, size / 2, [l for l in self.depths if l in layers]))
@@ -111,20 +123,32 @@ class Net:
         for i, (l, points, r) in enumerate(self.tracks):
             for k, p in ((0, points[0]), (1, points[-1])):
                 ends[l].append((('end', i, k), p))
+        ends_in, spots_in = collections.defaultdict(list), collections.defaultdict(list)  # {(layer, cell): [numbers in ends[l], spots[l]]}
+        for l, found in ends.items():
+            for k, (_, p) in enumerate(found):
+                ends_in[l, (math.floor(p[0]), math.floor(p[1]))].append(k)
+        for l, found in spots.items():
+            for k, (_, p, r, o) in enumerate(found):
+                x0, y0, x1, y1 = o.box if o else (p[0], p[1], p[0], p[1])
+                for x in range(math.floor(min(x0, p[0]) - r), math.floor(max(x1, p[0]) + r) + 1):
+                    for y in range(math.floor(min(y0, p[1]) - r), math.floor(max(y1, p[1]) + r) + 1):
+                        spots_in[l, (x, y)].append(k)
         for i, (l, points, r) in enumerate(self.tracks):
             on = []  # [(how far along, node)]
+            passed = cells(points, r)
+            near = lambda all_, by: [all_[l][k] for k in sorted({k for c in passed for k in by.get((l, c), ())})]
             x0, y0 = min(p[0] for p in points) - r, min(p[1] for p in points) - r
             x1, y1 = max(p[0] for p in points) + r, max(p[1] for p in points) + r
             starts = [0, *itertools.accumulate(math.dist(a, b) for a, b in zip(points, points[1:]))]
 
             def nearest(p):
                 return min((d, s + t) for (a, b), s in zip(zip(points, points[1:]), starts) for d, t in [from_segment(p, a, b)])
-            for node, p in ends[l]:
+            for node, p in near(ends, ends_in):
                 if node[1] == i:
                     on.append((starts[-1] * node[2], node))
                 elif x0 <= p[0] <= x1 and y0 <= p[1] <= y1 and (n := nearest(p))[0] <= r:
                     on.append((n[1], node))
-            for node, p, r2, outline in spots[l]:
+            for node, p, r2, outline in near(spots, spots_in):
                 if outline:
                     b = outline.box
                     if b[0] > x1 or b[2] < x0 or b[1] > y1 or b[3] < y0:

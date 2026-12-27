@@ -692,6 +692,19 @@ def drills(d):
 
 
 @check
+def doubled(d):
+    """One track many times at the same place, of which the DRC says nothing. Twice is found on good boards."""
+    nets = {}
+    for net, layer, a, b, n in (d.board or {}).get('doubled', []):
+        nets.setdefault(net, []).append((n, layer, a, b))
+    for net, found in nets.items():
+        n, layer, a, b = max(found)
+        if n > 2:
+            yield 'odd', 'doubled', d.name(net), (f'{sum(f[0] - 1 for f in found)} tracks too many, each on top of one just like it; the most: {n} times ({a[0]:g}, {a[1]:g}) to ({b[0]:g}, {b[1]:g}) '
+                                                  f'on {layer}. Some tool lays them again and again: keep one of each')
+
+
+@check
 def classes(d):
     """Tracks much narrower than their net class asks, where that class is not the default one."""
     if not d.board:

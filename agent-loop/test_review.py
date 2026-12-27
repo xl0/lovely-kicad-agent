@@ -208,6 +208,10 @@ def on_board():
     check('a hole without a number is no such pad', not told(made(*chip, board={'footprints': feet(2) | more}), 'pads'))
     check('vias without a drill', told(made(*chip, board={'vias': {'GND': {'1e-05': 9}}}), 'drill', 'fault'))
     check('ordinary vias', not told(made(*chip, board={'vias': {'GND': {'0.2': 9, '0.4': 2}}}), 'drill'))
+    again = lambda n: made(*chip, board={'doubled': [['+3V3', 'F.Cu', [1, 1], [2, 1], n], ['GND', 'F.Cu', [1, 1], [2, 1], 2]]})
+    got = told(again(64), 'doubled', 'odd')
+    check('one track 64 times at a place', len(got) == 1 and '63 tracks too many' in got[0][3], got)
+    check('a track twice, as good boards have', not told(again(2), 'doubled'))
     laid = {'tracks': {'+3V3': {'F.Cu': {'0.2': 40, '1': 5}}}, 'classes': {'+3V3': 'Default'}}
     amps = lambda a: made(*chip, board=laid, said={'supplies': {'+3V3': {'amps': a}}})
     check('track too narrow for what is said', told(amps(3), 'copper', 'odd'))
