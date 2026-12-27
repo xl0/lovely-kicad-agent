@@ -938,8 +938,14 @@ def lay_open(c, a, d):
         lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, cost.get(e.net.name, e.net.name if e.net.name in kept else ''), e.net.name in poured, detours.get(e.net.name)))
     if len(is_open) > FEW:
         lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
-    if share := advice.hang_on(is_open, {p.id: p for p in pads}):
-        lines.append(share)
+    by_id = {p.id: p for p in pads}
+    on_net = collections.defaultdict(set)
+    for p in pads:
+        if p.net in names:
+            on_net[p.net].add(p.part.ref)
+    on_net = list(on_net.values())
+    lines += filter(None, (advice.hang_on([([p.part for x in (e.start, e.end) if (p := by_id.get(x.item.value))], e.length.value_nm / MM, None) for e in is_open], 'open lines', on_net),
+                           advice.hang_on(advice.long_ways(pads, after.values(), {t.net.name for t in tracks} - poured - of_groups - set(still)), 'lines that go a long way round', on_net)))
     if a.keep_off and is_open and (inside_ := [e for e in is_open if any(b[0] <= p.position.x_nm / MM <= b[2] and b[1] <= p.position.y_nm / MM <= b[3] for b in (box_of(x.partition(':')[0]) for x in a.keep_off) for p in (e.start, e.end))]):
         lines.append(f'{len(inside_)} of the open lines end in a --keep-off')
     if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:

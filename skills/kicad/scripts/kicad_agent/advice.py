@@ -2,6 +2,7 @@
 import collections
 import math
 
+from kipy.board_types import Via
 from kipy.proto.board import board_types_pb2 as bt
 
 from .board import layer_name
@@ -11,7 +12,8 @@ from .room import Area, sides
 
 MM = 1e6
 SLOT = 5  # mm: shorter ones in a plane are not worth a word
-MANY = 3  # open lines on one part, and half of all
+MANY = 3  # open or long lines on one part, and half of all
+ROUND, FARTHER = 3, 20  # times the straight way and mm more than it: a long way round
 
 
 def fills(board, planes):
@@ -60,19 +62,40 @@ def slots(before, after, tracks):
     return out
 
 
-def hang_on(lines, pads):
-    """A line about the part that most of these open lines have in common, None if there is none. lines: [Edge]; pads: {id: PadOf}.
-    An end on a track counts for no part"""
-    ends = [[p.part for x in (e.start, e.end) if (p := pads.get(x.item.value))] for e in lines]
-    count = collections.Counter(part.ref for two in ends for part in {q.ref: q for q in two}.values())
+def long_ways(pads, items, nets):
+    """[(parts, mm straight, mm laid)] of those of these nets whose tracks go a long way round. Straight: the shortest tree over the net's pads"""
+    of, laid, out = collections.defaultdict(list), collections.Counter(), []
+    for p in pads:
+        if p.net in nets:
+            of[p.net].append(p)
+    for x in items:
+        if x.net.name in of and not isinstance(x, Via):
+            laid[x.net.name] += x.length() / MM
+    for n, mm in laid.items():
+        first, *rest = of[n]
+        near, straight = {k: math.dist(first.at, p.at) for k, p in enumerate(rest)}, 0
+        while near:
+            k = min(near, key=near.get)
+            straight += near.pop(k)
+            near = {i: min(far, math.dist(rest[k].at, rest[i].at)) for i, far in near.items()}
+        if mm > ROUND * straight and mm > straight + FARTHER:
+            out.append(([p.part for p in of[n]], straight, mm))
+    return out
+
+
+def hang_on(lines, what, nets):
+    """A line about the part that most of these lines have in common, None if there is none. lines: [(parts at their ends, mm straight, mm laid or None)];
+    nets: [refs of the parts on it] for each net of the plan: a board's main chip has most lines of any kind, and is not to blame for that"""
+    lines = [({q.ref: q for q in two}, *mm) for two, *mm in lines]
+    count = collections.Counter(ref for two, *_ in lines for ref in two)
     if not count:
         return None
-    ref, n = min(count.items(), key=lambda c: (-c[1], len(next(q for two in ends for q in two if q.ref == c[0]).pads)))  # of two alike the smaller: it is moved more easily
+    ref, n = min(count.items(), key=lambda c: (-c[1], len(next(two[c[0]] for two, *_ in lines if c[0] in two).pads)))  # of two alike the smaller: it is moved more easily
     if n < MANY or n * 2 < len(lines):
         return None
-    mine = [(e, two) for e, two in zip(lines, ends) if ref in {q.ref for q in two}]
-    far = collections.Counter(q.ref for _, two in mine for q in two if q.ref != ref)
-    mean = sum(e.length.value_nm for e, _ in mine) / len(mine) / MM
+    mine = [x for x in lines if ref in x[0]]
+    far = collections.Counter(r for two, *_ in mine for r in two if r != ref)
     other, m = max(far.items(), key=lambda c: c[1], default=('', 0))
-    return (f'{ref} has {n} of the {len(lines)} open lines, {mean:.0f} mm as the crow flies on average' + (f', {"all" if m == n else m} to {other}' if m * 2 >= n else '') +
-            f'. If it can stand elsewhere, moving it (`kc place --at {ref}`) may do more than more time or tracks through a plane')
+    mean = lambda k: sum(x[k] for x in mine) / n
+    return (f'{ref} has {n} of the {len(lines)} {what}, {mean(1):.0f} mm as the crow flies on average' + (f' and {mean(2):.0f} mm as laid' if mine[0][2] else '') + (f', {"all" if m == n else m} to {other}' if m * 2 >= n else '') +
+            f'; it is on {sum(ref in x for x in nets)} of the {len(nets)} nets of this plan. If it can stand elsewhere, moving it (`kc place --at {ref}`) may do more than more time or tracks through a plane')

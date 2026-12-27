@@ -89,7 +89,8 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
   "no way through, even across the other new lines": something fixed is in the way, more time won't help.
 - `that no plan of the last day has laid`: with `--again`, how much of what goes was laid by a hand, or is older. Work of the person's hands is worth
   more than a plan's: ask, or spare it with `--leave`. KiCad does not know who laid a track, so nothing is spared by itself but what is locked or grouped.
-- `U22 has 7 of the 9 open lines`: that part stands badly for its lines. Ask whether it may move, before you open a plane or give more time.
+- `U22 has 7 of the 9 open lines` (or `lines that go a long way round`: three times the straight way and 20 mm more): it may stand badly for its lines. Ask
+  whether it may move, before you open a plane or give more time. A board's main chip has most lines of any kind: `it is on 80 of the 100 nets` says so.
 - `CUTS INTO THE PLANE of GND`: how much track lies in a plane you have opened, the longest slot and where, and whether the plane falls into pieces. Show the person.
 - `it would have cost X a line that is joined now`: with `--may-move`, X found no way back, so it stays as it was, and what stood in its room went back.
   The rest of the plan holds. `NOTHING GAINED`: no line found a way; nothing is moved then.

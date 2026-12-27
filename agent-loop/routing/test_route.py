@@ -461,8 +461,16 @@ with pcb.edit('Begun') as e:
     chip = Small('chip', {**{f'N{k}': ((15, 20 + 2 * k), (45, 20 + 2 * k)) for k in range(3)}, 'M': ((20, 35), (40, 35))}, [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
     chip.kc('start', '--convert')
     code, out, plan, _ = chip.route('N*', 'M')
-    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average. If it can' in out, out)
+    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average; it is on 3 of the 4 nets of this plan. If it can' in out, out)
     chip.kc('stop', '--discard')
+    # The same three behind a wall with a way round its lower end, 6 mm from the pads or 25
+    for low, told in (45, True), (27, False):
+        long = Small('long%d' % low, {f'N{k}': ((27, 20 + 2 * k), (33, 20 + 2 * k)) for k in range(3)}, [(x, (30, 5.7), (30, low), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
+        long.kc('start', '--convert')
+        code, out, plan, _ = long.route('N*')
+        check(f'lines that go {"a long way round: the part they have in common is named" if told else "a little way round: nothing said"}', plan and not plan['open'] and
+              (re.search(r'^U1 has 3 of the 3 lines that go a long way round, 6 mm as the crow flies on average and \d\d mm as laid; it is on 3 of the 3 nets', out, re.M) is not None) == told, out)
+        long.kc('stop', '--discard')
     # With 5 m of tracks of another net on 25 cm2 the same layer is a signal layer with a pour
     pour = Small('pour', dict(A=((20, 20), (40, 20))), [*((x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')), *(('In2.Cu', (7, 8 + k), (58, 8 + k), f'N{k % 5}') for k in range(0, 40, 2) if not 16 < 8 + k < 24)],
                  2, planes={'In2.Cu': 'GND'})
