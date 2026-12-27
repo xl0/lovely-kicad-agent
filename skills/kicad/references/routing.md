@@ -51,6 +51,22 @@ as dear. A plane that is cut that badly already passes for one, too: the answer 
 The answer names them, also if lines stay open for it. A track in a plane cuts the way back of what runs over it: open one only if the person wants it,
 `--cost In2.Cu=3` for that one, `--planes none` for all.
 
+## Parts with fine pitch first: `kc fanout`
+
+    kc fanout J3                                    # all open pins of J3 together: a short track and a via each; those of one net side by side share one
+    kc fanout J3 --track 0.12 --via 0.45/0.25       # smaller than the net class says, as far as the rules allow
+    kc fanout J3 --nets 'SD_*' --may-move GND       # ground vias near pins that find no way otherwise go elsewhere; the answer names stitching vias
+                                                    # that found no other place and are gone, with where they were. Never
+                                                    # taken: vias beside a pair's layer change. A ground pin never loses its via
+    kc route --apply 4                              # a plan like the others; then `kc route` lays the lines from these vias on
+
+Lines to a connector of 0.4 mm pitch or a QFN fail at its pins, not on the way: laid one group after the other, the first take the places for vias that
+the next would need. So the order is: the pairs' own pins and the fan-out of fine-pitch parts, then the pairs, then the slow lines, then ground vias all
+over (`stitching`). Where pairs and ground lie already, `--may-move GND` gets back what can be had.
+Each pin that is led out has shown a way on to 3 mm outside the part, with all the others there. `on their own layer`: only a track, no via: look whether
+it can go on. `NO WAY OUT` names the pin and what lies beside it. `with --track .. --via ..`: these sizes let more out. `NOT ALLOWED by the rules`: a smaller
+distance would let more out, but takes a net class or a rule: the person decides, and nothing is laid so.
+
 ## A bus from one row of pads to another: `--bundle`
 
     kc route --bundle 'TX*'                         # these lines side by side on one layer, without a via; the rest of what is named after them

@@ -9,6 +9,7 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     g++ -O2 -fopenmp -std=c++20 -o $LAB/router router/router.cpp # no libraries, 13 s; -O3 and -march=native gain nothing
 
     $P test_route.py [--source KICAD_TREE]                 # `kc route`, what it promises: two minutes
+    $P test_fanout.py [--source KICAD_TREE]                # `kc fanout` at a 100-pin connector of 0.4 mm pitch: two minutes
     test_apply.py [CASE ...]                               # `kc route --apply` beside a person, in a bed of its own: 7 minutes. all.sh's suite `route`
                                                            # has both, a part for each case (`CASES`).
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...

@@ -427,13 +427,15 @@ def judged(board):
     return out
 
 
-def plan(s, a):
-    """Makes a plan for the project of Session `s`, by the arguments `a` of `kc route`. Returns the lines to tell."""
-    if not (a.nets or a.at or a.area or a.all or a.bundle):
+def plan(s, a, work=None):
+    """Makes a plan for the project of Session `s`, by the arguments `a` of `kc route`, or of another command that has its own `work` to do on the copy.
+    Returns the lines to tell."""
+    work = work or lay_open
+    if work is lay_open and not (a.nets or a.at or a.area or a.all or a.bundle):
         raise Problem("say what to lay: nets ('SPI_*' CLK), --at U3, --area x1,y1,x2,y2, --bundle or --all")
-    if a.inside and not a.area:
+    if work is lay_open and a.inside and not a.area:
         raise Problem('--inside goes with --area')
-    matching([*a.nets, *a.may_move, *a.single], {n.name for n in s.pcb.api.get_nets() if n.name})  # before anything is copied
+    matching([*a.nets, *a.may_move, *(a.single if work is lay_open else ())], {n.name for n in s.pcb.api.get_nets() if n.name})  # before anything is copied
     name, t0 = os.path.basename(s.project), time.time()
     with new_plan(s.project) as (number, d):
         copy = f'{d}/{name}'
@@ -441,7 +443,7 @@ def plan(s, a):
         read_only = s.pcb.read_only()
         with opened(copy, d) as c:
             try:
-                told, made = lay_open(c, a, d)
+                told, made = work(c, a, d)
             except ValueError as e:  # of boardio: a rule that can't be kept to
                 raise Problem(f'nothing laid: {e}') from None
         if made is None:
@@ -461,15 +463,21 @@ def plan(s, a):
         return told
 
 
+def keep_off(board, areas):
+    """The boxes of --keep-off as rule areas. On the copy only: so the router, KiCad's pairs and meanders and the rule check all go by them"""
+    if not areas:
+        return
+    with board.edit('keep off') as e:
+        for text in areas:
+            place, _, on = text.partition(':')
+            x1, y1, x2, y2 = box_of(place, '--keep-off')
+            e.zone(None, on.split(',') if on else [layer_name(x) for x in board.api.get_enabled_layers() if layer_name(x).endswith('.Cu')], [(x1, y1), (x2, y1), (x2, y2), (x1, y2)], keepout='tracks vias')
+
+
 def lay_open(c, a, d):
     """What `plan` does on the copy, open in Session `c`. Returns the lines to tell, and what is to be kept (None: there was nothing to lay)"""
     board, api = c.pcb, c.pcb.api
-    if a.keep_off:  # on the copy only: so the router, KiCad's pairs and meanders and the rule check all go by it
-        with board.edit('keep off') as e:
-            for text in a.keep_off:
-                place, _, on = text.partition(':')
-                x1, y1, x2, y2 = box_of(place, '--keep-off')
-                e.zone(None, on.split(',') if on else [layer_name(x) for x in api.get_enabled_layers() if layer_name(x).endswith('.Cu')], [(x1, y1), (x2, y1), (x2, y2), (x1, y2)], keepout='tracks vias')
+    keep_off(board, a.keep_off)
     refill(api)
     every = {n.name for n in api.get_nets() if n.name}
     parts = {p.ref: p for p in board.parts()}

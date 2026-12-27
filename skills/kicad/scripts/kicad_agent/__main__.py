@@ -125,6 +125,18 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: also a plan that leaves lines open which are joined now'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
+command('fanout', 'lead all open pins of a part out together, each by a short track to a via or on its own layer. A plan like those of `route`; only --apply changes the open board',
+        ('part', {'nargs': '?', 'help': 'U3'}), ('--nets', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'only the pins of these'}),
+        ('--track', {'type': float, 'metavar': 'MM', 'help': 'width; default: that of the net class'}),
+        ('--via', {'metavar': 'MM/MM', 'help': '0.45/0.25: diameter and drill; default: those of the net class'}),
+        ('--gap', {'type': float, 'metavar': 'MM', 'help': 'for pins that find no way: try what this distance to other nets would do, though the rules do not allow it. Nothing is laid so'}),
+        ('--may-move', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'stitching vias of these nets (GND) give way to pins that find none otherwise, and are put again beside'}),
+        ('--keep-off', {'nargs': '+', 'default': [], 'metavar': 'X1,Y1,X2,Y2[:LAYER]', 'help': 'as with `route`'}),
+        ('--planes', {'help': 'as with `route`'}), ('--cost', {'nargs': '+', 'default': [], 'metavar': 'WHAT=TIMES', 'help': 'as with `route`'}),
+        ('--prefer', {'nargs': '+', 'default': [], 'metavar': 'LAYER=h|v', 'help': 'as with `route`'}),
+        ('--seconds', {'type': int, 'default': 30, 'help': 'for the search, at most'}), ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
+        ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
+        ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
 command('place', 'plan places for parts: roles from the netlist, routed as a proof, a picture. Only --apply changes the open board',
         ('parts', {'nargs': '*', 'help': "'C*' R7 U2"}), ('--at', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'the parts that belong to these, by the netlist: U3'}),
         ('--new', {**FLAG, 'help': 'those that lie beside the board, as after `kc sync`'}),
@@ -328,6 +340,15 @@ def run(a):
         else:
             a.line = sys.argv[1:]
             print('\n'.join(route.listed(s.project) if a.plans else route.plan(s, a)))
+    elif a.command == 'fanout':
+        from . import fanout, route
+        if a.apply:
+            from .apply import apply
+            return 0 if apply(s, a.apply, a.anyway) else 1
+        if not a.part:
+            raise Problem('say which part: `kc fanout U3`')
+        a.line = sys.argv[1:]
+        print('\n'.join(route.plan(s, a, fanout.fan)))
     elif a.command == 'place':
         from . import place, route
         if a.drop:

@@ -136,6 +136,8 @@
     `bundle.py` (`--bundle`): lines in the same order at both ends of a bus, laid first and side by side; `sideBySide` in `router.cpp`: each line as close as it
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
     `--keep-off` puts real rule areas on the copy, so that router, KiCad's pairs and meanders and the rule check all go by them; the plan's edits have none.
+    `fanout.py` (`kc fanout`): `plan` with other work on the copy. Pins go by numbers of their own, all at once to a ring round the part on another layer; the
+    piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.
     `advice.py`: what the answer says beyond the lines: slots that new tracks cut into planes, the part most open lines end at.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
