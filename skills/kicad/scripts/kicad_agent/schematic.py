@@ -365,9 +365,11 @@ class Schematic(Document):
         """with sch.edit('Add C9', sheet=2) as e: ... One undo step; see SchematicEdit. `same`: taken back if any pin is joined to others then."""
         return SchematicEdit(self, message, sheet, same)
 
-    def erc(self):
-        markers = self.api.run_erc()
-        self.left_markers(bool(markers))
+    def erc(self, show=False):
+        """The markers of KiCad's rule check. `show`: they take the place of those in the person's editor."""
+        markers = self.api.run_erc(report_only=not show)
+        if show:
+            self.left_markers(bool(markers))
         return markers
 
 

@@ -72,9 +72,10 @@ command('describe', 'a part, pin, net or library symbol (Device:LED) in full', (
 command('lib', 'library symbols (or footprints) by name', ('pattern', {'help': "part of the name, or a glob: LM358, 'Device:C*'"}), ('--footprints', FLAG))
 command('circuit', 'which pins each net joins, as JSON to keep; or what is joined otherwise than it was then, whatever the names of the nets',
         ('--compare', {'metavar': 'FILE', 'help': 'exit code 1 if anything is'}))
-command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG, 'help': 'warnings in full too'}))
+SHOW = '--show', {**FLAG, 'help': "put the markers into the person's editor, in place of those there: when they want to see them"}
+command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG, 'help': 'warnings in full too'}), SHOW)
 command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help': 'warnings in full too'}),
-        ('--parity', {**FLAG, 'help': 'compare with the schematic too'}))
+        ('--parity', {**FLAG, 'help': 'compare with the schematic too'}), SHOW)
 command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}),
         ('--mine', {'action': 'store_true', 'help': 'only where something is involved that your edits made or changed'}))
 command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do it themselves')
@@ -214,6 +215,7 @@ def run(a):
     bindings_for([s.client])
     sessions.at_work(s.project, a.command)
     atexit.register(sessions.at_work, s.project, a.command, done=True)
+    atexit.register(sessions.announce(s, a.command, bool(getattr(a, 'apply', None))))
     atexit.register(s.remember)  # however the command ends; one that is killed leaves no note
     if a.command == 'start':
         print(f'{s.project}: {"a KiCad without a window" if s.headless else "in the open KiCad"}')
@@ -296,11 +298,11 @@ def run(a):
         print('\n'.join(found[:60]) + (f'\n... {len(found)} in all' if len(found) > 60 else '') if found else 'none')
     elif a.command in ('erc', 'drc'):
         document = s.sch if a.command == 'erc' else s.pcb
-        markers, told = (document.erc(), []) if a.command == 'erc' else document.drc(a.parity)
+        markers, told = (document.erc(a.show), []) if a.command == 'erc' else document.drc(a.parity, a.show)
         lines, errors = facts.violations(document, markers, a.all)
         if a.command == 'drc':
             lines = facts.cut_off(document, markers) + lines
-        left = document.markers_told()
+        left = a.show and document.markers_told()
         print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] +
                         lines + [left] * bool(left)))
         return 1 if errors else 0

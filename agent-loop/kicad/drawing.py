@@ -118,6 +118,44 @@ def selected(project):
         part(case, 'a field moved whose footprint is selected', footprint, field)
 
 
+def text_of_a_removed(project):
+    """A client deletes a symbol of which the person has a text or a pin selected: that goes out of the selection with it, and their
+    Delete finds nothing. It would point into the undo list, and to nowhere once that forgets the symbol"""
+    from busy import SHEET, editor, person
+    with editor(project, SHEET) as w:
+        p = person(w, SHEET)
+        d = p.d
+        s = d.for_sheet(next(d.iter_sheets()))
+        r1 = lambda: next((i for i in s.get_symbols() if i.reference_field.text.value == 'R1'), None)
+
+        def click():
+            s.focus_on_items([r1()], 10 * MM)
+            time.sleep(0.5)
+            at = r1().value_field.text.position
+            w.click(*p.on_screen(at.x, at.y), SHEET)
+            time.sleep(0.7)
+
+        def case(name, select):
+            s.clear_selection()
+            before = len(d.get_unsaved_changes().changes)
+            select()
+            ok(f'{name}: selected', len(s.get_selection()) == 1, s.get_selection())
+            s.apply_edits([s.remove_command([r1().id])], 'Remove R1')
+            ok('  not any more', not s.get_selection(), s.get_selection())
+            w.focus(SHEET)
+            w.key('Delete', SHEET)
+            time.sleep(1)
+            steps = [c.message for c in d.get_unsaved_changes().changes][before:]
+            ok('  Delete does nothing', steps == ['Remove R1'], steps)
+            while len(d.get_unsaved_changes().changes) > before:
+                w.key('ctrl+z', SHEET)
+                time.sleep(0.7)
+            ok('  undone', r1() is not None)
+
+        part(case, 'its value', click)
+        part(case, 'a pin', lambda: s.add_to_selection([r1().definition.pins[0]]))
+
+
 def hit(project):
     """The person selects what a client has moved where it is, not where it was"""
     with window(project, PCB) as w:

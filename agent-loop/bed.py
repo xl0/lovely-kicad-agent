@@ -310,6 +310,11 @@ class Bed:
         self.x.sync()
         time.sleep(0.2)
 
+    def active(self):
+        """The title of the window that has the front, '' if none"""
+        active = self.x.screen().root.get_full_property(self.x.intern_atom('_NET_ACTIVE_WINDOW'), Xatom.WINDOW)
+        return next((title for window, title in self._clients() if active and window.id == active.value[0]), '')
+
     def focus(self, title):
         self._ask(self._find(title), '_NET_ACTIVE_WINDOW', 2)
 

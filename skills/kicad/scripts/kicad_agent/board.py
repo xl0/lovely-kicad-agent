@@ -445,14 +445,16 @@ class Board(Setup, Document):
         return [i for i in [*self.api.get_tracks(), *self.api.get_vias(), *(z for z in self.api.get_zones() if not z.is_rule_area())]
                 if not (i.net and i.net.name)]
 
-    def drc(self, parity=False):
-        """The markers of KiCad's rule check of the board as it stands, its zones filled up to date, and lines to tell about that."""
+    def drc(self, parity=False, show=False):
+        """The markers of KiCad's rule check of the board as it stands, its zones filled up to date, and lines to tell about that. `show`: they
+        take the place of those in the person's editor."""
         told = self.fill_first()
         proven = self.fills.proven()
-        markers, basis = self.fills.after(lambda: self.api.run_drc(test_schematic_parity=parity))
+        markers, basis = self.fills.after(lambda: self.api.run_drc(test_schematic_parity=parity, report_only=not show))
         if proven:  # a check changes the board's revision, but nothing else
             self.fills.note(basis)
-        self.left_markers(bool(markers))
+        if show:
+            self.left_markers(bool(markers))
         return markers, told
 
     def differing(self):

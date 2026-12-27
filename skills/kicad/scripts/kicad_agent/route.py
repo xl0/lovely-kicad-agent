@@ -434,7 +434,7 @@ def judged(board):
     """KiCad's markers by what they are about. Open lines are not among them: those are counted by `ratsnest`"""
     progress.at('checking the rules')
     out = collections.defaultdict(list)
-    for m in board.api.run_drc(report_all_track_errors=True, require_zones_filled=True):
+    for m in board.api.run_drc(report_all_track_errors=True, require_zones_filled=True, report_only=True):
         if not m.excluded and m.error_type != board_rules_pb2.DRCET_UNCONNECTED_ITEMS:
             out[m.error_type, m.severity, tuple(sorted(i.value for i in m.items)), round(m.position.x_nm / 1e5), round(m.position.y_nm / 1e5)].append(m)
     return out

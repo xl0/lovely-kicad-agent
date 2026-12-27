@@ -14,12 +14,15 @@
   one the port is another, and `/ide` is needed once.
 - `API_CHANGE_SCOPE::KeepsWindows()`: a client's work doesn't raise, focus or move the pointer. On GTK every wx `SetFocus()` raises the
   window if it isn't the active one: new code that a request reaches must ask it, unless it goes by a frame or a canvas, which do.
+  Work that KiCad does by itself, such as a reload, takes a `KEEP_WINDOWS` for the same.
 - Branch `files`: reload on outside changes, autosave.
   - `TRACKED_FILES`: what KiCad last read or wrote of each file, its bytes. Everything that writes a document asks it whether the
     file on disk is still that one. A load uses exactly the bytes that were checked, never the file a second time.
   - `LIVE_FILES`, one per editor frame (rules in `include/live_files.h`): polls the files, reloads, saves about a second after an
     edit (`system.file_autosave`, on by default), and holds still while a dialog, a tool or a client's commit is open.
     `PCB_`/`SCH_LIVE_DOCUMENT` is what it needs of an editor. A reload clears the undo list; a save keeps it.
+  - Each autosave is a commit in `.history` (`LOCAL_HISTORY`). From a quarter of its limit on (25 MB) the loose objects go into a pack beside the
+    earlier ones; no pack is deleted, on which a commit may build meanwhile. All is packed anew only on closing, above the limit.
   - Unsaved edits and a changed file: the person chooses, nothing is merged. Until then no save, `DMS_CONFLICT` in the API.
   - With autosave on, "unsaved" says nothing about what the person did: it is empty a moment later (`GetUnsavedChanges`).
   - An older format is open read-only, by the API's own answer (`GetDocumentModifiedState.read_only`), until `ConvertDocument`.
@@ -83,7 +86,10 @@
   The project's `.kicad_dru` and the rules in its `.kicad_pro` (net classes, board and ERC settings, not what KiCad writes there on
   every save) are noted there by hash too (`rules_meanwhile`): a change is told once. `kc status` waits for nothing (`running(0)`);
   other commands wait 10 s (`--wait`), then raise `Busy` with KiCad's words. `Busy` is no `Problem`: that means "not there" to lookups.
-  The API can neither read nor delete the markers that `kc erc`/`kc drc` leave in an open editor: that they are there is noted per
+  From 10 s on `session.announce` says in KiCad's status bar what a command does (`SetClientActivity`, renewed every 5 s; KiCad drops it 15 s
+  after the last one).
+  `kc erc`/`kc drc` only report (`report_only` of `StartErcTask`/`StartDrcTask`: KiCad leaves the markers in its editors alone). The API can
+  neither read nor delete those that `--show` leaves in an open editor: that they are there is noted per
   KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.

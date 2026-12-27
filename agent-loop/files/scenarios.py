@@ -1092,6 +1092,29 @@ def focus():
                 r.check(f'{title} {i}: ctrl+z', r.wait(lambda: 'UNDOME' not in r.texts(kind), 4, 0.2) is not None)
 
 
+@scenario(needs='live')
+def front():
+    """What another program writes brings no window to the front: the person may be typing in another."""
+    with Run('front', project('front')) as r:
+        for kind, other in ((PCB, SCH), (SCH, PCB)):
+            r.bed.click(1100, 700, TITLE[other])
+            r.bed.key('Escape', TITLE[other])
+            before = r.bed.active().strip('*')
+            r.clean(15)
+            add_text(r.path(kind), 'OUT')
+            r.check(f'{TITLE[kind]}: loaded', r.loaded(kind, 'OUT') is not None)
+            time.sleep(1)
+            r.check(f'{TITLE[other]} stays in front', TITLE[other] in before and r.bed.active().strip('*') == before, f'{before!r}, then {r.bed.active()!r}')
+            # They go back to it without a click, by the window list: all keys arrive
+            r.edit(kind, 'FIRST')
+            r.edit(kind, 'SECOND')
+            r.bed.focus(TITLE[kind])
+            time.sleep(1)
+            for gone in 'SECOND', 'FIRST':
+                r.bed.key('ctrl+z', TITLE[kind])
+                r.check(f'{TITLE[kind]}, gone back to: ctrl+z takes back {gone}', r.wait(lambda: gone not in r.texts(kind), 4, 0.2) is not None)
+
+
 # ---- older projects, read-only until converted
 
 

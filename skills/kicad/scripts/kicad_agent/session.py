@@ -23,6 +23,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 
@@ -141,6 +142,38 @@ def mixed(project):
         return False
     with open(path) as f:
         return time.time() - json.load(f).get(me(), {}).get('mixed', 0) < 3600
+
+
+DOING = {'route': 'planning routes', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
+         'sync': 'updating the board', 'export': 'writing files', 'look': 'a picture'}
+
+
+def announce(session, command, applies=False):
+    """Says in the person's KiCad what this command does, from 10 s on: "agent carrier: planning routes". Returns the function that ends it;
+    if we are gone without a word, KiCad drops the line by itself."""
+    stop = threading.Event()
+    if session.headless:
+        return stop.set
+    words = f'{f"agent {AGENT}" if AGENT else "an agent"}: ' + ('laying it out' if applies else DOING.get(command, f'kc {command}'))
+
+    def say():
+        if stop.wait(10):
+            return
+        client = KiCad(socket_path=f'ipc://{session.socket}', client_name=f'{CLIENT} {me()} {os.getpid()}', timeout_ms=3000)  # a line for each command
+        while not stop.is_set():
+            with contextlib.suppress(ApiError, ConnectionError):
+                client.set_activity(words)
+            stop.wait(5)
+        with contextlib.suppress(ApiError, ConnectionError):
+            client.set_activity('')
+
+    thread = threading.Thread(target=say, daemon=True)
+    thread.start()
+
+    def end():
+        stop.set()
+        thread.join(3)
+    return end
 
 
 def workers(project):
@@ -898,9 +931,9 @@ class Document:
         self._ask(editor_commands_pb2.ConvertDocument(), Empty)
 
     def left_markers(self, left=None):
-        """Whether a rule check of ours left its markers in the person's editor, which the API can neither read nor delete: they are
-        drawn into every picture of the editor, and only they can clear them. `left` notes that it did (or, False, that a check found
-        nothing and so cleared them). Noted in a file, for this KiCad run."""
+        """Whether a rule check of ours was to show its markers in the person's editor (`--show`), which the API can neither read nor delete:
+        they are drawn into every picture of the editor, and only they can clear them. `left` notes that it did (or, False, that a check
+        found nothing and so cleared them). Noted in a file, for this KiCad run."""
         if self.session.headless:
             return False
         self.session.client.ping()  # brings the token, which is another when KiCad was started anew: and its markers are gone
@@ -918,11 +951,11 @@ class Document:
         return f'{SOCKETS}/{what}-{hashlib.sha1(key.encode()).hexdigest()[:10]}'
 
     def markers_told(self):
-        """The line that `erc` and `drc` end with if their markers are in the person's editor, else None."""
+        """The line that `erc --show` and `drc --show` end with if their markers are in the person's editor, else None."""
         if self.left_markers():
             menu = 'Design Rules Checker' if self.name == 'board' else 'Electrical Rules Checker'
-            return (f"(the markers stay in the person's {self.name} editor, as after their own check; Inspect > {menu} > Delete Markers "
-                    'clears them, the API cannot. `kc look` leaves them out)')
+            return (f"(the markers stay in the person's {self.name} editor, as after their own check, till they or a `--show` that finds nothing clear them: Inspect > {menu} > Delete Markers. "
+                    '`kc look` leaves them out)')
 
     def save(self, asked=False):
         """Writes the document to disk; False if there was nothing to write."""

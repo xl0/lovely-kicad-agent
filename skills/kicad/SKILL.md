@@ -45,7 +45,8 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
 
 7. **Other agents may work here too.** If you know of one, or start one, each takes a name: `kc --as placing COMMAND`, in every command
    (or the variable `KC_AGENT`). Then each is told what the others did, "agent placing did 'Move C5'", and `kc undo` keeps to its own
-   steps: it refuses if another's lies on top. `kc status` names who works here. Sub-agents of one session can't be told apart without:
+   steps: it refuses if another's lies on top. `kc status` names who works here. The person reads it too, in KiCad's status bar while a
+   command takes long: "agent placing: planning places, 3 min". Sub-agents of one session can't be told apart without:
    put the name into their brief. To look needs no name.
 
 ## Start
@@ -135,9 +136,9 @@ After an edit `kc look` at it: it can be right and unreadable. `kc undo` refuses
     kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.
-They leave KiCad's markers in the person's editor, as their own check would; the API can't clear them, they can (Inspect >
-Design Rules Checker > Delete Markers). Pictures of that editor then come from a plot, without the markers: of the
-front, or the layer they work on; `--side back` or `--layers` for others.
+They only report: markers and exclusions in the person's editor stay as they are. When they want to see the findings there: `--show`, which
+puts them in place of the markers there were. The API can't clear those, the person can (Inspect > Design Rules Checker > Delete Markers), and
+pictures of that editor come from a plot then, without the markers: of the front, or the layer they work on; `--side back` or `--layers` for others.
 
 `export` tells what the files are: `gerbers` also gives drill files (Excellon, millimetres, page coordinates like the gerbers), `pos` is in
 millimetres from the board's drill/place origin if the person set one, `pdf` is the schematic (all sheets), not the board. The BOM has

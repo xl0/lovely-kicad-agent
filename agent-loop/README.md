@@ -97,7 +97,8 @@ failed, and opens no window on your display.
   `library_update_small.py` has the cases that hurt, on projects of a few parts that `small.py` writes as text: use that for a design just so.
 - `focus.py` (checks `window-focus-*`): each kind of request, one by one, beside a window of another program: KiCad's windows stay
   where they are, and the keyboard and the pointer the person's; what they do themselves still raises. Alone, `focus.py --desk follow`
-  prints a table of what disturbs what. A new kind of request goes into `requests_of`.
+  prints a table of what disturbs what. A new kind of request goes into `requests_of`. Also files that another program writes,
+  `untouched` (keys in an editor that an agent opened and nobody has clicked in) and `activity` (the line in the status bar).
 - `zone_priority.py` (check `zone-priority`, or alone: `zone_priority.py dist/NAME`): overlapping zones of one net, the lower
   one must fill what the higher leaves open. A build with the fix for 25366, which is not wanted, fails it.
 - What the tools do can be traced without a new build: `KICAD_ENABLE_WXTRACE=1 WXTRACE=KICAD_TOOL_STACK`, into the bed's `kicad.log`.
@@ -216,6 +217,14 @@ sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for t
 
 Does a running `claude` come back to an /ide server that went away? A fake WebSocket IDE (stdlib + `websockets`), the real client in a private
 config dir and HOME, the mock API; no KiCad. One line a run, logs in /tmp/iderXXXX (debug.log has the client's `MCP server "ide"` lines). Findings: CODE.md.
+
+### history_test.py: the local history of a large board under constant edits
+
+    skills/kicad/.venv/bin/python agent-loop/history_test.py dist/NAME [--minutes 10] [--kills 6] [--no-close]
+
+A board of 12 MB, an edit every 5 s, each saved and put into the history: CPU time, memory and the size of the history by the minute; then
+KiCad killed while it packs, and a project closed with a history over its limit. No state may be missing. Not in `all.sh`: it takes a
+quarter of an hour. Memory differs with the number of CPUs: measure it on a large machine.
 
 ## After a merge of KiCad branches
 

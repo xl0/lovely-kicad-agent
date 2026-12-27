@@ -78,9 +78,11 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)
-- [ ] API: a request to delete a rule check's markers; after `kc drc`/`kc erc` with findings `kc look` can only plot
+- [ ] API: a request to delete a rule check's markers; after `kc drc --show`/`kc erc --show` with findings `kc look` can only plot
 - [ ] Clicks count where they were made, also when KiCad is late, and edits wait for the person's hand. To do: a click whose
       release KiCad gets to after the next press is lost; touchpads and Wayland were not tried
+- [ ] Memory: with a board of 12 MB edited every 5 s, what is in use grows by some 5 MB a minute (`history_test.py --heap`); undo steps
+      with whole zone fills in them, perhaps
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that

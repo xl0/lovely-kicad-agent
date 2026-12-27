@@ -13,6 +13,7 @@ manager makes of it: where that is "asks for attention" instead of a raise (GNOM
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -262,6 +263,22 @@ class Agent:
         return c
 
 
+    def outside(self, name, document=None):
+        """Another program writes a file of the project. `document`: until its editor has read it"""
+        path = f'{self.directory}/{name}' if not name.startswith('.') else self.w.project.removesuffix('.kicad_pro') + name
+        mark = document and document.get_changes_since('').now
+        with open(path) as f:
+            text = f.read()
+        with open(path, 'w') as f:
+            f.write(re.sub(r'("clearance": 0\.\d+)', r'\g<1>1', text, count=1) if name == '.kicad_pro' else text + '\n')
+        end = time.time() + 15
+        while document and document.get_changes_since(mark).complete:
+            if time.time() > end:
+                raise RuntimeError(f'{name} is not read anew')
+            time.sleep(0.2)
+        time.sleep(0 if document else 4)
+
+
 def requests_of(a):
     """[(name, call, windows it is to open; of CloseEditor, to close)]"""
     k, b, s, kc = a.k, a.b, a.s, a.kc
@@ -304,6 +321,8 @@ def requests_of(a):
         ('kc refill', call('refill')),
         ('kc drc --parity', call('drc', '--parity')),
         ('kc erc', call('erc')),
+        ('kc drc --show', call('drc', '--show')),
+        ('kc erc --show', call('erc', '--show')),
         ('kc overlaps', call('overlaps')),
         ('kc save', call('save', '--asked')),
         ('kc rename', call('rename', 'CLOCK-RB6', 'CLOCK6')),
@@ -341,7 +360,13 @@ def requests_of(a):
         ('RunAction cancel', lambda: k.run_action('common.Interactive.cancel')),
         ('CaptureView, both', lambda: (b.capture_view(), s.capture_view())),
         ('UpdateBoardFromSchematic', lambda: k.update_board_from_schematic()),
+        ('SetClientActivity', lambda: k.set_activity('agent trying: a line in the status bar', 3)),
         ('SaveDocument, both', lambda: (b.save(), s.save())),
+        ('a change on disk, board', lambda: a.outside('.kicad_pcb', b)),
+        ('a change on disk, schematic', lambda: a.outside('.kicad_sch', s)),
+        ('a change on disk, project file', lambda: a.outside('.kicad_pro')),
+        ('a change on disk, library table', lambda: a.outside('sym-lib-table')),
+        ('a change on disk, board, with unsaved edits', lambda: (a.raw(b), a.outside('.kicad_pcb'))),  # KiCad asks which to keep
         ('RevertDocument, board', lambda: b.revert()),
         ('RevertDocument, schematic', lambda: s.revert()),
         ('RunAction zoomFitScreen', lambda: k.run_action('common.Control.zoomFitScreen')),
@@ -402,6 +427,99 @@ def table(project, where='notes', only=None, tell=lambda name, found: ok(name, n
             if 'Esc' in name:  # the move begins with the person's next event in the board editor, which this is, and jumps to the pointer
                 while w.key('Escape', BOARD) or time.sleep(0.5) or 'InteractiveMove' in a.b.get_view().active_tool:
                     pass
+
+
+def untouched(project):
+    """The person goes to an editor that an agent has opened, and has not clicked in it yet: their keys work"""
+    with desk(project) as w:
+        w.kicad = w.client(120000)
+        for frame in SCH, PCB:
+            w.kicad.open_editor(frame)
+        w.wait(lambda: all(any(title in t for t in w.titles()) for title in (SHEET, BOARD)), 'both editors')
+        for title, d in (SHEET, w.kicad.get_schematic()), (BOARD, w.kicad.get_board()):
+            i = d.for_sheet(next(d.iter_sheets())) if title == SHEET else d
+            for n in range(3):
+                i.apply_edits([i.update_command([shifted((i.get_symbols() if title == SHEET else i.get_footprints())[0], 2540000)])], f'x{n}')
+            steps = lambda: [c.message for c in d.get_unsaved_changes().changes if c.message.startswith('x')]
+            w.focus(title)
+            time.sleep(1)
+            for left in 2, 1, 0:
+                w.key('ctrl+z', title)
+                time.sleep(1)
+                ok(f'{title}: ctrl+z, {left} left', len(steps()) == left, steps())
+            # Whoever types into a field of that window goes on doing so, whatever an agent asks for: Delete is the field's
+            item = (i.get_symbols() if title == SHEET else i.get_footprints())[0]
+            there = lambda: len([x for x in (i.get_symbols() if title == SHEET else i.get_footprints()) if x.id.value == item.id.value])
+            w.key('ctrl+f', title)
+            time.sleep(1.5)
+            field = next((t for t in w.titles() if t.startswith('Find')), title)  # the board's is a window of its own
+            d.clear_selection()
+            i.add_to_selection([item])
+            for name, call in (('OpenEditor', lambda: w.kicad.open_editor(SCH if title == SHEET else PCB)),
+                               ('an edit', lambda: i.apply_edits([i.update_command([shifted(i.get_items_by_id(item.id)[0], 2540000)])], 'y'))):
+                w.focus(field)
+                time.sleep(0.5)
+                keys = w.x.get_input_focus().focus.id
+                call()
+                time.sleep(1)
+                now = w.x.get_input_focus().focus.id
+                w.key('Delete', field)
+                time.sleep(1)
+                ok(f'{title}: Delete in the search field after {name} deletes no part', there() == 1 and now == keys, f'{there()} there, the keyboard went {keys:#x} -> {now:#x}, windows {w.titles()}')
+
+
+def activity(project):
+    """What an agent's command does is said in the status bar from 10 s on, and gone when it ends, or 15 s after it is killed; it is no step
+    and no change, and takes nothing from whoever works there"""
+    with desk(project, SCH, PCB) as w:
+        for title in (SHEET, BOARD):
+            w.place(title, 0, 0, 1900, 1000)
+        watch, b = Watch(w), w.kicad.get_board()
+        w.ask = lambda title: w._ask(w._find(title), '_NET_ACTIVE_WINDOW', 2)
+
+        def bar(title):
+            """The right end of the status bar, its pixels as good as its text; further left are the pointer's coordinates"""
+            w.ask(title)
+            time.sleep(1)
+            window = w._find(title)
+            size, at = window.get_geometry(), window.translate_coords(w.x.screen().root, 0, 0)
+            return w.x.screen().root.get_image(-at.x + size.width - 630, -at.y + size.height - 24, 600, 20, X.ZPixmap, 0xffffffff).data
+
+        idle = {title: bar(title) for title in (SHEET, BOARD)}
+        steps = len(b.get_unsaved_changes().changes)
+        command = lambda name: subprocess.Popen([f'{REPO}/skills/kicad/scripts/kc', '-p', w.project, '--as', name, 'py'], stdin=subprocess.PIPE, env=w.env(),
+                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+
+        def begin(name, seconds):
+            r = command(name)
+            r.stdin.write(f'import time\ntime.sleep({seconds})')
+            r.stdin.close()
+            return r
+
+        r = begin('carrier', 22)
+        time.sleep(4)
+        ok('not said in the first seconds', all(bar(t) == idle[t] for t in idle))
+        watch.arrange('schematic')
+        before = watch.look()
+        time.sleep(9)
+        found = watch.disturbed(before)
+        ok('  it comes without disturbing anybody', not found, '; '.join(found))
+        said = {t: bar(t) for t in idle}
+        ok('then in both editors', all(said[t] != idle[t] for t in idle))
+        w.shot(f'{tempfile.gettempdir()}/activity.png', BOARD)
+        r.wait()
+        time.sleep(1.5)
+        ok('gone when it ends', all(bar(t) == idle[t] for t in idle))
+        two = [begin(name, 100) for name in ('carrier', 'array', 'third')]
+        time.sleep(14)
+        w.shot(f'{tempfile.gettempdir()}/activity-3.png', BOARD)
+        for r in two:
+            r.kill()
+        time.sleep(3)
+        ok('killed: still there', bar(BOARD) != idle[BOARD])
+        time.sleep(15)
+        ok('  and gone 15 s later', all(bar(t) == idle[t] for t in idle))
+        ok('no step, no change', len(b.get_unsaved_changes().changes) == steps and not b.is_document_modified())
 
 
 def fills(project):

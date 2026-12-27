@@ -17,7 +17,7 @@ main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-d
 build=$(realpath "$1") source=$(realpath "$2"); logs=${3:-$(mktemp -d)}; only=" ${*:4} "
 mkdir -p "$logs"; logs=$(realpath "$logs"); python=$main/skills/kicad/.venv/bin/python
 # The short ones and those that lost something once; README.md has the whole
-files=reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics
+files=front,reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics
 tests=$(mktemp -d); trap 'rm -rf "$tests" "$tests.parts"' EXIT
 git -C "$root" archive "${TREE:-HEAD}" | tar -x -C "$tests" || exit 1
 echo "logs: $logs, tests of ${TREE:-$(git -C "$root" log -1 --format='%h %s')}"

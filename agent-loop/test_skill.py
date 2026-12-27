@@ -1202,16 +1202,30 @@ def gui(out, film):
         bed.key('Escape', 'PCB')
         time.sleep(0.5)
         run.says('they are done, and it all answers again', run.kc('parts', 'C6'), 'C6')
-        # a rule check leaves its markers in the person's editor
+        # a rule check leaves the person's editors alone, unless it is to show there
         run.kc('py', stdin=CROWD)
+        view = lambda: [open(f, 'rb').read() for f in pictures(run.kc('look'))]
+        before = view()
+        r = run.kc('erc', '--all', code=None)
+        run.check('there is something to find in the schematic', not r.startswith('ERC: 0 errors, 0 warnings'), r)
         r = run.kc('drc', code=1)
-        run.says('their markers stay in their editor, and that is said', r, 'DRC: 1 errors', "the markers stay in the person's board editor", 'Delete Markers')
+        run.check('a check only reports', 'DRC: 1 errors' in r and 'markers' not in r and before == view(), r)
+        run.kc('py', stdin='sch.api.run_erc()\npcb.api.run_drc()')  # as the person's own checks
+        theirs = view()
+        run.check('their own markers are in their views', len(theirs) == 2 and theirs[0] != before[0] and theirs[1] != before[1])
+        run.kc('erc', code=None)
+        run.kc('drc', code=1)
+        run.check('and stay there', theirs == view())
+        shown = run.kc('drc', '--show', code=1)
+        run.check('the same as with --show', shown.startswith(r), f'{r}\nbut\n{shown}')
+        run.says('their markers stay in their editor, and that is said', shown, 'DRC: 1 errors', "the markers stay in the person's board editor", 'Delete Markers')
         r = run.kc('look') + '\n' + run.kc('look', '--all', '-o', f'{out}/marked.png')
         # not of all layers: a plane inside would hide the front
         run.check('so a picture of the board is a plot, without them', r.count("board, F.Cu F.Mask F.SilkS F.CrtYd Edge.Cuts (a plot, as the markers of the "
                   "rule check are in the person's editor)") == 2 and "the person's view of the board" not in r and len(pictures(r)) == 3, r)
         run.kc('undo')
-        r = run.kc('drc')
+        run.check('a check that only reports leaves them', 'markers stay' not in (r := run.kc('drc')) and '(a plot, as the markers' in run.kc('look'), r)
+        r = run.kc('drc', '--show')
         run.check('a check that finds nothing clears them, so it is their view again', 'markers stay' not in r and
                   "the person's view of the board" in run.kc('look'), r)
         variants(run)
