@@ -25,7 +25,9 @@ from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
 from kipy.proto.common.types.base_types_pb2 import KIID
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
+from . import calllog
 from .boardio import flat
+from .boardsetup import Setup
 from .children import end_with_us, start
 from .schematic import match_net, meet, mm, natural, net_classes_left, sheet_key, text_targets, vec
 from .session import PCB, PREFIX, Busy, Document, Edit, Problem, client_at, describe, listens, unbroken
@@ -200,12 +202,13 @@ def own_of(part):
     return tuple(getattr(part.item.attributes, a) for a in ATTRIBUTES.values()), {f.name: f.text.value for f in fields}
 
 
-class Board(Document):
+class Board(Setup, Document):
     name = 'board'
 
     def parts(self):
         found = sorted(map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
         self._known = {p.ref: p.item.id for p in reversed(found)}  # of two the first, as `part` takes it
+        calllog.note(parts=len(found))
         return found
 
     def part(self, ref):
@@ -552,9 +555,58 @@ class BoardEdit(Edit):
         self._flips = []
         self._left = {}  # part's id: (reference, its pads as they were, take along what hangs there)
         self._tracks = document.api.get_tracks()
+        calllog.note(tracks=len(self._tracks))
         self._gone = set()  # ids of what is deleted
         self._around = None  # (the Room, of what state), see _room
         self._texts = None  # the texts of their own, once `text` has read them
+
+    def repeat(self, src, dst, at, angle, margin=1.0, same_nets=False):
+        """A group placed and routed once, again: the parts `dst` take the places of `src` (same order, same pad numbers), the group turned to
+        `angle` (that of its first part) with its first part at `at`, and the tracks and vias of the group's own nets are copied: those whose
+        name is another in the copy. `same_nets`: of nets of one name in both too. All such copper in the group's box, `margin` wide, is
+        taken; arcs, zones and what lies outside are not."""
+        board = self.document
+        a = self._part(src[0])
+        turn = math.radians(angle - a.angle)
+        P = lambda p: (at[0] + (p[0] - a.at[0]) * math.cos(turn) + (p[1] - a.at[1]) * math.sin(turn),
+                       at[1] - (p[0] - a.at[0]) * math.sin(turn) + (p[1] - a.at[1]) * math.cos(turn))
+        nets, boxes = {}, []
+        for s, d in zip(src, dst, strict=True):
+            ps, pd = self._part(s), self._part(d)
+            boxes.append(ps.box())
+            for x in ps.pads:
+                if x.net:
+                    nets[x.net] = next(q for q in pd.pads if q.number == x.number).net
+            self.move(d, to=P(ps.at), angle=(ps.angle + angle - a.angle) % 360)
+        x1, y1 = (min(b[i] for b in boxes) - margin for i in (0, 1))
+        x2, y2 = (max(b[i] for b in boxes) + margin for i in (2, 3))
+        inside = lambda p: x1 <= p[0] <= x2 and y1 <= p[1] <= y2
+        wanted = lambda n: n in nets and (same_nets or nets[n] != n)
+        refs = {p.ref if isinstance(p, Footprint) else p for p in (*src, *dst)}
+        foreign = [f'{p} ({p.net})' for q in board.parts() if q.ref not in refs for p in q.pads if wanted(p.net) and inside(p.at)]
+        named = {n.name: n for n in board.api.get_nets()}
+        made = 0
+        for t in board.api.get_tracks():
+            if wanted(t.net.name) and inside(mm(t.start)) and inside(mm(t.end)):
+                c = Track()
+                c.proto.CopyFrom(t.proto)
+                c.proto.ClearField('id')
+                c.start, c.end = vec(P(mm(t.start))), vec(P(mm(t.end)))
+                c.net = named[nets[t.net.name]]
+                self.create(c, say=False)
+                made += 1
+        for v in board.api.get_vias():
+            if wanted(v.net.name) and inside(mm(v.position)):
+                c = Via()
+                c.proto.CopyFrom(v.proto)
+                c.proto.ClearField('id')
+                c.position = vec(P(mm(v.position)))
+                c.net = named[nets[v.net.name]]
+                self.create(c, say=False)
+                made += 1
+        self.changes.append(f'+ {made} tracks and vias of the group at {at[0]:g},{at[1]:g}, {angle:g} degrees')
+        if foreign:
+            self.changes.append(f"! pads of these nets that are not the group's, in its box: {', '.join(foreign[:9])}. Copper that leads to them is copied too")
 
     def _part(self, ref):
         if isinstance(ref, Footprint):

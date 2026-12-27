@@ -2,6 +2,7 @@
 import argparse
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -290,5 +291,17 @@ def main(a):
         print(f'{notes.path_of(project)}: accepted {e["what"]} as long as {" ".join(e["about"])} stay as they are')
 
 
+def logged(main):
+    """`main()`, as a line in the log of the kicad skill (`kc log`), if that skill is beside this one."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../kicad/scripts/kicad_agent/calllog.py')
+    if not os.path.exists(path):
+        return main()
+    spec = importlib.util.spec_from_file_location('calllog', path)
+    log = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(log)
+    return log.logged('kr', main)
+
+
 if __name__ == '__main__':
-    main(p.parse_args())
+    a = p.parse_args()
+    logged(lambda: main(a))

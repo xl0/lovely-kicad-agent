@@ -2,6 +2,7 @@
 nothing. Millimetres, coordinates as KiCad shows them."""
 import argparse
 import glob
+import importlib.util
 import json
 import os
 import re
@@ -183,5 +184,16 @@ def source_doubts(d, net, names):
             + (f"; inductors on it: {', '.join(coils)}" if coils else '') + '. Going on as asked.')
 
 
+def logged(main):
+    """`main()`, as a line in the log of the kicad skill (`kc log`), if that skill is beside this one."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../kicad/scripts/kicad_agent/calllog.py')
+    if not os.path.exists(path):
+        return main()
+    spec = importlib.util.spec_from_file_location('calllog', path)
+    log = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(log)
+    return log.logged('kp', main)
+
+
 if __name__ == '__main__':
-    main()
+    logged(main)

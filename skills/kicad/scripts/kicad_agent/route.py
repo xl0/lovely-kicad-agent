@@ -20,6 +20,7 @@ import tempfile
 import time
 
 from . import session as sessions
+from .calllog import timed
 from .children import end_with_us, start
 from .schematic import natural
 from .session import PCB, PREFIX, Problem
@@ -382,6 +383,7 @@ def free(board, nets, within=None):
             and all(map(ok, (x.position,) if isinstance(x, Via) else (x.start, x.end)))}
 
 
+@timed('tools')
 def router(d, k, text, options, threads, seeds):
     """Runs it, behind what the person does: with several seeds side by side, since chance decides about the last lines. Returns the
     lines of the best result, split, and leaves it in `d`/result`k`"""

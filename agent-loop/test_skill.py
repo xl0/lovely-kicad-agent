@@ -24,7 +24,6 @@ import bed as beds
 
 DEMOS = f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/kicad/demos'
 PROJECT = f'{DEMOS}/pic_programmer/pic_programmer.kicad_pro'
-BOARD_DOC = f'{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/skills/kicad/references/board.md'
 VIA_BOARD = f'{DEMOS}/cm5_minima/CM5_MINIMA_3.kicad_pro'
 TWICE = f'{DEMOS}/complex_hierarchy/complex_hierarchy.kicad_pro'
 
@@ -681,6 +680,35 @@ session.client.save_library_footprint(stock)
 back = session.client.get_library_footprint('mine:R_DRILL_1.2', pcb.api.document)
 print('drills', [p.padstack.drill.diameter.x for p in back.items if isinstance(p, Pad)])
 '''
+# board.md's calls for net classes, limits, the stackup and own footprints
+SETUP = '''
+was = pcb.net_classes()['POWER']['track']
+print('class', pcb.net_class('POWER', track=0.6)['track'])
+made = pcb.net_class('CLOCK', track=0.3, pair=(0.2, 0.15), nets=['/DATA-RB7'])
+print('made', made['track'], made['pair'], made['nets'], made['clearance'])
+net = next(n for n in pcb.api.get_nets() if n.name == '/DATA-RB7')
+print('applies', pcb.api.get_netclass_for_nets(net)['/DATA-RB7'].track_width)
+pcb.net_class('', nets='/DATA-RB7')
+print('taken', pcb.net_classes()['CLOCK']['nets'])
+pcb.net_class('POWER', track=was)
+low = pcb.limits()
+print('limits', pcb.limits(track=0.15, drill=0.3)['track'], pcb.limits()['drill'])
+pcb.limits(**low)
+'''
+SETUP_OWN = '''
+from kipy.board_types import Pad
+from kicad_agent.boardsetup import pad
+session.footprint('mine:HDR', like='Resistor_THT:R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal', drill=1.2, size=2.0)
+session.footprint('mine:MIC', [pad('', 0, 0, 0.6, drill=0.6), pad(1, -1.5, -1.5, 0.8), pad(2, 1.5, -1.5, (0.8, 1.2))])
+back = session.client.get_library_footprint('mine:HDR', pcb.api.document)
+print('header', sorted({(p.padstack.drill.diameter.x, p.padstack.copper_layers[0].size.x) for p in back.items if isinstance(p, Pad)}))
+mic = session.client.get_library_footprint('mine:MIC', pcb.api.document)
+print('mic', sorted((p.number, int(p.pad_type)) for p in mic.items if isinstance(p, Pad)))
+try:
+    session.footprint('mine:MIC', [pad(1, 0, 0, 1)])
+except Exception as x:
+    print('refused')
+'''
 # A wire between two pins in line, and a branch that ends on the way, open: KiCad would go round its end
 MEET = '''
 with sch.edit('Parts', sheet=1) as e:
@@ -691,13 +719,6 @@ with sch.edit('A branch that ends on the line', sheet=1) as e: e.wire(f'{rc.ref}
 with sch.edit('The line', sheet=1) as e: e.wire(f'{ra.ref}.2', f'{rb.ref}.1')
 print('nets', len({sch.part(r).pin(p).net for r, p in ((ra.ref, '2'), (rb.ref, '1'), (rc.ref, '1'))}))
 '''
-def recipe(heading):
-    """The code of a recipe of board.md, up to its example block."""
-    doc = open(BOARD_DOC).read()
-    lines = [l[4:] for l in doc[doc.index(heading):].split('\n## ')[0].splitlines() if l.startswith('    ')]
-    return '\n'.join(lines[:next(i for i, l in enumerate(lines) if l.startswith('with pcb.edit'))])
-
-
 FREE = '''
 with pcb.edit('Their references, round the parts') as e:
     for p in pcb.parts(): e.text(p.ref, free=True)
@@ -909,8 +930,7 @@ def steps(run, step):
     freed, repeated = [], []
     step('free', 'PCB', lambda: freed.append(kc('py', stdin=FREE)))
     run.check('references to the first free place, or told that there is none', ' texts of parts: ' in freed[0] and 0 < freed[0].count('no room for its reference') < 14, freed[0])
-    step('repeat', 'PCB', lambda: repeated.append(kc('py', stdin=recipe('## The same group again') +
-                                                    "\nwith pcb.edit('Channel') as e: repeat(e, ['R12', 'R13'], ['R17', 'R19'], at=(95, 75), angle=37)\n")))
+    step('repeat', 'PCB', lambda: repeated.append(kc('py', stdin="with pcb.edit('Channel') as e: e.repeat(['R12', 'R13'], ['R17', 'R19'], at=(95, 75), angle=37)\n")))
     says('a group again, elsewhere and turned', repeated[0], 'R17 to 95,75 37°', 'tracks and vias of the group at 95,75, 37 degrees')
     step('wires', 'Schematic', lambda: says('KiCad draws wires, no-connects go', kc('py', stdin=WIRES), '- the no-connect at 114.3,105.41',
                                             '+ wire U5.17 to U5.18', '+ wire U5.16 to U5.15', 'U5.17: unconnected-(U5-RA0-Pad17) -> Net-(U5-RA0)',
@@ -1416,7 +1436,8 @@ def scratch(project, out, libraries):
     if libraries:
         beds.settings(f'{directory}/cfg', '.'.join(beds.cli('version').split('.')[:2]), project, False)
     env = {k: v for k, v in os.environ.items() if k not in ('DISPLAY', 'WAYLAND_DISPLAY')}
-    env.update(TMPDIR=f'{directory}/tmp', KICAD_CONFIG_HOME=f'{directory}/cfg', XDG_DATA_HOME=f'{directory}/data')
+    env.update(TMPDIR=f'{directory}/tmp', KICAD_CONFIG_HOME=f'{directory}/cfg', XDG_DATA_HOME=f'{directory}/data',
+               XDG_CACHE_HOME=f'{directory}/cache')  # the log of the calls, for `kc log`, is there
     return Run(env, beds.copy_project(project, f'{directory}/files'), out), directory
 
 
@@ -1603,7 +1624,7 @@ def six_layers(out):
         run.says('a new keep-out names what lies in it', run.kc('py', stdin=VIA_KEPT_OUT), "! in a keep-out 'antenna': ", 'track /IO/SCL F.Cu at ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
         run.says('a part moved onto copper of others', run.kc('py', stdin=VIA_PUSHED), '! too near to C503 where it is now: ', 'track /IO/SCL B.Cu at ', 'via GND at ')
-        repeat = lambda src, more='': run.kc('py', stdin=recipe('## The same group again') + f"\nwith pcb.edit('Again') as e: repeat(e, ['{src}'], ['C101'], at=(95, 80), angle=30{more})\n")
+        repeat = lambda src, more='': run.kc('py', stdin=f"with pcb.edit('Again') as e: e.repeat(['{src}'], ['C101'], at=(95, 80), angle=30{more})\n")
         run.says('a group again: nets of one name in both are left alone', repeat('C102'), '+ 0 tracks and vias of the group at 95,80')
         r = repeat('C102', ', same_nets=True')
         run.says('or copied too, and judged as every new track', r, '+ 5 tracks and vias of the group at 95,80', '! via +5V at 97.3511,80.2823: touches via GND; room at ')
@@ -1818,6 +1839,23 @@ def headless(out):
         run.kc('export', 'bom', '--fields', 'Reference,Value,Footprint,LCSC', '-o', f'{out}/hand')
         run.check('an order number is a column when asked for', '"LCSC"' in text(f'{out}/hand/pic_programmer-bom.csv') and 'C25804' in text(f'{out}/hand/pic_programmer-bom.csv'))
         run.kc('py', stdin="with sch.edit('No order number', sheet=1) as e: e.set('R1', LCSC='')")
+        r = run.kc('log')
+        run.says('what the calls took is in a log, as a table', r, 'of it KiCad', 'kc sync', 'py: board edit', 'py: schematic edit', 'py: reads only', 'edit blocks')
+        run.says('by agent too', run.kc('log', '--since', '1h', '--by', 'agent'), 'agent', 'all together')
+        r = run.kc('log')
+        run.env['KC_LOG'] = '0'
+        run.kc('parts', 'R5')
+        del run.env['KC_LOG']
+        later = run.kc('log')  # the `log` calls themselves are not logged
+        run.check('none is written when told so', later == r, later)
+        run.kc('py', stdin='import os, signal; os.kill(os.getpid(), signal.SIGKILL)', code=-9)
+        rows = {l.split('  ')[0]: l.split() for l in run.kc('log').splitlines()}
+        run.check('a call that was killed is counted as cut off', rows.get('py: cut off', [])[3:5] == ['1', '1'], rows)
+        mode = os.stat(f"{run.env['XDG_CACHE_HOME']}/kicad-agent/calls.jsonl").st_mode & 0o777
+        run.check('the log is for its owner alone', mode == 0o600, oct(mode))
+        was, run.env['XDG_CACHE_HOME'] = run.env['XDG_CACHE_HOME'], '/proc/nowhere'
+        run.says('a log that cannot be written is told, not an empty table', run.kc('log'), 'nothing is logged from here', 'read-only')
+        run.env['XDG_CACHE_HOME'] = was
         run.kc('py', stdin=BY_NAME.replace('PATTERN', '/DATA-*').replace('CLASS', 'POWER'))
         r = run.kc('py', stdin=LOOSE + RENAME)
         lost = 'net class lost: /DATA-RB7 is /SERIAL now and has left POWER (the pattern \'/DATA-*\''
@@ -1894,6 +1932,8 @@ def headless(out):
         variants(run)
         run.kc('py', stdin="with sch.edit('R1', sheet=1) as e: e.set('R1', value='10K')")  # only the variant differs now
         seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
+        run.says('net classes and limits by a line each', run.kc('py', stdin=SETUP), 'class 0.6', "made 0.3 (0.2, 0.15) ['/DATA-RB7'] None",
+                 'applies 300000', 'taken []', 'limits 0.15 0.3')
         run.says('own footprints: saved, changed from a stock one', run.kc('py', stdin=FOOT), 'drills [1200000, 1200000]')  # not in a bed: a footprint library added to a table there leaves the board's libraries "not enabled"
         run.says('and listed', run.kc('lib', '--footprints', 'mine:*'), 'mine:R_DRILL_1.2', 'mine:HOLE')
         run.kc('py', stdin=EXPOSED)
@@ -1913,6 +1953,8 @@ def headless(out):
         run.check('which joins the pads', not re.search(r'U9[89]\.1 \[GND\] is joined|unconnected_items: .*U9[89]', r), r)
         run.kc('py', stdin="with pcb.edit('Away') as e: e.remove(['U97', 'U98', 'U99'], stubs=True); e.unroute('VCC'); e.remove([z for z in pcb.api.get_zones() if z.net and z.net.name == 'VCC'])")
         run.says('two layers to four, with their thicknesses', run.kc('py', stdin=LAYERS), 'layers 4 [210000, 1020000, 210000]')
+        run.says('the same by a line', run.kc('py', stdin="print(*pcb.stackup([0.21, 1.02, 0.21], er=4.4), sep='\\n')"), 'top_layer 0.035', 'dielectric 0.21 er 4.4', 'dielectric 1.02 er 4.4')
+        run.says('own footprints by a line', run.kc('py', stdin=SETUP_OWN), 'header [(1200000, 2000000)]', "mic [('', ", 'refused')
         run.kc('save')
         run.check('which the saved file has', '"In1.Cu"' in text(run.files[1]) and '(thickness 1.02)' in text(run.files[1]))
         run.kc('py', stdin=RD)

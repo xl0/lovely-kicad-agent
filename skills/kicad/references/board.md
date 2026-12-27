@@ -105,185 +105,55 @@ whose old model is there keeps its models.
 - Units of a part go together or not at all. A symbol's pin map (which pad a pin goes to) stays the schematic's; `--overrides` takes the library's.
 - After it: `kc sync` if it says that a symbol has another footprint now or that pads were added or have other numbers; then `kc erc`, `kc drc`.
 
-## Net classes, stackup
+## Net classes, limits, stackup
 
-The project's net classes and the board's stackup are not edits: no undo, so keep what you read, and put it back if it came out wrong.
-Net classes live in the project's `.kicad_pro`, which is written with the board: a change marks it unsaved (the schematic if there is no board).
-`e.track` and `e.via` take the width and size of the net's class as it is then.
+Not edits: no undo, so keep what you read, and put it back if it came out wrong. Lengths in mm. Net classes live in the project's `.kicad_pro`,
+which is written with the board: a change marks it unsaved. `e.track` and `e.via` take the width and size of the net's class as it is then.
 
-    from kipy.project_types import NetClass, NetClassAssignments, NetClassPatternAssignment
-    project = pcb.api.get_project()
-    for c in project.get_net_classes(): print(c.name, c.track_width, c.clearance, c.via_diameter, c.via_drill)    # nm
-    power = next(c for c in project.get_net_classes() if c.name == 'POWER')
-    power.track_width = 600000
-    project.set_net_classes([power])                         # merges by name; the Default class is 'Default'
-    clock = NetClass(proto=type(power.proto)())              # a new class: a copy of one (not `NetClass(proto=power.proto)`: that is the same object)
-    clock.proto.CopyFrom(power.proto)
-    clock.proto.name, clock.priority, clock.track_width = 'CLOCK', 1, 300000     # `name` has no setter; the lower priority number wins
-    project.set_net_classes([clock])
-    rule = NetClassPatternAssignment()
-    rule.pattern, rule.netclass = '/DATA*', 'POWER'          # an empty netclass removes the pattern
-    project.set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
-    for r in project.get_net_class_assignments().pattern_assignments: print(r.pattern, r.netclass)    # those there are
-    pcb.api.get_netclass_for_nets(pcb.api.get_nets())        # {net name: NetClass}, what applies after all of it
+    pcb.net_classes()                       # {name: {'track', 'clearance', 'via', 'drill', 'pair', 'priority', 'nets'}}; None: as the Default class
+    pcb.net_class('POWER', track=0.6)       # changes it, or makes it: clearance=, via=, drill=, pair=(width, gap), priority= (the lower wins)
+    pcb.net_class('CLOCK', track=0.3, nets=['/CLK*', '/SCK'])    # and gives it the nets of these patterns; net_class('', nets='/CLK*') takes one away
+    pcb.limits(track=0.15, via=0.5, drill=0.3, clearance=0.15)   # the least the check lets through; none given: what they are
+    pcb.stackup()                           # a line for each copper layer and dielectric, top to bottom
+    pcb.stackup([0.21, 1.02, 0.21], er=4.5) # the dielectrics' thicknesses: 1.6 mm of four layers; the copper layers are enabled to match
 
-A pattern holds for a net's whole name, as a regular expression or with `*` and `?`. A net that is renamed or moves to another sheet
-may fall out of it: edits and `kc sync` say `net class lost`. `kc rename` adds the pattern of the old name for the new one,
-if it is literally the name; wildcards it leaves. Give classes by patterns: a `NetClassAssignment` to one net does not last, the
-schematic writes that list anew from its labels. Then add a pattern for the new name, and remove the old one if nothing else needs it.
-
-`get_netclass_for_nets` gives, for a net with an assignment, a merged class named `Effective for net: NAME`: the values are the ones that
-apply (clearance, track width, ... taken from the classes by priority), and `constituents` names the classes that went into it, the winning
-one first, `Default` last: `c.constituents[0] if c.constituents else c.name` is the class that applied. A net with none has `Default`
-itself, `constituents` None.
-
-KiCad's default limits (0.2 mm track, 0.5 / 0.3 mm via) may be above what a class asks for: lower them, or the check complains of every such track. `set_design_rules`
-wants the `rules` of what `get_design_rules` returns, not the response; it goes into the project file at the next save.
-
-    rules = pcb.api.get_design_rules().rules
-    k = rules.proto.constraints                              # nm; also min_clearance, min_via_annular_width, hole_to_hole_min, ...
-    k.min_track_width.value_nm, k.min_via_size.value_nm, k.min_through_drill.value_nm = 150000, 500000, 300000
-    pcb.api.set_design_rules(rules)
-
-Net classes that the schematic gives by a directive label are not in `get_net_class_assignments`, but in `get_netclass_for_nets`.
-The stackup (layers, thicknesses, materials): a dielectric's thickness is in two places, change both:
-
-    stackup = pcb.api.get_stackup()
-    core = next(l for l in stackup.layers if l.type == 2)    # BSLT_DIELECTRIC; l.layer, l.thickness (nm), l.material_name
-    core.thickness = core.dielectric.layers[0].thickness = 1000000
-    pcb.api.update_stackup(stackup)                          # copper layers are enabled to match; a layer with items on it is refused
-
-From 2 to 4 layers (or 6, ...): enable the copper layers, then **set every thickness**; the stackup KiCad makes keeps the old core and adds two
-0.48 mm layers, a board of 2.4 mm. None of it can be undone (`kc undo` has nothing; windowless or in the person's KiCad, tried both).
-
-    from kipy.board_types import BoardLayer as L
-    b = pcb.api
-    b.set_enabled_layers(4, [l for l in b.get_enabled_layers() if not L.Name(l).endswith('_Cu')])   # the count, and the others as they are
-    stackup = b.get_stackup()
-    thickness = iter([210000, 1020000, 210000])              # nm, top to bottom: the three dielectrics of 1.6 mm with four coppers of 35 um
-    for l in stackup.layers:
-        if l.type == 2: l.thickness = l.dielectric.layers[0].thickness = next(thickness); l.dielectric.layers[0].epsilon_r = 4.5
-    b.update_stackup(stackup)                                # copper (type 1) has `thickness` too; read it back: b.get_stackup()
-
-After a `kc save` the file has `In1.Cu`, `In2.Cu` and the `(stackup ...)` with these values.
+A pattern holds for a net's whole name, as a regular expression or with `*` and `?`. A net that is renamed or moves to another sheet may
+fall out of it: edits and `kc sync` say `net class lost`. `kc rename` adds the pattern of the old name for the new one, if it is literally the
+name; wildcards it leaves. Classes that the schematic gives by a directive label are in neither list:
+`pcb.api.get_netclass_for_nets(pcb.api.get_nets())` says what applies to each net after all of it (`constituents[0]`, the class that won).
+KiCad's default limits (0.2 mm track, 0.5 / 0.3 mm via) may be above what a class asks for: lower them, or the check complains of every such track.
+A layer with items on it cannot be taken away, and no change of the stackup can be undone.
 
 ## Own footprints
 
-Footprints are saved into a library of the project's table, which must exist (`create_library` makes it, once). In the person's KiCad,
-a new row in the footprint table makes their DRC say "library not enabled" (`lib_footprint_issues`) for the board's other libraries: a fault of
-KiCad's, not yet mended; tell them, and do it in a KiCad without a window if you can. The change is in
-KiCad and in the file at once, no reload; no undo takes it back. Then `mine:MIC` is a footprint like the others.
+`session.footprint` saves one into a library of the project, made if need be; no reload, no undo. Then `mine:MIC` is a footprint like the
+others: `e.set('MK1', footprint='mine:MIC')` in the schematic, `kc sync`, move it, `kc look MK1`, `kc drc`. In the person's KiCad a new library
+makes their DRC say "library not enabled" for the board's other libraries (a fault of KiCad's): do it in a KiCad without a window if you can.
 
-    from kipy.common_types import LibraryTableEntry
-    from kipy.proto.common.types.library_types_pb2 import LibraryTableScope as S, LibraryType as T
-    row = LibraryTableEntry()
-    row.nickname, row.uri, row.type = 'mine', '${KIPRJMOD}/mine.pretty', T.LT_FOOTPRINT
-    session.client.add_library_table_entry(row, S.LTS_PROJECT)       # writes the project's fp-lib-table
-    session.client.create_library(T.LT_FOOTPRINT, S.LTS_PROJECT, 'mine')    # makes mine.pretty
+    session.footprint('mine:HDR2_1.2', like='Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical', drill=1.2, size=2.0)
+    from kicad_agent.boardsetup import pad   # pad(number, x, y, diameter or (w, h), drill=, shape=); no number and drill=size: a bare hole
+    mic = session.footprint('mine:MIC', [pad('', 0, 0, 0.6, drill=0.6), pad(1, -1.5, -1.5, 0.8), pad(2, 1.5, -1.5, 0.8), pad(3, 0, 1.7, 0.8)])
 
-From a stock one with other sizes: read it, change it, save it under another name. Its items lie at the origin, unturned, in mm * 1e6.
-
-    from kipy.board_types import Pad
-    from kipy.geometry import Vector2
-    fp = session.client.get_library_footprint('Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical', pcb.api.document)   # a library of the table
-    fp.proto.id.library_nickname, fp.proto.id.entry_name = 'mine', 'PinHeader_1x02_drill1.2'
-    for p in (i for i in fp.items if isinstance(i, Pad)):
-        p.padstack.drill.diameter = Vector2.from_xy(1200000, 1200000)
-        for layer in p.padstack.copper_layers: layer.size = Vector2.from_xy(2000000, 2000000)
-    session.client.save_library_footprint(fp)             # overwrite=False: refuses if it is there; delete_library_footprint('mine:NAME')
-
-A keep-out in a footprint: a `Zone` made as `e.zone` makes it (`zone.proto.type = ZT_RULE_AREA`, `zone.proto.ClearField('copper_settings')`, `zone.proto.rule_area_settings.keepout_tracks = True`, its `outline` and `layers`), `fp.add_item(zone)`.
-
-From nothing (`fp.items = []` empties a read one; `del fp.proto.items[:]` leaves it as it was): a microphone with a 0.6 mm hole at the origin, a ring of copper, three pads and paste arcs.
-
-    import math
-    from kipy.board_types import BoardArc, BoardCircle, BoardLayer as L, Footprint, Pad
-    from kipy.geometry import Vector2
-    from kipy.proto.board.board_types_pb2 import PadStackShape as Shape, PadType
-    nm = lambda v: round(v * 1e6)
-    at = lambda x, y: Vector2.from_xy(nm(x), nm(y))
-    def pad(number, kind, x, y, size, drill=None, layers=(L.BL_F_Cu, L.BL_F_Paste, L.BL_F_Mask)):
-        p = Pad()
-        p.number, p.pad_type, p.position = number, kind, at(x, y)
-        p.padstack.layers = list(layers)
-        for layer in p.padstack.copper_layers: layer.shape, layer.size = Shape.PSS_CIRCLE, at(*size)
-        if drill: p.padstack.drill.diameter = at(drill, drill)
-        return p
-    mic = Footprint()
-    mic.proto.id.library_nickname, mic.proto.id.entry_name = 'mine', 'MIC_SOUNDHOLE'
-    mic.add_item(pad('', PadType.PT_NPTH, 0, 0, (0.6, 0.6), drill=0.6, layers=(L.BL_F_Cu, L.BL_B_Cu)))
-    for number, (x, y) in {'1': (-1.5, -1.5), '2': (1.5, -1.5), '3': (0, 1.7)}.items():
-        mic.add_item(pad(number, PadType.PT_SMD, x, y, (0.8, 0.8)))
-    ring = BoardCircle()                                   # a shape on copper has no net: a pad, if it is to have one
-    ring.layer, ring.center, ring.radius_point = L.BL_F_Cu, at(0, 0), at(1.1, 0)
-    ring.attributes.stroke.width = nm(0.5)
-    mic.add_item(ring)
-    for a in (200, 20):                                    # paste arcs: start, a point on it, end
-        arc = BoardArc()
-        arc.layer = L.BL_F_Paste
-        arc.start, arc.mid, arc.end = (at(1.1 * math.cos(math.radians(d)), 1.1 * math.sin(math.radians(d))) for d in (a - 40, a, a + 40))
-        arc.attributes.stroke.width = nm(0.2)
-        mic.add_item(arc)
-    pads = [(p.number, p.position.x, p.position.y) for p in mic.items if isinstance(p, Pad)]
-    assert len(pads) == len(set(pads)), 'two pads of one number at one place'     # neither save nor sync says so
-    session.client.save_library_footprint(mic)
-
-Reference and value are `REF**` and the name unless the footprint has those fields. A 3D model of a footprint (`fp.models`): set the whole vector,
-`m.offset = Vector3D.from_xyz(0, 0.77, 0)` (`from kipy.geometry import Vector3D`; mm, as in the file; also `scale`, `rotation`); `m.offset.y = 0.77` changes a copy and
-is lost. Use it: `e.set('MK1', footprint='mine:MIC_SOUNDHOLE')`
-in the schematic, `kc sync`, move it (also at 37 degrees), `kc look MK1`, `kc drc`. A footprint that the footprint editor holds unsaved is refused.
+It refuses to replace one (`overwrite=True`), and two pads of one number at one place. What else a footprint needs is added to the returned
+object with kicad-python (`fp.add_item(shape)`, then `session.client.save_library_footprint(fp, overwrite=True)`): shapes are `BoardCircle`,
+`BoardArc` (start, mid, end) on their `layer`, `attributes.stroke.width` in nm (a shape on copper has no net); a keep-out is a `Zone` with
+`proto.type = ZT_RULE_AREA`, `proto.ClearField('copper_settings')`, `proto.rule_area_settings.keepout_tracks = True`, an `outline` and `layers`.
+A 3D model (`fp.models`): set whole vectors, `m.offset = Vector3D.from_xyz(0, 0.77, 0)` (mm); `m.offset.y = 0.77` changes a copy and is lost.
+`fp.items = []` empties a read one. A footprint that the footprint editor holds unsaved is refused.
 
 ## The same group again, elsewhere
 
-A group of parts placed and routed once, then at other places and angles: KiCad's API has no multi-channel tool. This does it for parts and their tracks and
-vias (tried on a demo, parts turned to 37 degrees). The copies are parts that are on the board already (`kc sync`) on the same side, their pads numbered
-as those of the group. Copper is taken for the nets the group has of its own, by their pads: those whose name is another in the copy (`MIC1_CLK` to `MIC2_CLK`). A net
-of one name in both (GND, a shared supply) is left to a zone or `kc route`; `same_nets=True` copies it too, which round a sensor is most of the copper. All of these
-nets inside the box is taken then: so nothing of theirs may lie there that is not the group's, or it is copied too. Pads of other parts there are named; for
-tracks and vias of a neighbour look yourself, and make `margin` smaller.
-Arcs, zones and what lies outside the group's box, one `margin` wide, are not copied.
-
-    import math
-    from kipy.board_types import Track, Via
-    from kicad_agent.schematic import mm, vec
-
-    def repeat(e, src, dst, at, angle, margin=1.0, same_nets=False):
-        # `dst` take the places of `src` (same order, same pads), the group turned to `angle` (that of its first part) with its first part at `at`
-        a = pcb.part(src[0]); da = math.radians(angle - a.angle)
-        P = lambda p: (at[0] + (p[0] - a.at[0]) * math.cos(da) + (p[1] - a.at[1]) * math.sin(da),
-                       at[1] - (p[0] - a.at[0]) * math.sin(da) + (p[1] - a.at[1]) * math.cos(da))
-        nets, boxes = {}, []
-        for s, d in zip(src, dst):
-            ps, pd = pcb.part(s), pcb.part(d)
-            boxes.append(ps.box())
-            for x in ps.pads:
-                y = next(q for q in pd.pads if q.number == x.number)
-                if x.net: nets[x.net] = y.net
-            e.move(d, to=P(ps.at), angle=(ps.angle + angle - a.angle) % 360)
-        x1, y1, x2, y2 = min(b[0] for b in boxes) - margin, min(b[1] for b in boxes) - margin, max(b[2] for b in boxes) + margin, max(b[3] for b in boxes) + margin
-        inside = lambda p: x1 <= p[0] <= x2 and y1 <= p[1] <= y2
-        wanted = lambda n: n in nets and (same_nets or nets[n] != n)
-        foreign = [f'{p} ({p.net})' for q in pcb.parts() if q.ref not in (*src, *dst) for p in q.pads if wanted(p.net) and inside(p.at)]
-        made = 0
-        for t in pcb.api.get_tracks():
-            if wanted(t.net.name) and inside(mm(t.start)) and inside(mm(t.end)):
-                c = Track(); c.proto.CopyFrom(t.proto); c.proto.ClearField('id')
-                c.start, c.end = vec(P(mm(t.start))), vec(P(mm(t.end)))
-                c.net = next(n for n in pcb.api.get_nets() if n.name == nets[t.net.name])
-                e.create(c, say=False); made += 1
-        for v in pcb.api.get_vias():
-            if wanted(v.net.name) and inside(mm(v.position)):
-                c = Via(); c.proto.CopyFrom(v.proto); c.proto.ClearField('id')
-                c.position = vec(P(mm(v.position)))
-                c.net = next(n for n in pcb.api.get_nets() if n.name == nets[v.net.name])
-                e.create(c, say=False); made += 1
-        e.changes.append(f'+ {made} tracks and vias of the group at {at[0]:g},{at[1]:g}, {angle:g} degrees')
-        if foreign: e.changes.append(f'! pads of these nets that are not the group\'s, in its box: {", ".join(foreign[:9])}. Copper that leads to them is copied too')
+A group of parts placed and routed once, then at other places and angles (KiCad's API has no multi-channel tool). The copies are parts that are
+on the board already (`kc sync`) on the same side, their pads numbered as the group's.
 
     with pcb.edit('Channel 2') as e:
-        repeat(e, ['U1', 'C1', 'C2'], ['U2', 'C3', 'C4'], at=(40, 30), angle=90)      # same_nets=True: with its ground and supply
+        e.repeat(['U1', 'C1', 'C2'], ['U2', 'C3', 'C4'], at=(40, 30), angle=90)   # U2 where U1's place is at=; margin=1.0
 
-What the copy comes too near to is told as for every new track (`!`). Look at it (`kc look`), then `kc drc`.
+The tracks and vias of the group's own nets are copied, those whose name is another in the copy (`MIC1_CLK` to `MIC2_CLK`). A net of one name
+in both (GND, a shared supply) is left to a zone or `kc route`; `same_nets=True` copies it too, which round a sensor is most of the copper. All
+of these nets inside the group's box, `margin` wide, is taken then: so nothing of theirs may lie there that is not the group's. Pads of other
+parts there are named; for tracks and vias of a neighbour look yourself, and make `margin` smaller. Arcs and zones are not copied. What the copy
+comes too near to is told as for every new track (`!`). Look at it (`kc look`), then `kc drc`.
 
 ## Reading
 

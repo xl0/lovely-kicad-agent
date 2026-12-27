@@ -124,6 +124,7 @@ A script ends after 30 minutes, between two blocks and not counting what it wait
 
 After an edit: `kc look` at it, and take it back if it came out badly. A drawing can be right electrically and unreadable.
 `kc undo` refuses when the person has changed something since: ask them.
+`kc log --since 8h` tells what your calls took, by command or `--by agent`, from a log that stays on this machine (`KC_LOG=0`: none).
 
 ## Check and hand over
 

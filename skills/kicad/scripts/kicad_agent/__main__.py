@@ -7,12 +7,13 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
 
 from kipy.errors import ApiError, ConnectionError
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
-from . import facts, session as sessions
+from . import calllog, facts, session as sessions
 from .export import KINDS, export
 from .look import look, render, view
 from .pointing import editors, highlight, show
@@ -42,6 +43,8 @@ def command(name, help, *arguments):
 
 FLAG = {'action': 'store_true'}
 command('status', 'which projects are open where, whose changes are unsaved, and what the person sees')
+command('log', 'what the calls of kc, kp, kr and kb took, from the log that stays on this machine ($KC_LOG=0: none is written)',
+        ('--since', {'metavar': 'TIME', 'help': 'only those of the last 30m, 8h, 2d'}), ('--by', {'choices': ['command', 'agent'], 'default': 'command'}))
 command('start', 'connect to the KiCad that has the project, opening its editors; if none has, start one without a window',
         ('--window', {**FLAG, 'help': "start it with a window, on the person's display"}),
         ('--new', {'metavar': 'DIR/NAME', 'help': 'make this project first, with an empty schematic and board; with --window in a KiCad of its own, beside those that are open'}),
@@ -184,6 +187,13 @@ def run(a):
     sessions.AGENT = a.agent
     if a.agent and not re.fullmatch(r'[\w.:@/-][\w .:@/-]{0,39}', a.agent):
         raise Problem(f'{a.agent!r} is no name for an agent: letters, digits, spaces and .:@/-_, 40 at most')
+    calllog.note(agent=sessions.me())
+    if a.command == 'log':
+        if a.since and not (m := re.fullmatch(r'(\d+(?:\.\d+)?)([mhd])', a.since)):
+            raise Problem(f'--since {a.since!r}: write 30m, 8h or 2d')
+        since = time.time() - float(m[1]) * {'m': 60, 'h': 3600, 'd': 86400}[m[2]] if a.since else 0
+        print('\n'.join(calllog.table(calllog.read(since), a.by)))
+        return 0
     if a.command == 'status':
         bindings_for([path for path, *_ in sessions.running(0)])
         print('\n'.join(sessions.state(sessions.find_project(a.project))))
@@ -200,6 +210,7 @@ def run(a):
         if a.window:  # one with a window can't make it
             sessions.stop(a.project)
     s = sessions.start(a.project, a.window) if a.command == 'start' else sessions.connect(a.project)
+    calllog.note(project=s.project)
     bindings_for([s.socket])
     sessions.at_work(s.project, a.command)
     atexit.register(sessions.at_work, s.project, a.command, done=True)
@@ -432,6 +443,7 @@ def run(a):
 
 
 try:
-    sys.exit(run(p.parse_args()))
+    a = p.parse_args()
+    sys.exit(run(a) if a.command == 'log' else calllog.logged('kc', lambda: run(a)))
 except (Problem, Busy, ApiError, ConnectionError) as error:
     sys.exit(f'kc: {error}')

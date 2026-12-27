@@ -36,6 +36,8 @@ from kipy.proto.common.commands import editor_commands_pb2
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
+from . import calllog
+
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
 if not hasattr(editor_commands_pb2, 'GetChangesSince'):
     sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `lovely-kicad`')
@@ -217,6 +219,10 @@ def client_at(path, patience=None):
     wait = [patience]
 
     def patient(command, response_type):
+        with calllog.timed('kicad'):
+            return answered(command, response_type)
+
+    def answered(command, response_type):
         end = time.time() + wait[0]
         while True:
             try:
@@ -775,6 +781,15 @@ class Session:
         from .symbol import make_symbol
         print('\n'.join(make_symbol(self, lib_id, **kw)))
 
+    def footprint(self, name, items=(), **kw):
+        """An own footprint, 'LIBRARY:NAME', saved in a library of the project (made if need be): from `like` (another footprint, with
+        `drill=`, `size=` for its pads with a hole, or all) or from nothing, with `items` (`kicad_agent.boardsetup.pad(...)`, shapes of
+        kicad-python). Returns it (`references/board.md`)."""
+        from .boardsetup import make_footprint
+        footprint, told = make_footprint(self, name, items, **kw)
+        print('\n'.join(told))
+        return footprint
+
     @property
     def sch(self):
         return self._document(SCH)
@@ -897,6 +912,7 @@ class Steps:
         """`join`: to the last group, whichever command made it."""
         if not join:
             document.session.made.append(message)
+            calllog.add('blocks', 1, document.name)
         if document.session.headless:  # has no undo
             return
         edits_now(self.session.project)
@@ -970,6 +986,8 @@ class Steps:
                 calls.append((back, Commit(KIID(value=commit)), f'{word}ne: {message} ({documents[kind].name})'))
             del source[-count:]
             target += taken
+            if not redo:
+                calllog.add('undone', count)
             self._write()
             if calls:
                 return [told for *_, told in calls] + [f'({count} edit blocks of one command; with --block only the last of them)'] * (count > 1) + ['(commands of this session ran at once, and this may have been another agent\'s: `kc --as NAME` tells them apart)'

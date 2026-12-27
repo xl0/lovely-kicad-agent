@@ -54,8 +54,11 @@
 - `build/`: container and scripts that build KiCad into `dist/` (ignored), and run the tests of `agent-loop/` on the build host
   (`agent-loop/all.sh`, `build/ctl/test.sh`).
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
-  library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `schematic.py`, `board.py`,
-  `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`, `symbol.py` (`session.symbol`: a box with pins as KiCad's own libraries draw it).
+  library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `calllog.py` (a line for every call of
+  `kc`, `kp`, `kr`, `kb` in `~/.cache/kicad-agent/calls.jsonl` when it begins and
+  when it ends, for `kc log`; the other skills load it by path), `schematic.py`, `board.py`,
+  `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`, `symbol.py` (`session.symbol`: a box with pins as KiCad's own libraries draw it), `boardsetup.py` (net classes, limits, stackup
+  as calls on `pcb`; own footprints, `session.footprint`).
   The 3D picture (`look.render`) is `kicad-cli pcb render` of a saved copy, niced, on half the CPUs, not the API's render job: that one takes
   every CPU in the person's KiCad and stops its window. Its zoom and pivot are reckoned from the board's outline.
   Edits are collected and sent as one request when the block ends (`ApplyEdits`), so no commit stays open. With them goes how the

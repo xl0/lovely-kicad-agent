@@ -1,5 +1,6 @@
 """kb: parts that can be bought and assembled by JLCPCB, for an agent."""
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -170,4 +171,16 @@ def main(a):
         print(f'The database was fetched {days} days ago: `kb fetch` gets a newer one ({data.SIZE}; ask first).')
 
 
-main(p.parse_args())
+def logged(main):
+    """`main()`, as a line in the log of the kicad skill (`kc log`), if that skill is beside this one."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../kicad/scripts/kicad_agent/calllog.py')
+    if not os.path.exists(path):
+        return main()
+    spec = importlib.util.spec_from_file_location('calllog', path)
+    log = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(log)
+    return log.logged('kb', main)
+
+
+a = p.parse_args()
+logged(lambda: main(a))
