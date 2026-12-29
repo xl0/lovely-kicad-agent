@@ -4,7 +4,7 @@ description: >-
   Go through a KiCad design before the board is ordered and find what ERC and DRC can't: wrong values, wrong or reversed parts,
   missing parts, swapped pins, ratings, currents, what the data sheets ask for, and what goes wrong when it is assembled. Ends in a short list the person can act on, worst
   first, each item with its reason and its source. Use when the person asks to review, check, audit or look over a schematic or
-  board, asks "is this ready to order" or "did I miss something", or before fabrication files are exported. Reads only; needs the
+  board, asks "is this ready to order" or "did I miss something", or before fabrication files are exported. Changes nothing in the design; needs the
   kicad skill beside it, and uses kicad-physics for currents.
 ---
 
@@ -65,14 +65,18 @@ for each open point from the design and the data sheets, name it under "Assumed"
 ## 4. The way through
 
 [references/way.md](references/way.md): read it, take the rows in order, none left out. It says for each what to compare with what. Then [references/making.md](references/making.md) the same way: paste, vias at pads, where the machine sets the parts, plugs. Keep candidates in a file
-as you go: place, what is wrong, the number that is violated, where that number stands.
+as you go: place, what is wrong, under which condition, the number that is violated, where that number stands.
 
     kr fetch URL                 # a data sheet: the PDF and its text with page numbers. TI: https://www.ti.com/lit/ds/symlink/PART.pdf; else search the part number
     kr fetch C401039             # by LCSC order number: often works where the maker's site refuses. Both work with KiCad closed, and outside a project
+    kr page FILE.pdf 17          # a page as a picture: read tables and curves there, the text only finds the page. `--box 9,56,92,87` enlarges a part of it
     kr pins U3 FILE.pdf          # every pin against the data sheet's pin table
     kr order C907991 C1525       # what an LCSC number buys, with its volts: for capacitors without written volts on supplies above 5 V, for odd values
     kr order --every             # all resistors and capacitors against what their numbers buy. Those the parts search (skill kicad-parts, if installed) lacks go to LCSC: only when the person said yes
     kr again U3 U5.2 +5V         # a part, a pin, a net as it is now
+
+**`.local/` beside the project** is for what should last on this computer but not go into git: `kr fetch` keeps the data sheets there, in `datasheets/`, and makes the folder with a
+`.gitignore` of its own; put your sums and notes there too. Run `kr fetch` for the project itself, not for the copy, which goes away.
 
 **A fact that none of these gives** (what lies where, how wide, on which layer): ask the board itself, in that copy, with `kc -p $C/p py`: the end of way.md has the calls. No
 parser of your own, and not the system's `pcbnew`, which may be too old for the file.
@@ -99,21 +103,27 @@ says at its top. Each ends as one of:
 
     **Mend before ordering**
     1. C31 (10 uF on VBUS_IN) is a 16 V part, the input goes to 24 V: it can fail as a short across the input.
-       (made up:) CHG123 data sheet p. 5: VBUS 4 to 24 V; the part number GRM188R61C106 says 16 V. → 35 V, e.g. in 0805.
+       When: a charger gives more than 16 V. (made up:) CHG123 data sheet p. 5: VBUS 4 to 24 V; the part number GRM188R61C106 says 16 V.
+       → Solved when every part on VBUS_IN stands 24 V.
 
     **Worth mending**
     **Questions**
     **Small things** (one line each, at most three)
+    **Ideas, only guesses** (none needed, at most three; one line each, with the number of its finding)
     **For the layout** (only without a board)
     **For the order**: what must be said in words, if anything (making.md, row 11)
     **Not checked**: what and why (one line each)
 
 - First what kills the board or a part, then what makes it fail sometimes, then what is only poor. One cause is one item, however many parts.
-- An item: the place, what is wrong and what comes of it, in one or two sentences with the numbers; the source with its page; after the arrow what to do.
+- An item: the place, what is wrong and what comes of it, in one or two sentences with the numbers; when it happens; the source with its page; after the arrow what must be true
+  when it is solved, so that it can be checked ("the 3.3 V stays above 3.0 V while the fan output is shorted").
+- **No fix in a finding.** You see the symptom, not the reasons of the design, and a wrong fix leads the next one astray. Only where the source itself asks for a remedy ("1 uF at
+  this pin", p. 12) quote it, with the page. An idea of your own goes under "Ideas" or nowhere.
 - Only sources you opened. "Usual practice" is one too, if you say that it is that.
 - Nothing that is ERC's or DRC's subject (clearances, courtyards, unconnected pins), only how many errors there are. One exception, as the board can't be made with it: vias
   without a drill, or with one that no fab makes (`drill:` lines).
 - No praise, no list of what is fine. "No findings" is an answer; with it goes what was not checked.
-- Offer `kc show REF` to point at a place, and to make the changes they agree to (kicad skill), then `kr read` again.
+- Offer `kc show REF` to point at a place, and to make the changes they agree to (kicad skill). Then `kr read` again, and for each finding the same sum under the same condition with the
+  new parts: that something was changed doesn't show that it is solved.
 - Said to be fine? `kr accept value:C53 --why "their words"`, or `kr accept "no fuse at J1" --about J1 --why "..."`: the next review leaves it out as long
   as those parts stay as they are.

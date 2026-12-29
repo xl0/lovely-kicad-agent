@@ -4,14 +4,14 @@ description: >-
   Find and check the parts a KiCad design is to be built with, as JLCPCB can buy and assemble them: a part for a value,
   package and ratings; whether each order number (LCSC C...) buys what the value says and fits the footprint; stock and
   price for N boards; basic or cheaper equivalents. Use when the person asks to pick or find a part, to check or cost the
-  BOM or parts list, for order numbers, or before ordering assembly. Reads only; `check` needs the kicad skill beside it.
+  BOM or parts list, for order numbers, or before ordering assembly. Reads only; `check` and `cost` need the kicad skill beside it.
 ---
 
 # Parts to buy
 
 `scripts/kb` here (not on the PATH: write its absolute path); Python 3.11+. JLCPCB's assembly parts only.
 
-**The database, first use.** `find`, `show` and `check` need a snapshot of JLCPCB's parts list. Without one they say so.
+**The database, first use.** All but `fetch` need a snapshot of JLCPCB's parts list. Without one they say so.
 Ask the person before `kb fetch`: 516 MB into their cache directory (`~/.cache/kicad-parts`, with the index about 1 GB),
 a community snapshot (github.com/CDFER/jlcpcb-parts-database) whose data has no licence, for their own use. The same
 command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS_DB=/path/to/jlcpcb-components.sqlite3`
@@ -23,6 +23,7 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
     kb show C15849 --footprint C_0603_1608Metric     # all the data have, price steps, data sheet link
     kb check --boards 5                  # the whole design as open in KiCad (`kc start` first; in the project, or -p; `KICAD_KC`: another kc)
     kb check --boards 5 --live --volts VMIC=3.3 SYS=4.5       # today's stock where it is in doubt; volts you know
+    kb cost --boards 5 50 500            # what the parts cost at each number of boards, the dearest first; reads the design as `check` does
 
 ## Reading the answers
 
@@ -35,6 +36,8 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
 - **FITS is not "right here"**: the number buys what the design says and goes on the footprint. Volts are checked only where
   nets' names say them (also through 0 Ohm parts, beads, fuses). `v` and "VOLTS NOT KNOWN": trace with `kc` what feeds those
   nets (a charger's or switch's output, an input behind a diode) and run again with `--volts NET=V`: only what you are sure of.
+- `cost` takes the numbers as they stand in the design: `check` first. A number on several lines is bought together and gets the price step of the whole count. Tell with
+  the sum what is not in it: the parts it names as without a price, board, assembly, fees, shipping, and how old the prices are.
 - "As good by the data" (BASIC OR CHEAPER): same value and chip size; volts, tolerance, dielectric and power no worse; enough
   stock; basic or preferred, or at least 20 % and $1 cheaper.
 - `?` and "probable" mean just that: an SOIC's width, a QFN's exposed pad, a connector the footprint is only named after.

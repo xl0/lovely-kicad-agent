@@ -1,6 +1,11 @@
 # Data sheets
 
-`kr fetch` prints two paths, the PDF and its text (`=== page N ===` before each page). `kr read` lists those fetched before.
+`kr fetch` keeps them in `.local/datasheets/` beside the project: `PART.pdf`, `PART.txt` (`=== page N ===` before each page), and in `sources.tsv` the date, the address it came
+from and its sha256. `kr read` lists them. The name is the part number: from the address, for an order number what LCSC says; where the address has none (`datasheet.pdf`) give it:
+`--as PART`. One that is there is not fetched again but named, with its source; `--again` fetches it anew. A fetch that failed leaves nothing. Outside a project they lie in the
+temporary folder, until the next reboot.
+
+Look only in this project's own `.local/`, never in other projects for a sheet that may be there: it can be confidential.
 
 ## Where from
 
@@ -21,11 +26,17 @@ Refused, or sent nothing: analog.com (also for Linear and Maxim), we-online.com,
 For parts of these makers take the part number to a distributor that answers, or ask the person for the sheet; with neither, the part goes under "Not checked".
 Look whether a copy is of the same revision and part.
 
-## Scans, and pinouts that are drawings
+## Tables, curves, drawings, scans: look at the page
 
-    pdftoppm -r 110 -f 4 -l 5 -png sheet.pdf page        # pages 4 and 5 as page-4.png, page-5.png: look at them
+Take numbers from the page as a picture. The text only finds the page: in it columns slip, and conditions and footnotes land in another line.
 
-`kr fetch` says when a PDF has no text. `kr pins` names the pages it used and prints this command for them.
+    kr page FILE.pdf 17                                      # a PNG with a grid in percent; prints its path
+    kr page FILE.pdf 17 --box 9,56,92,87 --out NAME.png      # left, top, right, bottom by that grid: cut out, larger, without the grid
+    pdftoppm -r 110 -f 4 -l 5 -png FILE.pdf page             # several pages at once: page-4.png, page-5.png
+
+Figures belong to the maker of the part: not into a public repository, nor the sheets.
+
+`kr fetch` says when a PDF has no text. `kr pins` names the pages it used and prints the `pdftoppm` command for them.
 
 ## When `kr pins` misreads
 

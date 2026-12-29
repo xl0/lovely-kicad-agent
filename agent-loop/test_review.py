@@ -549,9 +549,11 @@ def outside():
             here = os.getcwd()
             os.chdir(t)
             try:
-                got = tried(answer(200, 'https://x.example/a.pdf', 'no PDF'), lambda: cli.main(cli.p.parse_args(['fetch', 'https://x.example/a.pdf'])))
-                check('fetch outside a project: goes out, asks no KiCad', sent[-1][0] == 'curl' and os.path.basename(cli.KC) not in str(sent) and 'no-project' in got, got)
+                temporary, tempfile.tempdir = tempfile.tempdir, t
+                got = tried(answer(200, 'https://x.example/a.pdf', '%PDF-', 'words\f'), lambda: cli.main(cli.p.parse_args(['fetch', 'https://x.example/a.pdf'])))
+                check('fetch outside a project: goes out, asks no KiCad', 'curl' in [c[0] for c in sent] and os.path.basename(cli.KC) not in str(sent) and 'no-project' in got and 'next reboot' in got, got)
             finally:
+                tempfile.tempdir = temporary
                 os.chdir(here)
         got = tried(answer(200, 'https://www.lcsc.com/datasheet/C1525.pdf', page), lambda: order('C1525'))
         check('order number: part and volts', 'CL05B104KO5NNNC by Samsung' in got and '16 V' in got and 'stock not told' in got, got)
@@ -565,6 +567,104 @@ def outside():
         check('order number that the parts search lacks', [c[0] for c in sent[before:]] == [cli.KB, 'curl'] and 'CL05B104KO5NNNC by' in got, (got, sent[before:]))
     finally:
         cli.KB = kb
+
+
+def kept():
+    """Data sheets in a project's .local/, without going out: `curl` and `pdftotext` are stood in for, git is the real one."""
+    from kicad_review import __main__ as cli
+    real, sent = subprocess.run, []
+    site = {}  # {address: (code, what it sends)}
+
+    def run(command, **o):
+        if command[0] == 'curl':
+            sent.append(command[-1])
+            code, page = site[command[-1]]
+            with open(command[command.index('-o') + 1], 'w') as f:
+                f.write(page)
+            return subprocess.CompletedProcess(command, 0, f'{code} {command[-1]}', '')
+        if command[0] == 'pdftotext':
+            with open(command[-2]) as f:
+                return subprocess.CompletedProcess(command, 0, f.read()[5:], '')
+        return real(command, **o)
+
+    def fetch(*arguments):
+        out, sent[:] = io.StringIO(), []
+        cli.subprocess.run = run
+        try:
+            with contextlib.redirect_stdout(out):
+                cli.main(cli.p.parse_args(['-p', project, 'fetch', *arguments]))
+        except SystemExit as e:
+            return str(e)
+        finally:
+            cli.subprocess.run = real
+        return out.getvalue()
+
+    with tempfile.TemporaryDirectory() as t:
+        project, sheets = f'{t}/board', f'{t}/.local/datasheets'
+        open(project + '.kicad_pro', 'w').close()
+        real(['git', 'init', '-q', t], check=True)
+        said = lambda text: '%PDF-' + f'{text} {"word " * 60}\fsecond page\f'
+        site['https://x.example/XY12.pdf'] = 403, ''
+        got = fetch('https://x.example/XY12.pdf')
+        check('a refused fetch leaves nothing', 'refuses' in got and not os.path.exists(f'{t}/.local'), got)
+        site['https://x.example/XY12.pdf'] = 200, '<html>'
+        got = fetch('https://x.example/XY12.pdf')
+        check('a web page instead of a PDF leaves nothing', 'is no PDF' in got and not os.path.exists(f'{t}/.local'), got)
+        site['https://x.example/XY12.pdf'] = 200, said('first')
+        got = fetch('https://x.example/XY12.pdf')
+        check('fetch: sheet, text, source', sorted(os.listdir(sheets)) == ['XY12.pdf', 'XY12.txt', 'sources.tsv'] and '(2 pages' in got and 'git would' not in got, got)
+        check('fetch: git sees nothing of it', not real(['git', '-C', t, 'status', '--porcelain', '-uall', '.local'], capture_output=True, text=True).stdout)
+        site['https://x.example/XY12.pdf'] = 200, said('newer')
+        got = fetch('https://x.example/XY12.pdf')
+        check('a second fetch does not go out, and names the source', not sent and 'was there' in got and 'from: https://x.example/XY12.pdf, 20' in got and 'first' in got, (sent, got))
+        got = fetch('https://y.example/xy12.pdf')
+        check('the same name from another address: told', not sent and 'You asked for https://y.example' in got, (sent, got))
+        got = fetch('https://x.example/XY12.pdf', '--again')
+        check('--again: anew, one file', len(sent) == 1 and 'newer' in got and len(os.listdir(sheets)) == 3, (sent, got))
+        site['https://x.example/XY12.pdf'] = 500, ''
+        got = fetch('https://x.example/XY12.pdf', '--again')
+        check('--again that fails: the old one stays', 'nothing at that address' in got and 'newer' in open(f'{sheets}/XY12.txt').read(), got)
+        site['https://y.example/ds?id=7'] = 200, said('other')
+        fetch('https://y.example/ds?id=7', '--as', 'AB/7')
+        check('--as: the name, without a slash', os.path.exists(f'{sheets}/AB-7.pdf'), os.listdir(sheets))
+        sheet = 'https://datasheet.lcsc.com/lcsc/77.pdf'
+        site['https://www.lcsc.com/datasheet/C777.pdf'] = 200, f'<title>QQ5 | Datasheet | Invented | LCSC</title> {sheet}'
+        site[sheet] = 200, said('by number')
+        got = fetch('C777')
+        check('by order number: the maker\'s part number', len(sent) == 2 and os.path.exists(f'{sheets}/QQ5.pdf') and f'from: {sheet}' in got, (sent, got))
+        got = fetch('C777')
+        check('by order number a second time: nothing goes out', not sent and 'was there' in got, (sent, got))
+        site['https://x.example/SCAN1.pdf'] = 200, '%PDF-'
+        got = fetch('https://x.example/SCAN1.pdf')
+        check('a scan is kept, and told', 'it is a scan' in got and os.path.exists(f'{sheets}/SCAN1.pdf') and not os.path.exists(f'{sheets}/SCAN1.txt'), got)
+        with open(f'{t}/.local/.gitignore', 'w') as f:
+            f.write('*.log\n')
+        got = fetch('C777')
+        check('.local/ that git does not ignore: told, and left so', 'git would take it' in got and open(f'{t}/.local/.gitignore').read() == '*.log\n', got)
+
+
+def cut():
+    """`kr page` on a made-up page: pdftoppm is stood in for."""
+    from kicad_review import page
+    real = subprocess.run
+    size = lambda png: (int.from_bytes(png[16:20], 'big'), int.from_bytes(png[20:24], 'big'))
+
+    def run(command, **_):
+        high = int(command[command.index('-scale-to') + 1])
+        wide = high // 2
+        # white, and the first byte is one that reads as a blank: a header is not to be split at blanks
+        return subprocess.CompletedProcess(command, 0, b'P6\n%d %d\n255\n' % (wide, high) + b'\n' + b'\xff' * (3 * wide * high - 1), b'')
+    page.subprocess.run = run
+    try:
+        png, wide, high = page.picture('x.pdf', 1)
+        check('page: whole, with its size', (wide, high) == (750, 1500) == size(png) and png.startswith(b'\x89PNG'), (wide, high))
+        rows = page.drawn('x.pdf', 1, 200)
+        page.grid(rows)
+        check('page: a line at 50 %, none at 52 %', rows[97][150:153] == bytes((255, 140, 140)) and rows[97][156:159] == b'\xff' * 3, rows[97][150:159])
+        png, wide, high = page.picture('x.pdf', 1, [10, 20, 60, 70])
+        check('page: a box, enlarged', (wide, high) == (750, 1500) == size(png), (wide, high))
+    finally:
+        page.subprocess.run = real
 
 
 def accepted():
@@ -816,7 +916,7 @@ p.add_argument('--demo', nargs='*', metavar='NAME')
 p.add_argument('--keep', metavar='DIR', help='with --demo: put what read.py gave for each demo there as JSON, to try checks on')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), copper(), plugging(), screws(), heat(), rails(), sheets(), shared(), outside(), accepted(), tables()
+    reading(), cases(), on_board(), making(), copper(), plugging(), screws(), heat(), rails(), sheets(), shared(), outside(), kept(), cut(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))

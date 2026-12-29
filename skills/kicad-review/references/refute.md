@@ -29,7 +29,8 @@ verdict with the words you read this time. A claim whose source you don't open a
    | the origin of a footprint off its middle | connectors, and parts set by hand. A script of the project's own may mend it, or an assembler who knows the part: look for the script, still tell it for a home-made footprint |
    | a rating close to the net's volts | fine by the maker if under it; only told if over it, or if its data sheet asks for more |
 
-5. **What comes of it?** Say it in one sentence with a mechanism ("the regulator gives 1.9 V, the chip needs 3.0 V"). No such sentence: drop.
+5. **What comes of it, and when?** Say it in one sentence with a mechanism ("the regulator gives 1.9 V, the chip needs 3.0 V") and the condition ("while J4 is shorted"; "always").
+   No such sentence: drop.
 6. **Would the person change the board for it?** If not even at the next revision: drop. This doesn't hold for what making.md calls a finding (paste, vias in pads, origins, screw
    heads, numbers for the assembler): it costs nothing before the order and can cost all boards after it. Such a one falls only by steps 1 to 5: not so, or meant so.
 
@@ -50,4 +51,5 @@ What is left:
 - true, harmless, and an odd value or a wrong text that will mislead somebody: **small thing**;
 - else **drop**. When in doubt between finding and question: question. Between question and drop: drop.
 
-Give back for each: the verdict, and for the kept ones place, what is wrong, source with page and the words you read there, what to do.
+Give back for each: the verdict, and for the kept ones place, what is wrong, when it happens, source with page and the words you read there,
+and what must be true when it is solved. No fix, unless the source itself asks for one: then its words. A fix that a candidate proposes: strike it out.

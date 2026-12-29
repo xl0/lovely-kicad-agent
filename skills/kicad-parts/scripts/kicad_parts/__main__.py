@@ -10,6 +10,7 @@ import time
 
 from . import data, live, package, search
 from .check import check
+from .cost import cost
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KC = os.environ.get('KICAD_KC') or os.path.join(HERE, '..', '..', '..', 'kicad', 'scripts', 'kc')
@@ -35,6 +36,11 @@ c.add_argument('--boards', type=int, default=1)
 c.add_argument('--volts', action='extend', nargs='+', default=[], metavar='NET=V', help="nets' volts where their names don't say them: several, or repeated")
 c.add_argument('--live', action='store_true', help=f"ask jlcpcb.com about the numbers that are short or not in the snapshot, {live.MOST} at most")
 c.add_argument('--design', help=argparse.SUPPRESS)    # a JSON as read.py writes it, instead of KiCad
+c = commands.add_parser('cost', help="what a design's parts cost at several numbers of boards, the dearest first")
+c.add_argument('project', nargs='?', help="as kc's -p: any file of the project or its directory; before --boards")
+c.add_argument('-p', dest='p', help=argparse.SUPPRESS)
+c.add_argument('--boards', type=int, nargs='+', default=[5, 50, 500], metavar='N')
+c.add_argument('--design', help=argparse.SUPPRESS)
 commands.add_parser('fetch', help=f"download the parts database ({data.SIZE}), or a newer one: ask the person first")
 
 
@@ -160,10 +166,15 @@ def main(a):
             design = read(a.project or a.p)
         if not design['parts']:
             sys.exit(f'kb: {design["project"]} has no parts')
-        try:
-            out, _ = check(parts, design, a.boards, told(a.volts), live.ask if a.live else None)
-        except ValueError as e:
-            sys.exit(f'kb: {e}')
+        if a.command == 'cost':
+            if min(a.boards) < 1:
+                sys.exit('kb: --boards takes numbers from 1')
+            out = cost(parts, design, a.boards)
+        else:
+            try:
+                out, _ = check(parts, design, a.boards, told(a.volts), live.ask if a.live else None)
+            except ValueError as e:
+                sys.exit(f'kb: {e}')
         print(f'Design: {design["project"]} (as open in KiCad)')
         print('\n'.join(out))
     days = int((time.time() - os.path.getmtime(data.SOURCE)) // 86400)

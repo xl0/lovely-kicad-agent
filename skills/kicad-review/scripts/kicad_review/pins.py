@@ -10,6 +10,10 @@ from .design import natural
 FOOTNOTE = re.compile(r'\(\d\)|[*†‡]')
 
 
+class Scan(SystemExit):
+    """A PDF without text."""
+
+
 def pages(path):
     """The text of each page, laid out as printed."""
     if not os.path.isfile(path):
@@ -23,7 +27,7 @@ def pages(path):
     if told.returncode:
         raise SystemExit(f'kr: pdftotext: {told.stderr.strip()[:300]}')
     if len(told.stdout.strip()) < 200:
-        raise SystemExit(f'kr: {path} has no text (a scan, {told.stdout.count(chr(12))} pages): look at its pages as pictures: pdftoppm -r 110 -f 1 -l 5 -png {path} {os.path.dirname(path) or "."}/page')
+        raise Scan(f'kr: {path} has no text (a scan, {told.stdout.count(chr(12))} pages): look at its pages as pictures: pdftoppm -r 110 -f 1 -l 5 -png {path} {os.path.dirname(path) or "."}/page')
     return told.stdout.split('\f')
 
 

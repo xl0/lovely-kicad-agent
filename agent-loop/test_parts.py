@@ -299,6 +299,36 @@ class Commands(unittest.TestCase):
         out = '\n'.join(check.check(data.Parts(), design(U1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'})), 1)[0])
         self.assertIn('Takes more than a tenth of the stock: C401 1 of 3', out)
 
+    def test_cost(self):
+        steps = [(601, '1-9:1,10-99:0.5,100-:0.2'), (602, '1-:0.25'), (603, None)]
+        db = sqlite3.connect(self.env['KICAD_PARTS_DB'])
+        db.executemany(f'insert into jlc_components values({",".join("?" * len(COLUMNS))})',
+                       [(*part(n, 'Logic Gates', f'INVSTEP{n}', 'SOT-23-5', {}, stock=60)[:12], steps_of, '{}') for n, steps_of in steps])
+        db.commit()
+        db.close()
+        sot = 'Package_TO_SOT_SMD:SOT-23-5'
+        d = design(U1=('INVSTEP601', sot, {'LCSC': 'C601'}), U2=('ANOTHER', sot, {'LCSC': 'C601'}),    # two lines, one number
+                   U3=('INVSTEP602', sot, {'LCSC': 'C602'}), U4=('INVSTEP603', sot, {'LCSC': 'C603'}), U5=('X', sot, {'LCSC': 'C999'}),
+                   R1=('10k', R0402), R2=('10k', R0402), R3=('10k', R0402))
+        d['parts']['R3']['dnp'] = True
+        path = os.path.join(self.dir.name, 'cost.json')
+        with open(path, 'w') as f:
+            json.dump(d, f)
+        out = self.kb('cost', '--design', path, '--boards', '50', '4', '5', '49')
+        rows = {line.split()[2]: line.split() for line in out.splitlines() if ' x C' in line}
+        self.assertEqual(rows['C601'][:7], ['2', 'x', 'C601', '2.0000', '1.0000', '1.0000', '0.4000'])    # 8, 10, 98 and 100 pieces: at the borders
+        self.assertEqual([line.split()[2] for line in out.splitlines() if ' x C' in line], ['C601', 'C602'])    # the dearest first
+        self.assertIn('one board      2.25      1.25      1.25      0.65', out)
+        self.assertIn('all boards      9.00      6.25     61.25     32.50', out)
+        self.assertIn('4 PARTS WITHOUT ONE', out)
+        self.assertIn('number not in the snapshot: U5 (C999, X)', out)
+        self.assertIn('no price in the snapshot: U4 (C603, INVSTEP603)', out)
+        self.assertIn('no order number: R1 R2 (10k)', out)
+        self.assertIn('C601 INVSTEP601: 60 in stock, 98 needed for 49 boards', out)
+        self.assertNotIn('C602 INVSTEP602: 60', out)
+        self.assertIn('1 not populated', out)
+        self.assertIn('numbers from 1', self.kb('cost', '--design', path, '--boards', '0'))
+
     def test_short_and_all_refs(self):
         d = design(**{f'R{n}': ('10k', R0402, {'LCSC': 'C201'}) for n in range(1, 41)})
         d['parts']['U1'] = design(U1=('INVMIC9', 'x:INVMIC9', {'LCSC': 'C401'}))['parts']['U1']
