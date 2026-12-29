@@ -37,6 +37,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [x] `kp calc`: the few sums agents get wrong from memory, no collection of everything; on the board: `kp drop --dt`
 - [x] `skills/freecad`: a FreeCAD model together, cases around boards; reviewed three times by a newcomer. Not yet: a case printed for real
 - [x] `skills/kicad-review`, a design review before a board is ordered; measured by fresh agents on boards with faults put in by others, and on real ones
+- [x] `skills/kicad-spice`: questions to a circuit with SPICE. Not yet: loop gain of converters, the board's own copper in the netlist
 - [ ] Heat, later
 - [x] `skills/kicad-parts`: parts to buy (JLCPCB). Then: one reader of volts and values with the review skill;
       lifecycle if a source for it turns up

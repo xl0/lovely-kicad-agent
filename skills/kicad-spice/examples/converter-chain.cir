@@ -1,0 +1,12 @@
+* A converter behind a source with some resistance: it draws MORE current when its input falls (constant power).
+* It can live only as long as P < Vsrc^2 / (4 R); above that its input collapses. Here also with the source's own current limit.
+.param watts=30
+Vsrc src 0 12
+Rsrc src in 0.2
+Cin in 0 470u
+* the second converter: constant power down to 4 V, below that it draws less and less (one that switches off at once would chatter here)
+Bconv in 0 I=V(in) > 4 ? ({watts})/V(in) : ({watts})*V(in)/16
+* the worst case: another load on the same source for 5 ms
+Iother in 0 PULSE(0 15 5m 10u 10u 5m 1)
+.tran 10u 20m
+*must v(in) > 7 from 1m : the second converter's lockout, with some room

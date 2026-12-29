@@ -5,7 +5,7 @@
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files, physics, parts, review, place, route, sheets.
+# live, files, physics, spice, parts, review, place, route, sheets.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # --here, or without build/host: here, on a copy of the build, so that the next one may replace it; three suites at a time,
@@ -29,11 +29,12 @@ if [ $here = 0 ]; then
   lost() { echo "lost the server: $*" >&2; exit 1; }
   $ssh "$host" "mkdir -p $B/test/runs/$id" || lost "no answer"
   . "$root/agent-loop/store.sh"
-  mkdir -p "$tests"/{skills/kicad/.venv,skills/kicad-physics/.venv,kicad,kicad-python}   # where the others are mounted
+  mkdir -p "$tests"/{skills/kicad/.venv,skills/kicad-physics/.venv,skills/kicad-spice/.venv,dist/ngspice,kicad,kicad-python}   # where the others are mounted
   prefix=$(sed 's:/*$::' "$build/.prefix") venv=$main/skills/kicad/.venv claude=$(realpath "$(command -v claude)")
   uv=$(dirname "$(dirname "$(readlink "$venv/bin/python")")") libraries=${KICAD_LIBRARY_DATA:-/usr/share/kicad-nightly}
   put /r tests "$tests"; put /r/skills/kicad/.venv venv "$venv"; put "$uv" python "$(realpath "$uv")"
   put /r/skills/kicad-physics/.venv pvenv "$main/skills/kicad-physics/.venv"   # its Python is the same uv one
+  put /r/skills/kicad-spice/.venv svenv "$main/skills/kicad-spice/.venv"; put /r/dist/ngspice ngspice "$main/dist/ngspice"   # from build/ngspice.sh
   tree=(demos qa/data api/proto pcbnew/pcb_io/kicad_sexpr eeschema/sch_io/kicad_sexpr)   # the last two for check every-item-everything
   put /r/kicad tree "$main/kicad" "${tree[@]}"; put /src tree "$source" "${tree[@]}"
   put /r/kicad-python kipy "$main/kicad-python" kipy; put "$prefix" build "$build"; put "$libraries" libraries "$libraries"
@@ -95,6 +96,8 @@ parts = {
     # kicad-physics: its known answers in parts, and both commands through kc on a demo
     'physics': [(n.replace(':', '-'), f'KP_JOBS=2 /r/skills/kicad-physics/.venv/bin/python agent-loop/test_physics.py --part {n}')
                 for n in literal('agent-loop/test_physics.py', 'SIDE_BY_SIDE') + ['demo']],
+    # kicad-spice: against sums done another way, without KiCad
+    'spice': [('known', '/r/skills/kicad-spice/.venv/bin/python agent-loop/test_spice.py')],
     # kicad-parts: on invented parts, without KiCad
     'parts': [('known', '$python agent-loop/test_parts.py')],
     # kicad-review: what its script decides, and what it says of the demos
@@ -144,6 +147,7 @@ fi
 copy=$main/dist/$(basename "$build")-test-$$; trap 'rm -rf "$copy" "$tests"' EXIT
 ln -s "$main"/{dist,kicad,kicad-python} "$tests" && ln -s "$main/skills/kicad/.venv" "$tests/skills/kicad/" &&
   ln -s "$main/skills/kicad-physics/.venv" "$tests/skills/kicad-physics/" || exit 1
+  ln -s "$main/skills/kicad-spice/.venv" "$tests/skills/kicad-spice/" || exit 1
 cp -a --reflink=auto "$build" "$copy" && python3 "$root/build/ctl/finish.py" relocate "$copy" "$copy" > /dev/null || exit 1
 suite() {   # NAME COMMAND...
   local name=$1 t=$SECONDS; shift
@@ -164,6 +168,7 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
     $python "$copy" "$source" "$files"
   suite physics "$main/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4
   suite parts $python agent-loop/test_parts.py
+  suite spice "$main/skills/kicad-spice/.venv/bin/python" agent-loop/test_spice.py
   suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python
   suite place $python agent-loop/placement/test_place.py
   suite sheets agent-loop/test_sheets.py --out "$logs/sheets"

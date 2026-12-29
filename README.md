@@ -40,6 +40,10 @@ There are two parts:
    chip with its data sheet, then tries to prove its own findings wrong. You get what is left: a short list with sources. Part numbers go to
    search engines for that. Optional.
 
+6. **One that simulates**, in [`skills/kicad-spice`](skills/kicad-spice/SKILL.md): questions to a circuit, with SPICE. Does the 5 V rail survive while a fan's output is
+   shorted? How far does an input overshoot when a long cable is cut off? The condition and the tolerances stand in the netlist, and each circuit is run until finer
+   steps change nothing. Optional.
+
 A further skill, [`skills/kicad-parts`](skills/kicad-parts/SKILL.md), finds parts that JLCPCB can buy and assemble and
 checks a design's order numbers against what it says. Optional. It uses a community snapshot of JLCPCB's parts list that you
 download yourself on first use.
@@ -117,6 +121,8 @@ ln -s "$PWD/skills/kicad" ~/.claude/skills/kicad     # Claude Code; for another 
 # optional: impedance, crosstalk, voltage drop
 uv sync --locked --project skills/kicad-physics
 ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
+uv sync --locked --project skills/kicad-spice
+ln -s "$PWD/skills/kicad-spice" ~/.claude/skills/kicad-spice
 
 # optional: FreeCAD 26.3, unpacked from its AppImage into dist/freecad, with the add-on inside. Start dist/freecad/AppRun
 /path/to/FreeCAD_26.3-Linux-x86_64.AppImage --appimage-extract && mv squashfs-root dist/freecad
@@ -183,6 +189,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 |---|---|
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
 | [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, a calculator, `kp` |
+| [`skills/kicad-spice/`](skills/kicad-spice) | questions to a circuit: simulation with ngspice, `ks` |
 | [`skills/freecad/`](skills/freecad) | the third: FreeCAD models and cases around boards, `fc` |
 | [`skills/kicad-review/`](skills/kicad-review) | a design review before ordering, `kr` |
 | [`build/`](build/README.md) | builds KiCad in a container |

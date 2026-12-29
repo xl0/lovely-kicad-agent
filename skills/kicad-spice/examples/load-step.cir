@@ -1,0 +1,14 @@
+* An op-amp drives a capacitor (cable, filter, gate): does it ring? One pole at 10 Hz, 1 MHz gain-bandwidth, 100 Ohm output.
+.param cload=10n
+Vin in 0 PULSE(0 0.1 10u 10n 10n 200u 1)
+Eint x 0 in out 100k
+Rp x y 1k
+Cp y 0 15.9155u
+Eout z 0 y 0 1
+Ro z out 100
+Cload out 0 {cload}
+Rload out 0 10k
+.meas tran top MAX v(out) from=10u to=100u
+.tran 50n 150u
+*must top < 0.13 : less than 30 % over the step
+*vary cload 1n..22n

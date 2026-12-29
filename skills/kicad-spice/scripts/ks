@@ -1,0 +1,9 @@
+#!/bin/sh
+# ks: circuit simulation for an agent. Runs kicad_spice with this skill's Python environment.
+here=$(dirname "$(readlink -f "$0")")
+python=${KICAD_SPICE_PYTHON:-$here/../.venv/bin/python}
+if [ ! -x "$python" ]; then
+    echo "no Python at $python: run 'uv sync --locked --project $(readlink -f "$here/..")', or set KICAD_SPICE_PYTHON" >&2
+    exit 1
+fi
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH="$here" exec "$python" -P -m kicad_spice "$@"

@@ -1,0 +1,16 @@
+* A long cable at an input, and the load is cut off at full current: where does the cable's energy go?
+* Without a clamp and without losses the volts reach Vsrc + I*sqrt(L/C). Numbers: 24 V, 2 m of cable (1 uH a metre, both wires), 20 A.
+.param amps=20
+Vsrc src 0 24
+Lcable src far 2u
+Rcable far in 10m
+* what stands at the input: a ceramic capacitor and an electrolytic one with its series resistance
+Cin in 0 10u
+Cbulk in esr 220u
+Resr esr 0 30m
+* the load goes away within 100 ns, as an electronic fuse or a bridge does it
+Iload in 0 PWL(0 {amps} 100u {amps} 100.1u 0)
+.tran 100n 400u
+*must v(in) < 36 : the converter behind it stands 36 V
+*vary Lcable 1u..6u
+*vary Cin 4u..10u

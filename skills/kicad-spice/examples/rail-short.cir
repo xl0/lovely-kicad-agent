@@ -1,0 +1,17 @@
+* Several loads on one rail, one of them is shorted: what do the others see until its fuse opens?
+Vreg reg 0 5
+Lreg reg far 200n
+Rreg far rail 20m
+Cbulk rail esr 100u
+Resr esr 0 15m
+* the processor, which must live on
+Rmcu rail 0 25
+* the shorted output, and its electronic fuse: it takes 5 us to react
+Sshort rail short gate 0 FUSE
+Rshort short 0 20m
+Vgate gate 0 PULSE(0 1 20u 100n 100n 5u 1)
+.model FUSE SW(VT=0.5 VH=0.1 RON=5m ROFF=10meg)
+.tran 100n 100u
+*must v(rail) > 4.3 from 10u : the processor's supply watch acts at 4.3 V
+*vary Cbulk -40%..+20%
+*vary Resr 5m..40m

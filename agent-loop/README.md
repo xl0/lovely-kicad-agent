@@ -232,6 +232,13 @@ quarter of an hour. Memory differs with the number of CPUs: measure it on a larg
 
 Source lists in `qa/**/CMakeLists.txt` that a merge left with an entry twice or one for a file that is not there, only those
 BASE_TREE (the tree merged into, or `git archive` of it) does not have already.
+## test_spice.py: the SPICE skill
+
+    skills/kicad-spice/.venv/bin/python agent-loop/test_spice.py        # 20 s, no KiCad
+
+The skill's examples against sums done another way (formulas, equations stepped by ourselves), and netlists that ngspice misreads without a word. ngspice with its
+code models comes from `build/ngspice.sh`.
+
 ## test_parts.py: the parts skill
 
     python3 agent-loop/test_parts.py

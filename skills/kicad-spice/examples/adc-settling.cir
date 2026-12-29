@@ -1,0 +1,17 @@
+* An ADC pin samples a divider through a filter: is the sample capacitor charged when the sampling ends?
+.param tsample=1u
+Vin in 0 24
+Rtop in tap 100k
+Rbot tap 0 10k
+Cf tap 0 10n
+* the ADC: a switch of some hundred Ohm and a capacitor of some pF that starts empty, from its data sheet
+Ssample tap cs clk 0 SW
+.model SW SW(VT=0.5 VH=0.1 RON=1k ROFF=1g)
+Csample cs 0 8p
+Rempty cs 0 1g
+Vclk clk 0 PULSE(0 1 100u 1n 1n {tsample} 1)
+.ic v(cs)=0
+.tran 10n 102u
+*must v(tap,cs) < 0.4m from 100.9u to 101u : half a step of 12 bits at 3.3 V, at the end of the sampling
+*must v(cs) > 2.18 from 100.9u to 101u : what the divider gives, 24 V / 11
+*vary Cf 470p..10n

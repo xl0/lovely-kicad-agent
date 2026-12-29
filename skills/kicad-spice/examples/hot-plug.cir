@@ -1,0 +1,19 @@
+* A stiff supply is plugged in: cable and ceramic input capacitors ring. How high?
+* A constant capacitor gives at most twice the supply. A ceramic one loses capacitance as the volts rise, and that drives the peak higher.
+* C(v) = C0 / (1 + (v/V0)^2), written as charge. V0 from one point of the data sheet's curve: V0 = v / sqrt(C0/C(v) - 1).
+* Here two 10 uF 25 V X7R 1210, 77 % left at 12 V: V0 = 12 / sqrt(1/0.77 - 1) = 22
+.param c0=20u v0=22 resr=0.15 celko=100u
+Vplug plug 0 PWL(0 0 1u 0 1.01u 12)
+Lcable plug far 1.5u
+Rcable far in 30m
+Cin in 0 Q='c0*v0*atan(V(in)/v0)'
+* the electrolytic beside them: its series resistance is what damps. Too little rings on, too much does nothing: vary it
+Celko in esr {celko}
+Resr esr 0 {resr}
+Rload in 0 100
+.tran 20n 100u
+*must v(in) < 18 : the converter's input stands 18 V
+*vary Lcable 1u..2u
+*vary c0 16u..20u
+*vary celko -20%..+20%
+*vary resr 0.05..0.5

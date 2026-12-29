@@ -12,6 +12,7 @@ build/build.sh ... --python <tree> <source tree> <name>              # with the 
 build/build.sh [--host ...] --shell <name> [command]                 # shell (gdb, ninja ...) in the build container
 build/build.sh [--host ...] --remove <name>                          # delete all of <name> on the build host, not dist/<name>
 build/smoke.sh dist/<name> [project.kicad_pro] [shot.png]            # kicad + pcbnew on a private Xvfb
+build/ngspice.sh                                                     # ngspice with its code models -> dist/ngspice, for skills/kicad-spice: a minute
 build/check.sh [--host ...] [--test] <source tree> <name> [file.cpp ...] # compile errors in under a minute, without a slot
 ```
 

@@ -1,0 +1,20 @@
+* A MOSFET that is turned on slowly, into a shorted output: how hot does it get before the limit or fuse acts?
+* The junction's temperature as volts: watts go as a current into a chain of thermal resistances and capacitors (Foster), from the curve
+* "transient thermal impedance" of the data sheet: read Zth at some times, 3 to 4 pairs R, tau.
+.param vin=24 slope=2 gm=60 vth=3
+* the gate rises slowly, as a soft start does it
+Vg g 0 PWL(0 0 10m {slope*10})
+* its transfer curve near the threshold: Id = gm/2 * (Vgs - Vth)^2, here only as far as the source delivers
+Bid drain 0 I=min(150, ({gm})/2 * max(0, V(g)-({vth}))^2)
+Vsrc src 0 {vin}
+Rsrc src drain 30m
+Bwatt 0 j1 I=V(drain)*min(150, ({gm})/2 * max(0, V(g)-({vth}))^2)
+R1 j1 j2 0.05
+C1 j1 j2 1m
+R2 j2 j3 0.2
+C2 j2 j3 5m
+R3 j3 tcase 0.4
+C3 j3 tcase 50m
+Vcase tcase 0 50
+.tran 2u 6m
+*must v(j1) < 150 to 5m : the junction, degrees; the fuse needs 5 ms at this current

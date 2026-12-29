@@ -1,0 +1,16 @@
+* A short at the far end of a cable is switched off: its current goes on and pulls the switch's output below ground.
+* Through the diode the current falls by Vf/L; without the diode the volts go as far down as the switch's breakdown allows.
+Vsup sup 0 24
+Rsup sup in 5m
+S1 in out gate 0 SW
+Vgate gate 0 PULSE(0 1 5u 100n 100n 10u 1)
+.model SW SW(VT=0.5 VH=0.1 RON=5m ROFF=10meg)
+* 2 m of cable, shorted at its end
+Lcable out far 2u
+Rshort far 0 50m
+* the diode from ground to the output, near the switch
+Dcatch 0 out DCATCH
+.model DCATCH D(IS=1u N=1.05 RS=5m)
+.tran 50n 150u
+*must v(out) > -1 : the switch's OUT pin stands -1 V for some us (its data sheet says how much and how long)
+*must i(Lcable) < 100 : what the diode has to carry

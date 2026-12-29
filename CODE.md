@@ -235,14 +235,24 @@
     No names as text: `unread` names the pages that speak of pins and hold large pictures.
   - `notes.py`: `PROJECT.review.toml` beside the project: what the person said, and what they accepted with a fingerprint of the parts it hangs on.
   - A net is told by its short name unless several sheets have one of it (`Design.name`); the keys for `kr accept` too.
-  - Only `kr fetch` and `kr order NUMBER` work without a KiCad (and without a project). What goes out says what it is (`AGENT`), and a refusal is told, not got round.
+  - `kr fetch` keeps sheets in `PROJECTDIR/.local/datasheets` (`PART.pdf`, `PART.txt`, `sources.tsv`: only added to, the last line for a file holds; what was asked for is in
+    it, so a repeat needs no network). `.local/` gets a `.gitignore` of `*` only when kr makes it. All is fetched into a temporary folder first: a failure leaves nothing.
+    `page.py`: `kr page`, pdftoppm's picture with a grid or a cut-out, PNG written with zlib.
+  - Only `kr fetch`, `kr page` and `kr order NUMBER` work without a KiCad (and without a project). What goes out says what it is (`AGENT`), and a refusal is told, not got round.
     `kr order` asks skills/kicad-parts first, if it lies beside this one: nothing goes out for what that has.
-- `skills/kicad-parts/`: `kb find|show|check|fetch`, parts JLCPCB can buy and assemble. Standard library only, no venv.
+- `skills/kicad-spice/`: `ks run|model|cut`, ngspice as a library, each run in a process of its own (`engine.py`): its return codes say nothing, so its text is judged (`FAULT`).
+  `netlist.py` refuses what it would misread without a word. `study.py`: `*must` and `*vary` lines; runs with steps 1, 1/3, 1/10, 1/30 until two agree within 1 % of the swing,
+  the worst value of a condition compared between the last two. `models.py`: one model cut out of a maker's file with what it calls for, LTspice's parts inside parts translated.
+  Of 1500 sampled sub-circuits 71 % load as files, 84 % cut out; ngspice 42 and 47 alike, but without code models (`*.cm`) beside the library only half. KiCad's in our builds
+  has none: `build/ngspice.sh` makes `dist/ngspice`, which is taken first.
+  numpy, matplotlib; `uv.lock` there. Test: `agent-loop/test_spice.py`.
+- `skills/kicad-parts/`: `kb find|show|check|cost|fetch`, parts JLCPCB can buy and assemble. Standard library only, no venv.
   - `data.py`: the community snapshot (CDFER/jlcpcb-parts-database; data without licence, so downloaded by the person into
     `~/.cache/kicad-parts`, never shipped or committed) and an index built from it once (a minute or two under load, 460 MB): numbers with
     units, FTS5 words. A quarter of the parts have no subcategory: it is read off the description.
   - `package.py`: package text against footprint name: yes, probable, unsure, no. Never yes on a name that says too little.
   - `check.py`: reads the design by `kc py read.py` (schematic, and the board's footprint fields, which can differ).
+  - `cost.py`: dollars a board for several numbers of boards, a row for each order number, price step by the count over all its lines; what has no price is named.
   - `volts.py`: volts of nets by their names or `--volts`, joined through 0 Ohm, beads, fuses; name rules copied from the
     review skill's `design.py`.
   - Where the names don't settle a leadless package, `package.by_pads` compares pin count and size (pads, Fab outline;
