@@ -558,7 +558,9 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
 
     pad_by_id = {key_of[k]: p for k, p in enumerate(pads)}
     pours = [z for z in pours if only is None or z.net.name in only or z.net.name not in broken]
-    poured = {z.net.name: z for z in pours}
+    poured = collections.defaultdict(list)  # by net: (layers, outlines, how pads are joined) of each zone
+    for z in pours:
+        poured[z.net.name].append((sum(1 << index[x] for x in z.layers if x in index), [flat(q.outline) for q in z.proto.outline.polygons], rules.spokes.get(z.id.value)))
     for name in sorted({*wanted, *poured}):
         n = number[name]
         seen, cluster = set(), 0
@@ -579,8 +581,9 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
                     if key in items and items[key][1]:
                         _, mask, at, polygon = items[key]
                         out.append(f'term {n} {cluster} {mask} {at[0]} {at[1]} {points(polygon)}')
-                if k in pad_by_id and name in poured:
-                    out.append(spokes(pad_by_id[k], rules.spokes.get(poured[name].id.value), n, items[k][2]))
+                if k in pad_by_id and (on := [z for z in poured.get(name, ()) if z[0] & items[k][1]]):  # one zone may join it, another on other layers not
+                    _, mask, at, _ = items[k]
+                    out.append(spokes(pad_by_id[k], max(on, key=lambda z: any(inside(q, at) for q in z[1]))[2], n, at))
     for z in pours:
         for q in z.proto.outline.polygons:
             for layer in z.layers:

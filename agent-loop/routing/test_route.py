@@ -531,6 +531,17 @@ with pcb.edit('Begun') as e:
     check('a signal layer with a pour is used, and it is said what it is taken for', not code and plan and not plan['open'] and re.search(r'In2.Cu \(has 8\d\d mm of tracks of 5 nets in its GND and is taken for a signal layer; '
           r'if it is a plane: --planes In2.Cu\): [1-9]\d* mm went there', out), out)
     pour.kc('stop', '--discard')
+    # Two zones of a net: the one beside the pads must not join them, the one on another layer joins only the pad with a hole
+    ring = Small('ring', dict(GND=((20, 20), (40, 20))), [], 2, planes={'F.Cu': 'GND', 'In1.Cu': 'GND'})
+    with open(ring.pro.replace('.kicad_pro', '.kicad_pcb')) as f:
+        text = f.read().replace('(size 1 1) (layers', '(size 1 1) (zone_connect 0) (layers')
+    text = text.rstrip()[:-1] + '(footprint "x:T" (layer "F.Cu") (at 30 35) (attr through_hole) (pad "1" thru_hole circle (at 0 0) (size 1.6 1.6) (drill 0.8) (layers "*.Cu" "*.Mask") (net 1 "GND"))))'
+    with open(ring.pro.replace('.kicad_pro', '.kicad_pcb'), 'w') as f:
+        f.write(text)
+    ring.kc('start', '--convert')
+    code, out, plan, _ = ring.route('GND')
+    check('pads that their zone must not join get a track to it', not code and plan and not plan['open'] and plan['new'] and 'does not take it for joined' not in out, out)
+    ring.kc('stop', '--discard')
     # Pairs by other customs than KiCad's; the pads of SEL_H and SEL_L do not lie side by side
     nets = 'SEL_H', 'USB0_DP', 'USB0_DM', 'CAN_H', 'CAN_L', 'SEL_L', 'OK_P', 'OK_N'
     custom = Small('custom', {n: ((15, 12 + 3 * k), (45, 12 + 3 * k)) for k, n in enumerate(nets)}, [], chip=nets)
