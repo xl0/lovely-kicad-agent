@@ -57,6 +57,8 @@ What you can count on:
 *The agent has added a decoupling capacitor, C39. Bottom: the code it ran, and what it was told: what is new, and which net each
 pin ended up on. Top: the same edit in your Edit menu.*
 
+**[Inside](docs/internals/README.md)**, for people who build agent harnesses: what the agent sees and decides, how routing and placement work, with whole runs step by step.
+
 ## What to ask for
 
 In the project's directory, with the project open in KiCad:
@@ -185,6 +187,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 | [`skills/kicad-review/`](skills/kicad-review) | a design review before ordering, `kr` |
 | [`build/`](build/README.md) | builds KiCad in a container |
 | [`agent-loop/`](agent-loop/README.md) | tests, and KiCad on an invisible display for them |
+| [`docs/internals/`](docs/internals/README.md) | how it works inside, for harness builders |
 | [`docs/`](docs) | what the API still lacks, designs, how to work on this KiCad |
 | [`CODE.md`](CODE.md), [`PLAN.md`](PLAN.md) | how it is made, what comes next |
 

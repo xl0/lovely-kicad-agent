@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 560" width="1000" height="560" role="img" aria-label="How an edit of the agent and yours keep out of each other’s way">
+<title>How an edit of the agent and yours keep out of each other’s way</title>
+<rect width="1000" height="560" rx="10" fill="#21252b"/>
+<rect x="65" y="20" width="170" height="40" rx="8" fill="#58a970" fill-opacity=".16" stroke="#58a970" stroke-width="1.6"/>
+<text x="150" y="45" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">You</text>
+<path d="M150,60 L150,540" fill="none" stroke="#58a970" stroke-width="1.3" stroke-dasharray="4 5"/>
+<rect x="415" y="20" width="170" height="40" rx="8" fill="#4c8dd6" fill-opacity=".16" stroke="#4c8dd6" stroke-width="1.6"/>
+<text x="500" y="45" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">KiCad</text>
+<path d="M500,60 L500,540" fill="none" stroke="#4c8dd6" stroke-width="1.3" stroke-dasharray="4 5"/>
+<rect x="765" y="20" width="170" height="40" rx="8" fill="#dd8a4f" fill-opacity=".16" stroke="#dd8a4f" stroke-width="1.6"/>
+<text x="850" y="45" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Agent (kc)</text>
+<path d="M850,60 L850,540" fill="none" stroke="#dd8a4f" stroke-width="1.3" stroke-dasharray="4 5"/>
+<path d="M850,100 L500,100" fill="none" stroke="#dd8a4f" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#dd8a4f" stroke-width="1.8" transform="translate(500,100) rotate(180) translate(-9,0)"/>
+<text x="675" y="92" font-size="13.5" fill="#dd8a4f" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">read C5 and the parts round it</text>
+<path d="M500,130 L850,130" fill="none" stroke="#4c8dd6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#4c8dd6" stroke-width="1.8" transform="translate(850,130) rotate(0) translate(-9,0)"/>
+<text x="675" y="122" font-size="13.5" fill="#4c8dd6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">as they are now</text>
+<path d="M150,180 L500,180" fill="none" stroke="#58a970" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#58a970" stroke-width="1.8" transform="translate(500,180) rotate(0) translate(-9,0)"/>
+<text x="325" y="172" font-size="13.5" fill="#58a970" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">you move C5</text>
+<path d="M850,230 L500,230" fill="none" stroke="#dd8a4f" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#dd8a4f" stroke-width="1.8" transform="translate(500,230) rotate(180) translate(-9,0)"/>
+<text x="675" y="222" font-size="13.5" fill="#dd8a4f" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">one edit, and what C5 was when read</text>
+<path d="M500,270 L850,270" fill="none" stroke="#d9626c" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#d9626c" stroke-width="1.8" transform="translate(850,270) rotate(0) translate(-9,0)"/>
+<text x="675" y="262" font-size="13.5" fill="#d9626c" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">refused: C5 is not where it was</text>
+<text x="486" y="262" font-size="13.5" fill="#9aa4b2" text-anchor="end" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">nothing has happened</text>
+<text x="486" y="280.225" font-size="13.5" fill="#9aa4b2" text-anchor="end" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">to your board</text>
+<path d="M850,330 L500,330" fill="none" stroke="#dd8a4f" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#dd8a4f" stroke-width="1.8" transform="translate(500,330) rotate(180) translate(-9,0)"/>
+<text x="675" y="322" font-size="13.5" fill="#dd8a4f" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">reads again, thinks again, sends</text>
+<path d="M500,370 L850,370" fill="none" stroke="#4c8dd6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#4c8dd6" stroke-width="1.8" transform="translate(850,370) rotate(0) translate(-9,0)"/>
+<text x="675" y="362" font-size="13.5" fill="#4c8dd6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">done, and what came of it</text>
+<path d="M500,370 L150,370" fill="none" stroke="#4c8dd6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#4c8dd6" stroke-width="1.8" transform="translate(150,370) rotate(180) translate(-9,0)"/>
+<text x="325" y="362" font-size="13.5" fill="#4c8dd6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">you see it; Edit &gt; Undo &quot;Move C5&quot;</text>
+<path d="M150,430 L500,430" fill="none" stroke="#58a970" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#58a970" stroke-width="1.8" transform="translate(500,430) rotate(0) translate(-9,0)"/>
+<text x="325" y="422" font-size="13.5" fill="#58a970" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">you route a track</text>
+<path d="M850,480 L500,480" fill="none" stroke="#dd8a4f" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#dd8a4f" stroke-width="1.8" transform="translate(500,480) rotate(180) translate(-9,0)"/>
+<text x="675" y="472" font-size="13.5" fill="#dd8a4f" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">the next command, whatever it is</text>
+<path d="M500,516 L850,516" fill="none" stroke="#4c8dd6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#4c8dd6" stroke-width="1.8" transform="translate(850,516) rotate(0) translate(-9,0)"/>
+<text x="675" y="508" font-size="13.5" fill="#4c8dd6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">meanwhile, the person did &quot;Route&quot;</text>
+</svg>

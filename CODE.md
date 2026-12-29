@@ -57,6 +57,8 @@
 - `build/`: container and scripts that build KiCad into `dist/` (ignored), and run the tests of `agent-loop/` on the build host
   (`agent-loop/all.sh`, `build/ctl/test.sh`) and what can be computed for a review of a public repository's board
   (`agent-loop/remote_review.sh`, `build/ctl/review.sh`).
+- `docs/internals/`: for people who build harnesses: the contract with the agent, routing and placement with whole runs. Outputs in it are from real runs on whisper-cam's boards.
+  Diagrams: `figures/diagrams.py` with `draw.py`, which refuses text that overlaps or doesn't fit; film strips of a search: `agent-loop/routing/film.py`.
 - `skills/kicad/`: the skill. `SKILL.md` and `references/` for the model; `scripts/kc` the command, `scripts/kicad_agent/` the
   library behind it: `session.py` (finding KiCad, the rules about files, the edit block, undo), `calllog.py` (a line for every call of
   `kc`, `kp`, `kr`, `kb` in `~/.cache/kicad-agent/calls.jsonl` when it begins and

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 330" width="1000" height="330" role="img" aria-label="The stages of the router">
+<title>The stages of the router</title>
+<rect width="1000" height="330" rx="10" fill="#21252b"/>
+<rect x="24" y="40" width="170" height="86" rx="8" fill="#9a86d0" fill-opacity=".16" stroke="#9a86d0" stroke-width="1.6"/>
+<text x="109" y="65" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Snapshot</text>
+<text x="109" y="87" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">grid, who may be</text>
+<text x="109" y="107" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">where, by class</text>
+<rect x="234" y="40" width="170" height="86" rx="8" fill="#7b8594" fill-opacity=".16" stroke="#7b8594" stroke-width="1.6"/>
+<text x="319" y="65" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Round 1</text>
+<text x="319" y="87" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">every net alone,</text>
+<text x="319" y="107" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">overlaps allowed</text>
+<rect x="444" y="40" width="250" height="86" rx="8" fill="#dd8a4f" fill-opacity=".16" stroke="#dd8a4f" stroke-width="1.6"/>
+<text x="569" y="65" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Rounds 2 ...</text>
+<text x="569" y="87" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">nets that clash are laid again;</text>
+<text x="569" y="107" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">clashing costs more each time</text>
+<rect x="734" y="40" width="242" height="86" rx="8" fill="#d9626c" fill-opacity=".16" stroke="#d9626c" stroke-width="1.6"/>
+<text x="855" y="65" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Legal</text>
+<text x="855" y="87" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">who still clashes is lifted, the</text>
+<text x="855" y="107" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">worst first, laid where room is</text>
+<rect x="734" y="200" width="242" height="86" rx="8" fill="#7b8594" fill-opacity=".16" stroke="#7b8594" stroke-width="1.6"/>
+<text x="855" y="225" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Polish</text>
+<text x="855" y="247" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">each net once more, others</text>
+<text x="855" y="267" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">fixed: shorter, fewer bends</text>
+<rect x="444" y="200" width="250" height="86" rx="8" fill="#dd8a4f" fill-opacity=".16" stroke="#dd8a4f" stroke-width="1.6"/>
+<text x="569" y="225" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Tidy, to the end of the time</text>
+<text x="569" y="247" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">a net pushes others away; stands</text>
+<text x="569" y="267" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">if all together it is better</text>
+<rect x="24" y="200" width="380" height="86" rx="8" fill="#9a86d0" fill-opacity=".16" stroke="#9a86d0" stroke-width="1.6"/>
+<text x="214" y="225" font-size="16" fill="#e6e6e6" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" font-weight="600" xml:space="preserve">Result</text>
+<text x="214" y="247" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">track, via; for each line left open: where it was</text>
+<text x="214" y="267" font-size="13.5" fill="#9aa4b2" text-anchor="middle" font-family="Helvetica, Arial, 'Liberation Sans', sans-serif" xml:space="preserve">stuck, whether any way exists, who took the room</text>
+<path d="M194,83 L234,83" fill="none" stroke="#e6e6e6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#e6e6e6" stroke-width="1.8" transform="translate(234,83) rotate(0) translate(-9,0)"/>
+<path d="M404,83 L444,83" fill="none" stroke="#e6e6e6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#e6e6e6" stroke-width="1.8" transform="translate(444,83) rotate(0) translate(-9,0)"/>
+<path d="M694,83 L734,83" fill="none" stroke="#e6e6e6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#e6e6e6" stroke-width="1.8" transform="translate(734,83) rotate(0) translate(-9,0)"/>
+<path d="M855,126 L855,200" fill="none" stroke="#e6e6e6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#e6e6e6" stroke-width="1.8" transform="translate(855,200) rotate(90) translate(-9,0)"/>
+<path d="M734,243 L694,243" fill="none" stroke="#e6e6e6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#e6e6e6" stroke-width="1.8" transform="translate(694,243) rotate(180) translate(-9,0)"/>
+<path d="M444,243 L404,243" fill="none" stroke="#e6e6e6" stroke-width="1.8" stroke-linejoin="round"/>
+<path d="M0,-5 L9,0 L0,5" fill="none" stroke="#e6e6e6" stroke-width="1.8" transform="translate(404,243) rotate(180) translate(-9,0)"/>
+</svg>
