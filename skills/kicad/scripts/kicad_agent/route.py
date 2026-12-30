@@ -57,6 +57,7 @@ LONG_OVER, THIN = 3, 0.5  # mm: along the track of another net on the next coppe
 FAR = 10  # times the straight way, and 30 mm more than it: such a line is left open
 FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that gets no tracks, unless it is a signal layer with a pour (POUR): that dear, as is an outer one declared a power plane
 CUT_ANEW = 2  # mm that a net of --from may lie in copper of --spare and still begin as it is
+NEAR = 2.5  # mm: whose tracks may close in an open line's pin
 PUSH, PUSHED = 8, 25  # seconds for a line that KiCad's router pushes for, and for how many it is asked
 SPARED = 4  # what a mm of track costs in copper that --spare names, if it says no number
 POUR = 10  # mm of other nets' tracks per cm2: on the demos planes have 8 at most, signal layers with a pour 13 at least
@@ -519,8 +520,11 @@ def keep_off(board, areas):
     with board.edit('keep off') as e:
         for text in areas:
             place, _, on = text.partition(':')
+            on, _, what_ = on.partition(':')
+            if what_ not in ('', 'tracks'):
+                raise Problem(f'--keep-off {text}: after the layers only `:tracks`, which lets vias through')
             x1, y1, x2, y2 = box_of(place, '--keep-off')
-            e.zone(None, on.split(',') if on else [layer_name(x) for x in board.api.get_enabled_layers() if layer_name(x).endswith('.Cu')], [(x1, y1), (x2, y1), (x2, y2), (x1, y2)], keepout='tracks vias')
+            e.zone(None, on.split(',') if on else [layer_name(x) for x in board.api.get_enabled_layers() if layer_name(x).endswith('.Cu')], [(x1, y1), (x2, y1), (x2, y2), (x1, y2)], keepout=what_ or 'tracks vias')
 
 
 def lay_open(c, a, d):
@@ -686,6 +690,14 @@ def lay_open(c, a, d):
         refill(api)
     if give:
         may = loosen(give)
+        # What lies on something since a part was put there has to go anyway, piece by piece; the router joins what is left of the net
+        amiss = board_rules_pb2.DRCET_CLEARANCE, board_rules_pb2.DRCET_SHORTING_ITEMS, board_rules_pb2.DRCET_HOLE_CLEARANCE, board_rules_pb2.DRCET_TRACKS_CROSSING
+        on_others = {i for kind, _, items, *_ in errors_before if kind in amiss for i in items if i in may and before[i].net.name not in poured | of_pairs}
+        if on_others:
+            names |= (under := {before[i].net.name for i in on_others})
+            give -= under
+            gone |= on_others
+            told.append(f'taken up, as they lay on something else or too near to it: {len(on_others)} tracks and vias of {some(sorted(under))}')
         give -= {x.net.name for i, x in before.items() if x.net.name in give and i not in may}
         laid = as_laid(api, [x for x in before.values() if x.net.name in give], job(gone)[0][:4000])
         # Those that the router can't take as they lie stay where they are: it would have to find another way for them, and might not
@@ -1095,6 +1107,16 @@ def lay_open(c, a, d):
     on_net = list(on_net.values())
     lines += filter(None, (advice.hang_on([([p.part for x in (e.start, e.end) if (p := by_id.get(x.item.value))], e.length.value_nm / MM, None) for e in is_open], 'open lines', on_net),
                            advice.hang_on(advice.long_ways(pads, after.values(), {t.net.name for t in tracks} - poured - of_groups - set(still)), 'lines that go a long way round', on_net)))
+    if is_open:
+        ends = [(x.position.x_nm / MM, x.position.y_nm / MM) for e in is_open for x in (e.start, e.end)] + [p for e in is_open if e.net.name in stuck for p in stuck[e.net.name][1]]
+        near = {}
+        for i in loosen({x.net.name for x in before.values()} - names - poured - of_pairs - give) & set(after):
+            line = line_of(after[i])
+            far = min(distance(p, line[0], line[-1]) for p in ends)
+            if far < NEAR:
+                near[after[i].net.name] = min(far, near.get(after[i].net.name, NEAR))
+        if near:
+            lines.append(f'within {NEAR} mm of where these begin, end or got stuck lie, neither locked nor of this plan: --may-move {shlex.join(sorted(near, key=near.get)[:15])}')
     if words := steering.said(d):
         lines.append(f'STEERED while it searched: {"; ".join(words)}')
     if a.keep_off and is_open and (inside_ := [e for e in is_open if any(b[0] <= p.position.x_nm / MM <= b[2] and b[1] <= p.position.y_nm / MM <= b[3] for b in (box_of(x.partition(':')[0]) for x in a.keep_off) for p in (e.start, e.end))]):

@@ -44,7 +44,7 @@ or assertions: the answer names those rules, and the rule check on the copy find
     --prefer F.Cu=h B.Cu=v                # most tracks this way
     --planes In1.Cu,In2.Cu                # no tracks there; `none`: tracks everywhere
     --keep-off 80,50,95,60 10,10,30,20:In2.Cu     # no new tracks or vias in these boxes, or only not on this layer (no via there either: it goes
-                                          # through all). No keep-out zone needed for it: the board gets none
+                                          # through all; 10,10,30,20:In2.Cu:tracks lets vias pass). The board gets no keep-out zone by it
     --spare 12V MOTOR=8                   # filled copper of these nets carries current: a mm of others' track in it costs 4 mm, or as many as you say
 
 No rule check minds a track across a 10 A area. The answer does: `CUTS FILLED COPPER OF SUPPLIES`, with nets, mm and layers. Who of them carries amperes you know from the schematic: name
@@ -137,6 +137,8 @@ agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: unt
   more than a plan's: ask, or spare it with `--leave`. KiCad does not know who laid a track, so nothing is spared by itself but what is locked or grouped.
 - `U22 has 7 of the 9 open lines` (or `lines that go a long way round`: three times the straight way and 20 mm more): it may stand badly for its lines. Ask
   whether it may move, before you open a plane or give more time. A board's main chip has most lines of any kind: `it is on 80 of the 100 nets` says so.
+- `within 2.5 mm of where these begin, end or got stuck lie ...: --may-move A B C`: whose tracks may close these pins in, nearest first. The next run, with these.
+- `taken up, as they lay on something else`: a part was put on tracks. With their nets in `--may-move` the pieces under it go and the nets are joined round it.
 - `WIDE LINES THAT HOP over thin ones`: a supply that goes down and up again to step over signals. Vias are dearer for wide nets already, so there was no other
   way with the rest as it lies: lay it first and alone, the thin ones after it. `--cost via=1` for signals tempts it, too.
 - `CUTS INTO THE PLANE of GND`: how much track lies in a plane you have opened, the longest slot and where, and whether the plane falls into pieces. Show the person.

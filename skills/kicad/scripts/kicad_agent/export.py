@@ -13,13 +13,14 @@ from kipy.schematic_jobs import BOMField, BOMFieldSettings, PlotSettings as Shee
 
 from .board import layer_name
 from .facts import names
+from .look import on_copy
 from .schematic import mm, natural, sheet_key
 from .session import DEFAULT, Problem
 
 FAB = ('F.Paste', 'B.Paste', 'F.SilkS', 'B.SilkS', 'F.Mask', 'B.Mask', 'Edge.Cuts')
-OF_BOARD = ('gerbers', 'pos', 'step')
+OF_BOARD = ('gerbers', 'pos', 'step', 'glb')
 FIELDS = ('Reference', 'Value', 'Footprint', '${QUANTITY}')
-KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'netlist')
+KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'glb', 'netlist')
 
 
 def pick_variant(session, kinds, asked):
@@ -152,6 +153,11 @@ def export(session, kinds, out, fields=FIELDS, variant=None):
             settings.include_unspecified = settings.substitute_models = settings.overwrite = True
             settings.variant = variant
             done(session.pcb.api.export_3d(f'{out}/{name}.step', settings), f'{out}/{name}.step')
+        elif kind == 'glb':  # for pictures, so with all that is seen; takes a minute on a large board, so not in the person's KiCad
+            bare = on_copy(session.pcb, ['export', 'glb', '--force', '--subst-models', '--include-tracks', '--include-pads', '--include-zones', '--include-silkscreen', '--include-soldermask',
+                                  *(['--variant', variant] if variant != DEFAULT else [])], f'{out}/{name}.glb')
+            made.append(f'{out}/{name}.glb')
+            told += [f'NOT IN THE GLB, as their 3D models were not found, or could not be read: {names(sorted(set(bare), key=natural), 12)}'] * bool(bare)
         elif kind == 'gerbers':
             told += session.pcb.fill_first()
             d = f'{out}/gerbers{suffix}'

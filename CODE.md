@@ -9,6 +9,11 @@
   (`common/api/ide_server.cpp`) belongs to `KICAD_API_SERVER`; each editor has an `IDE_TOOL` with its own text. Setting
   `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
   empty range: the client ignores `selection: null` and later sends the old one to the model.
+  The text sent by itself has the area of the selection in mm and the places of up to 12 tracks, vias or wires. Half a second after the selection, once pointer,
+  buttons and view rest, `IDE_TOOL` draws a picture of it (1000 px) and sends the text again with its path in the second line, as a client may cut the end off.
+  Drawing is on the main thread, 15 to 100 ms; PNG on another. Before it, the time is reckoned from the items in the area, zones by their points, and the last
+  pictures' real times: over 100 ms there is none, and the text says so. From the first idle event after another selection or an edit on, no text names it.
+  The file stays, as the person clicks on while the agent has yet to look: the last 20 of these, counted apart from other files for agents. Nothing is drawn without a client, nor for the editor that only follows the other. Costs: `agent-loop/ide_picture_cost.py`.
   A project has a port of its own, worked out from its path (23000-31999; any free one if that is taken), as a client that lost its
   connection tries only that port again. The server keeps it when another project is opened in the same KiCad: after a restart with that
   one the port is another, and `/ide` is needed once.

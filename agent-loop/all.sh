@@ -8,6 +8,7 @@
 # live, files, physics, spice, parts, review, place, route, sheets.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
+# RUN='COMMAND': only this one, on that host in a container as the parts have (paths as in `parts` below), its words in LOGS/run/it.log.
 # --here, or without build/host: here, on a copy of the build, so that the next one may replace it; three suites at a time,
 # about 20 minutes.
 set -u
@@ -41,6 +42,7 @@ if [ $here = 0 ]; then
   put /usr/local/bin/claude claude "$(dirname "$claude")" "$(basename "$claude")"   # for ide; its API is a mock
   args=(--shm-size 1g --user '$(id -u):$(id -g)' -e HOME=/tmp/home -e LANG=C.UTF-8 -e PYTHONPYCACHEPREFIX=/dev/shm/pyc  # all it runs lies read-only: else each `kc` compiles its modules, 0.5 s
     -e KICAD_AGENT_PREFIX=$prefix -e build=$prefix -e source=/src -e logs=/logs -e python=/r/skills/kicad/.venv/bin/python "${mounts[@]}")
+  if [ -n "${RUN:-}" ]; then echo "run it $RUN" > "$tests.parts"; else
   # A part for each check, test or scenario; those of which one's name is in another's go together, as --only takes parts of names
   python3 -I - "$tests" "$files" "$only" "$main/kicad/demos" > "$tests.parts" <<'EOF' || exit 1
 import ast, glob, re, shlex, sys
@@ -115,6 +117,7 @@ for suite, ps in parts.items():
     for name, command in ps if not only or suite in only else ():
         print(suite, name, command)
 EOF
+  fi
   [ -s "$tests.parts" ] || { echo "no suite:$only" >&2; exit 2; }
   echo "$(wc -l < "$tests.parts") parts"
   rsync -a "$root/build/ctl/" "$host:$R/test/runs/$id/ctl/" && rsync -a "$tests.parts" "$host:$R/test/runs/$id/parts" || lost "sending the parts"

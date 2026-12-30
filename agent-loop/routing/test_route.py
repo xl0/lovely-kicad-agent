@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -373,6 +373,35 @@ def wide_line():
     board.kc('start', '--convert')
     code, out, plan, _ = board.route('VPP')
     check('  where it has to hop: told, with the place', not code and plan and not plan['open'] and re.search(r'WIDE LINES THAT HOP.*VPP \(1 mm\): [456] vias in a row from 1\d\.\d,', out), out)
+    board.kc('stop', '--discard')
+
+
+def in_the_way():
+    """What closes a pin in is named; what lies under a part that came later goes round it; a layer kept free of tracks, not of vias"""
+    cage = [('F.Cu', a, b, 'CAGE') for a, b in (((18, 18), (22, 18)), ((22, 18), (22, 22)), ((22, 22), (18, 22)), ((18, 22), (18, 18)))]
+    board = Small('cage', {'A': ((20, 20), (40, 20)), 'CAGE': ((22, 22), (22, 40)), 'FAR': ((50, 10), (50, 40))}, [*cage, ('F.Cu', (22, 22), (22, 40), 'CAGE'), ('F.Cu', (50, 10), (50, 40), 'FAR')])
+    board.kc('start', '--convert')
+    code, out, plan, _ = board.route('A', '--keep-off', '17,17,23,23:B.Cu')
+    check('an open line: whose tracks close its pin in, ready for --may-move', not code and plan and plan['open'] == 1 and re.search(r'got stuck lie.*--may-move CAGE$', out, re.M), out)
+    board.kc('stop', '--discard')
+
+    board = Small('under', {'A': ((15, 20), (45, 20)), 'P': ((30, 20), (30, 35))}, [('F.Cu', (15, 20), (25, 20), 'A'), ('F.Cu', (25, 20), (35, 20), 'A'), ('F.Cu', (35, 20), (45, 20), 'A')])
+    board.kc('start', '--convert')
+    code, out, plan, _ = board.route('P', '--may-move', 'A')
+    check('a part put on a track: the piece under it goes, and its net is joined round it', not code and plan and not plan['open'] and len(plan['removed']) == 1
+          and 'lay on something else or too near to it: 1 tracks and vias of A' in out, out)
+    board.kc('stop', '--discard')
+
+    # F.Cu has a wall, so A has to go down and up again
+    wall = [('F.Cu', (30, 5.7), (30, 49.3), None)]
+    board = Small('through', {'A': ((20, 20), (40, 20))}, wall, 2)
+    board.kc('start', '--convert')
+    code, out, plan, _ = board.route('A', '--keep-off', '6,6,59,49:In1.Cu')
+    check('--keep-off on an inner layer: no via there either', plan and plan['open'] == 1, out)
+    code, out, plan, _ = board.route('A', '--keep-off', '6,6,59,49:In1.Cu:tracks')
+    check('  but with :tracks vias pass', not code and plan and not plan['open'] and ', 2 vias' in out and 'In1.Cu' not in out.split('by layer:')[1].split('\n')[0], out)
+    code, out, *_ = board.route('A', '--keep-off', '6,6,59,49:In1.Cu:vias')
+    check('  another word there is refused', code and ':tracks' in out, out)
     board.kc('stop', '--discard')
 
 

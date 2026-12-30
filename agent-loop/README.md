@@ -13,6 +13,7 @@ With `build/host`, on the build host: every check, test, scenario and demo in a 
 minutes, and it waits while two builds run there; a FAIL line as soon as a part fails, `LOGS/SUITE/PART.log`. "lost the server"
 if the connection goes: start it again (`build/README.md` has how). `--here`: on this machine, on a copy of the build, three
 suites at a time, 15 to 30 minutes.
+One command instead of the suites, in such a container: `RUN='$python agent-loop/X.py "$build" ...' agent-loop/all.sh BUILD SOURCE LOGS`.
 
 ## remote_review.sh: what can be computed for a review, on the build host
 
@@ -205,12 +206,18 @@ that by both, and the bytes compared. Works on copies. Drawing sheets are left o
 
 Do two builds find the same nets? Compares the exported netlists of every project below the directories: for merges.
 
-    skills/kicad/.venv/bin/python agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|standalone|diagnostics|switched_off|restart|demo]
+    skills/kicad/.venv/bin/python agent-loop/ide_client_test.py dist/ide PROJECT.kicad_pro [--only manager|pictures|standalone|diagnostics|switched_off|restart|demo]
         [--canvas software|opengl|vulkan] [--keep]
 
 KiCad's `/ide` server with the real `claude` client: what reaches the model. Prints the texts and times, saves the pictures;
-3 to 5 minutes, or run its parts side by side. `restart` ends KiCad and starts it again: the client must come back by itself. `demo` checks awkward names, variants and
+3 to 5 minutes, or run its parts side by side. `restart` ends KiCad and starts it again: the client must come back by itself. `pictures`: what KiCad tells by itself of
+the place of a selection, and its picture: named with this selection only, there for 20 more, drawn only with a client and while the hand rests. `demo` checks awkward names, variants and
 sheets used twice on a spoiled copy of complex_hierarchy. A mock stands in for the API. Needs Xvfb, openbox, protoc, ImageMagick and `claude`.
+
+    skills/kicad/.venv/bin/python agent-loop/ide_picture_cost.py dist/NAME PROJECT.kicad_pro [--sides 1000,700] [--out DIR]
+
+What a picture for an agent costs the person, by area and pixels, and what KiCad reckoned before it drew one by itself. For quiet numbers on the build host,
+by `RUN`; the numbers in `common/api/ide_tool.cpp` come from pic_programmer, video, One-Air-Max, vme-wren and jetson-agx-thor-baseboard.
 
     taskset -c 0-3 python3 agent-loop/ide_reconnect.py same|token|port|nolock|pid|two [--down 1,10,60] [--start flag|env|config|none] [--watch 40]
     taskset -c 0-3 python3 agent-loop/ide_reconnect.py lock ok deadpid nopid otherfolder parentfolder childfolder nofolders badtoken notoken second

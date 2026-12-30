@@ -1,6 +1,6 @@
 """KiCad's /ide server against the real Claude Code client: what reaches the model?
 
-    ide_client_test.py dist/ide path/to/some.kicad_pro [--only manager|standalone|diagnostics|switched_off|restart|demo]
+    ide_client_test.py dist/ide path/to/some.kicad_pro [--only manager|pictures|standalone|diagnostics|switched_off|restart|demo]
 
 Starts KiCad under Xvfb with private settings, drives it by its API, mouse and keyboard, and looks at
 what the client sends to the model. Never touches ~/.claude or the user's display.
@@ -808,7 +808,8 @@ class Test:
         tracks = self.items(doc, 'KOT_PCB_TRACE', 'Track')
         ref = parts[0].reference_field.text.text.text
         self.select(doc, parts[0].id)
-        self.asked('board: a part', self.name + '.kicad_pcb', f'Selected: part {ref}', 'pins by net')
+        time.sleep(1)
+        self.asked('board: a part', self.name + '.kicad_pcb', f'Selected: part {ref}', 'pins by net', 'Area: (', '.selection.png')
         self.texts['board: a part, full'] = self.describe(doc)
         # The client does not repeat a selection it has sent, so only one it has not sent shows that it forgets
         self.select(doc, parts[1].id)
@@ -821,7 +822,8 @@ class Test:
         self.select(doc, of_net[0].id)
         self.asked('board: a track with its net', 'track', f'net {net}', 'pin', 'routed')
         self.select(doc, *(t.id for t in tracks))
-        self.asked('board: all tracks', 'nets')
+        time.sleep(1)
+        self.asked('board: all tracks', 'nets', 'Area: (', '.selection.png')
         self.select(doc, of_net[0].id)
         self.kicad.call('RunAction', action='pcbnew.EditorControl.highlightNetSelection')
         self.kicad.call('ClearSelection', header=self.header(doc))
@@ -926,7 +928,7 @@ class Test:
                 continue
             text = self.asked(f'{name}: send to agent', 'KiCad')
             self.check(f'{name}: the file sent was read', 'Positions' in text, text[-2500:])
-            pictures = re.findall(r'/\S+\.png', text)
+            pictures = re.findall(r'/\S+\.png', re.sub('(?m)^Picture of it .*', '', text))   # but for the one that goes by itself
             self.check(f'{name}: two pictures sent', len(set(pictures)) == 2 and all(map(os.path.exists, pictures)),
                        pictures)
             self.keep_pictures(f'{name}-sent', *dict.fromkeys(pictures))
@@ -989,8 +991,252 @@ class Test:
             self.select(doc)
         for _ in range(25):
             last = self.kicad.call('RenderArea', 'SnapshotResponse', header=self.header(self.board), width=50).path
-        files = os.listdir(os.path.dirname(last))
+        # The net that was highlighted on the board still is on the sheet, and has a picture that stays with it
+        files = [f for f in os.listdir(os.path.dirname(last)) if not f.endswith('.selection.png')]
         self.check('only the last files are kept', len(files) == 20 and os.path.basename(last) in files, files)
+
+    def rendered(self):
+        """How many pictures KiCad has drawn, by its trace"""
+        with open(self.kicad.log.name, errors='replace') as f:
+            return f.read().count('rendered ')
+
+    def pictures(self):
+        """Without being asked, KiCad tells where the selection is and draws a picture of it: of this one, once the hand rests, for somebody.
+        It outlives the selection: the person clicks on while the agent has yet to look."""
+        self.start('kicad', self.pro, env={'WXTRACE': 'KICAD_IDE', 'KICAD_ENABLE_WXTRACE': '1'})
+        self.open_editors()
+        named = lambda text: next(iter(re.findall(r'^Picture .*: (/\S+\.selection\.png)$', text, re.M)), None)
+        numbers = lambda text: [float(n) for n in re.findall(r'-?\d+(?:\.\d+)?', text)]
+        folder = lambda: glob.glob(f'{self.home}/tmp/kicad-agent-{self.kicad.process.pid}-*/*.selection.png')
+
+        def read(path):
+            with open(path, 'rb') as f:
+                return f.read()
+
+        def last(client, seconds=1.5):
+            told = client.pushed(seconds)
+            return told[-1]['text'] if told else ''
+
+        part = max(self.items(self.board, 'KOT_PCB_FOOTPRINT', 'FootprintInstance'), key=lambda f: len(f.definition.items))
+        self.display.activate(self.pcb_window)
+        self.display.move(800, 500)
+        self.select(self.board, part.id)
+        time.sleep(2)
+        self.check('pictures: none without a client', self.rendered() == 0 and not folder(), folder())
+
+        client = self.raw()
+        text = last(client)
+        self.check('pictures: a client that comes gets one of what is selected', named(text) and os.path.exists(named(text)), text)
+
+        for name, window, kind, message in (('board', self.pcb_window, 'KOT_PCB_FOOTPRINT', 'FootprintInstance'),
+                                            ('schematic', self.sch_window, 'KOT_SCH_SYMBOL', 'SchematicSymbolInstance')):
+            self.select(self.board)
+            self.follow_sheet()
+            doc = getattr(self, name)
+            self.display.activate(window)
+            a, b = sorted(self.items(doc, kind, message), key=lambda i: -len(i.definition.items))[:2]
+            client.pushed(1)
+            self.select(doc, a.id)
+            told = client.pushed(1.5)
+            text, first = told[-1]['text'], told[0]['text']
+            path = named(text)
+            self.texts[f'{name}: a part, with its picture'] = text
+            self.check(f'{name}: the text comes at once, the picture after it', len(told) == 2 and not named(first) and
+                       text.replace(text.split('\n')[1] + '\n', '', 1) == first, told)
+            if not self.check(f'{name}: a picture is named below the first line', path and text.split('\n')[1].endswith(path), text):
+                continue
+            x1, y1, x2, y2 = numbers(re.search(r' Area: (.*?) mm', text)[1])
+            px1, py1, px2, py2 = numbers(re.search(r'^Picture .* from (.*?) mm', text, re.M)[1])
+            x, y = a.position.x_nm / 1e6, a.position.y_nm / 1e6
+            self.check(f'{name}: the area is that of the part', x1 <= x <= x2 and y1 <= y <= y2, text)
+            self.check(f'{name}: the picture shows it with what is around', px1 < x1 and py1 < y1 and px2 > x2 and py2 > y2, text)
+            data = read(path)
+            size = struct.unpack('>II', data[16:24])
+            self.check(f'{name}: the picture has 1000 pixels and is private', max(size) == 1000 and
+                       stat.S_IMODE(os.stat(path).st_mode) == 0o600, size)
+
+            def asked(item, like):
+                w, h = struct.unpack('>II', like[16:24])
+                side = {'width': 1000} if w >= h else {'height': 1000}
+                return read(self.kicad.call('RenderArea', 'SnapshotResponse', header=self.header(doc), items=[item.id], **side).path)
+            self.check(f'{name}: it is what is seen with the part selected', data == asked(a, data))
+            for _ in range(25):
+                self.kicad.call('RenderArea', header=self.header(doc), width=50)
+            self.check(f'{name}: it stays while others are made', os.path.exists(path))
+            self.keep_pictures(f'{name}-automatic', path)
+
+            n = self.rendered()
+            self.select(doc, b.id)
+            told = client.pushed(1.5)
+            text = told[-1]['text']
+            self.check(f'{name}: another one for the next', named(text) and named(text) != path and self.rendered() == n + 1, told)
+            self.check(f'{name}: the text right after the change names none', not named(told[0]['text']), told)
+            self.check(f'{name}: which shows the next', read(named(text)) != data)
+            self.check(f'{name}: the first is still there and shows the first', os.path.exists(path) and read(path) == data)
+            self.select(doc)
+            self.check(f'{name}: unselected, none is named, and they stay', last(client) == '' and os.path.exists(path) and
+                       os.path.exists(named(text)))
+
+            # Selected anew while a picture is drawn or written: whatever is named is of what is told
+            for i in range(14):
+                item = (a, b)[i % 2]
+                self.kicad.call('ClearSelection', header=self.header(doc))
+                self.kicad.call('AddToSelection', header=self.header(doc), items=[item.id])
+                time.sleep(.55 + .02 * i)
+            told = client.pushed(1.5)
+            self.check(f'{name}: after quick changes the last has its picture', item.id.value in told[-1]['text'] and named(told[-1]['text']), told[-1])
+            shown = [(i, read(named(t['text']))) for t in told if named(t['text']) for i in (a, b) if i.id.value in t['text']]
+            wrong = []
+            for i in a, b:
+                self.select(doc, i.id)
+                wrong += [i.id.value for of, picture in shown if of is i and picture != asked(i, picture)]
+            self.check(f'{name}: each of {len(shown)} pictures after quick changes is that of its text', shown and not wrong, wrong)
+            self.select(doc)
+            client.pushed(1)
+            if name == 'board':
+                self.oldest_goes(client, doc, (a, b), named, folder)
+
+        self.places(client)
+        self.hands(client, part, named, last)
+        self.moved_up(client, named)
+        self.quiet_without(client, part, folder)
+        self.kicad.terminate()
+        self.too_large(named, last)
+
+    def oldest_goes(self, client, doc, items, named, folder):
+        """The pictures of the last 20 selections are there, those made by request apart from them"""
+        other = self.kicad.call('RenderArea', 'SnapshotResponse', header=self.header(doc), width=50).path
+        paths = []
+        for i in range(21):
+            self.kicad.call('ClearSelection', header=self.header(doc))
+            self.kicad.call('AddToSelection', header=self.header(doc), items=[items[i % 2].id])
+            path = None
+            for _ in range(5):
+                if told := client.pushed(1):
+                    path = named(told[-1]['text'])
+                if path and path not in paths:
+                    break
+            paths.append(path)
+        self.check('21 selections: a picture for each', len({*paths} - {None}) == 21, paths)
+        self.check('21 selections: the oldest picture is gone, the other 20 are there', sorted(folder()) == sorted(p for p in paths[1:] if p), folder())
+        self.check('21 selections: a picture made by request is still there', os.path.exists(other))
+        self.select(doc)
+        client.pushed(1)
+
+    def moved_up(self, client, named):
+        """Selected in the schematic, then at once on the board, there cleared: the schematic's is told in full, with a picture that it did not get before."""
+        self.select(self.board)
+        self.follow_sheet()
+        self.select(self.schematic)
+        wire = self.items(self.schematic, 'KOT_SCH_LINE', 'SchematicLine')[0]
+        track = self.items(self.board, 'KOT_PCB_TRACE', 'Track')[0]
+        self.display.activate(self.sch_window)
+        time.sleep(1)
+        client.pushed(1)
+        self.kicad.call('AddToSelection', header=self.header(self.schematic), items=[wire.id])
+        time.sleep(.25)
+        self.display.move(820, 520)   # puts its picture off
+        self.display.activate(self.pcb_window)
+        self.kicad.call('AddToSelection', header=self.header(self.board), items=[track.id])
+        before = client.pushed(1.5)
+        self.check('moved up: both told, the board first, the schematic has no picture', before and before[-1]['text'].startswith('KiCad board') and
+                   'in the other editor' in before[-1]['text'] and not any(t['text'].startswith('KiCad schematic') and named(t['text']) for t in before), before)
+        self.kicad.call('ClearSelection', header=self.header(self.board))
+        after = client.pushed(1.5)
+        self.check('moved up: the schematic has one once the board is cleared', after and after[-1]['text'].startswith('KiCad schematic') and
+                   named(after[-1]['text']), after)
+        self.select(self.schematic)
+        self.display.activate(self.pcb_window)
+        client.pushed(1)
+
+    def places(self, client):
+        """A few tracks, vias or wires: each one's place, in a line. More of them: the area."""
+        self.follow_sheet()
+        tracks = sorted(self.items(self.board, 'KOT_PCB_TRACE', 'Track'), key=lambda t: t.net.name)
+        vias = self.items(self.board, 'KOT_PCB_VIA', 'Via')
+        wires = self.items(self.schematic, 'KOT_SCH_LINE', 'SchematicLine')
+        mm = lambda p: '(' + ', '.join(re.sub(r'\.?0+$', '', f'{v / 1e6:.3f}') for v in (p.x_nm, p.y_nm)) + ')'
+        self.display.activate(self.pcb_window)
+        for what, doc, items, there in (('vias and tracks', self.board, [*vias[:4], *tracks[:5]], True), ('12 tracks', self.board, tracks[:12], True),
+                                        ('13 tracks', self.board, tracks[:13], False), ('wires', self.schematic, wires[:12], True),
+                                        ('more wires', self.schematic, wires[:13], False)):
+            self.select(self.board)
+            self.select(self.schematic)
+            self.select(doc, *(i.id for i in items))
+            text = self.describe(doc, 'SD_NORMAL')
+            self.texts[f'places: {what}'] = text
+            wanted = [mm(i.position) if hasattr(i, 'position') else f'{mm(i.start)} to {mm(i.end)}' for i in items]
+            if there:
+                self.check(f'places: {what}, each one told', all(w in text for w in wanted), f'{[w for w in wanted if w not in text]} not in {text}')
+            else:
+                self.check(f'places: {what}, only the area', not re.search('^(tracks on|vias at|wires from)', text, re.M) and ' Area: (' in text, text)
+        self.select(self.schematic)
+        self.select(self.board)
+        client.pushed(1)
+
+    def hands(self, client, part, named, last):
+        """No picture while a button is down or the pointer or the view moves: that is when a stop is felt."""
+        self.display.activate(self.pcb_window)
+        self.select(self.board)
+        client.pushed(1)
+
+        def meanwhile(what, move, after=lambda: None):
+            self.kicad.call('AddToSelection', header=self.header(self.board), items=[part.id])
+            n, end = self.rendered(), time.time() + 2.5
+            while time.time() < end:
+                move()
+                time.sleep(.05)
+            self.check(f'hand: no picture while {what}', self.rendered() == n, f'{self.rendered() - n} drawn')
+            after()
+            text = last(client)
+            self.check(f'hand: a picture after {what}', named(text) and self.rendered() == n + 1, text)
+            self.select(self.board)
+            client.pushed(1)
+
+        places = iter(range(100000))
+        meanwhile('the pointer moves', lambda: self.display.move(700 + next(places) % 60, 500))
+        self.display.move(800, 500)
+        time.sleep(.3)
+
+        def wheel():
+            n = 4 + next(places) // 4 % 2   # in and out again
+            self.display.button(True, n)
+            self.display.button(False, n)
+        meanwhile('the view is zoomed', wheel)
+        self.display.button(True, 2)   # the middle one drags the view, the selection stays
+        meanwhile('a button is down', lambda: None, lambda: self.display.button(False, 2))
+
+    def too_large(self, named, last):
+        """A picture that would take long is not drawn, and the text says so; a small one of the same board is."""
+        project = self.pro, self.sch, self.pcb, self.project_dir, self.name
+        self.use(f'{self.source}/demos/video/video.kicad_pro', 'large')
+        self.start('pcbnew', self.pcb, env={'WXTRACE': 'KICAD_IDE', 'KICAD_ENABLE_WXTRACE': '1'})
+        self.board = self.kicad.wait_document(self.protocol.DOCTYPE_PCB)
+        self.display.activate(self.display.window('PCB Editor'))
+        client = self.raw()
+        parts = self.items(self.board, 'KOT_PCB_FOOTPRINT', 'FootprintInstance')
+        self.select(self.board, *(p.id for p in parts))
+        text = last(client)
+        self.texts['every part of a large board'] = text
+        self.check('too large: said, not drawn', text.split('\n')[1:2] and text.split('\n')[1].startswith('There is no picture') and
+                   ' Area: (' in text and self.rendered() == 0, text)
+        self.select(self.board, min(parts, key=lambda f: len(f.definition.items)).id)
+        text = last(client)
+        self.check('too large: a small part has one', named(text) and self.rendered() == 1, text)
+        client.socket.close()
+        self.kicad.terminate()
+        self.pro, self.sch, self.pcb, self.project_dir, self.name = project
+
+    def quiet_without(self, client, part, folder):
+        self.select(self.board, part.id)
+        client.pushed(1.5)
+        client.socket.shutdown(socket.SHUT_RDWR)   # close() alone leaves it open, as its file is
+        time.sleep(1)
+        n, there = self.rendered(), sorted(folder())
+        self.select(self.board)
+        self.select(self.board, part.id)
+        time.sleep(1.5)
+        self.check('pictures: none any more after the client has gone', self.rendered() == n and sorted(folder()) == there, folder())
 
     def edit(self):
         """KiCad offers no openDiff: the client has to show the change by itself."""
@@ -1581,7 +1827,7 @@ class Test:
                     scenario()
                     if scenario == self.open_editors:
                         self.connect(self.repo)
-            for scenario in (self.standalone, self.diagnostics, self.switched_off, self.restart, self.demo):
+            for scenario in (self.pictures, self.standalone, self.diagnostics, self.switched_off, self.restart, self.demo):
                 if not only or scenario.__name__ in only:
                     print(f'-- {scenario.__name__}', flush=True)
                     scenario()
@@ -1612,7 +1858,7 @@ if __name__ == '__main__':
     a.add_argument('prefix', help='where KiCad is installed, e.g. dist/ide')
     a.add_argument('project', help='.kicad_pro with a routed board; worked on in a copy')
     a.add_argument('--source', default=f'{here}/kicad-ide', help='source tree of that KiCad, for its .proto files')
-    a.add_argument('--only', action='append', choices=['manager', 'standalone', 'diagnostics', 'switched_off', 'restart', 'demo'])
+    a.add_argument('--only', action='append', choices=['manager', 'pictures', 'standalone', 'diagnostics', 'switched_off', 'restart', 'demo'])
     a.add_argument('--canvas', choices=['software', 'opengl', 'vulkan'], default='software',
                    help='a canvas that does not work here makes KiCad open a dialog, which stops the test')
     a.add_argument('--keep', action='store_true', help='keep the temporary directory of a run that passed')

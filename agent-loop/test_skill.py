@@ -2018,6 +2018,12 @@ def headless(out):
         run.says('which, and the origin of the placement file, are said', r, 'drill files: Excellon, millimetres', 'position file: millimetres, from the drill/place origin (',
                  'the pdf is of the schematic', 'The parts also have LCSC', "--fields 'Reference,Value,Footprint,LCSC,${QUANTITY}'")
         run.kc('export', 'bom', '--fields', 'Reference,Value,Footprint,LCSC', '-o', f'{out}/hand')
+        run.kc('export', 'glb', '-o', f'{out}/hand')
+        with open(f'{out}/hand/pic_programmer.glb', 'rb') as f:
+            head = f.read(20)
+            glb = json.loads(f.read(int.from_bytes(head[12:16], 'little')))
+        pieces = [(k, x.get('material')) for k, mesh in enumerate(glb['meshes']) for x in mesh['primitives']]
+        run.check('a GLB for pictures: one piece for each material of a mesh, not one for each face', head[:4] == b'glTF' and len(pieces) > 3 and len(pieces) < 2 * len(set(pieces)), (len(pieces), len(set(pieces))))
         run.check('an order number is a column when asked for', '"LCSC"' in text(f'{out}/hand/pic_programmer-bom.csv') and 'C25804' in text(f'{out}/hand/pic_programmer-bom.csv'))
         run.kc('py', stdin="with sch.edit('No order number', sheet=1) as e: e.set('R1', LCSC='')")
         r = run.kc('log')

@@ -29,7 +29,7 @@ What this is in harness terms:
 - **"Meanwhile" lines.** Each answer begins with what others did since this agent's last call (`GetChangesSince`): `meanwhile, in the board: the person did 'Move'`. It is how the
   model learns that its last edit was undone, without asking.
 - **The person goes first.** While they drag, draw or type, an edit waits up to ten seconds, then the agent gets "busy" and why. Reading always works.
-- **Selection as context.** With `/ide`, Claude Code gets the selection with each message, as from a code editor. Elsewhere the agent runs `kc selection`.
+- **Selection as context.** With `/ide`, Claude Code gets the selection with each message, as from a code editor: what it is, where in mm, and the path of a picture of it. Elsewhere the agent runs `kc selection`.
 - **Several agents** have names (`KC_AGENT=routing`). They see each other's edits in the same lines, under these names.
 
 This needs a KiCad of our own: [a branch](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad) with the requests above, files saved and read again by themselves, and rule checks that leave the person's markers

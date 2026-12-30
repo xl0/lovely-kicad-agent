@@ -80,7 +80,17 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] `kc steer`: a small picture of the place that is fought for; whether an agent really uses it well on a dense board
 - [ ] `kc widen` (user's idea): after routing, tracks slide apart where there is room and get wider
-- [ ] `/ide`: area, places and a picture of the selection go with it by themselves (user's idea)
+- [ ] What carries current, kept in the project: a list of supplies with source, loads and amps (`kp drop` reads one already?). From it `kc route` takes width, vias
+      side by side, order and price, and checks its own plan: a signal through a bottleneck of 30 A, 1.4 A through one via, a part's ground on a single via.
+      The largest wish from the first dense board that was done with these tools; DRC tells none of it
+- [ ] `kc route`, from the same board: `--keep-off BOX:LAYER` for tracks but not vias; `--cost LAYER=` for some nets only; an open line names the nets that close its
+      pin off, ready for `--may-move`; `--may-move` takes up what lies under a part that was put there later; early word whether a run gets better than the last plan
+- [ ] `kc place --where REF`: free places by length of its lines; measure a placement before it is routed (each group moved alone over the board)
+- [ ] routing.md: the order that would have saved a round. Power path and plugs, measure, swap pins, protected places as rule areas on the board, wide supplies alone,
+      short analogue links, all signals, ground vias, then widen; drops of all supplies after each step
+- [ ] Small: `e.note` on sheets; `e.create` with a list says what is wrong; angle of `e.text` in board.md; `kc drc` names the part of silkscreen findings; a part without a
+      symbol; `kp impedance` knows _DM/_DP and _H/_L as pairs; tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models;
+      `kc export assembly` (F.Fab, unfitted crossed out); rows of labels on silkscreen
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)
