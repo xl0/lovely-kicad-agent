@@ -79,15 +79,13 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] `kc steer`: a small picture of the place that is fought for; whether an agent really uses it well on a dense board
-- [ ] `kc widen` (user's idea): after routing, tracks slide apart where there is room and get wider
-- [ ] What carries current, kept in the project: a list of supplies with source, loads and amps (`kp drop` reads one already?). From it `kc route` takes width, vias
-      side by side, order and price, and checks its own plan: a signal through a bottleneck of 30 A, 1.4 A through one via, a part's ground on a single via.
-      The largest wish from the first dense board that was done with these tools; DRC tells none of it
-- [ ] `kc route`, from the same board: `--keep-off BOX:LAYER` for tracks but not vias; `--cost LAYER=` for some nets only; an open line names the nets that close its
-      pin off, ready for `--may-move`; `--may-move` takes up what lies under a part that was put there later; early word whether a run gets better than the last plan
+- [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only. `--apart` of `kc route` may miss nets with several
+      classes: KiCad calls those `Effective for net: X`, `boardio.snapshot` splits the name
+- [ ] `kp power`: what carries current, in a file of the project (sources, loads, amps continuous and peak, cases, limits, parts that a supply goes on through).
+      Checks all paths and their way back through ground, names supplies that aren't in it, protection parts on a single via. Then `kc route` reads it: width, vias
+      side by side, order and price, and checks its own plan before it is offered. DRC tells none of it, and the first dense board had several such faults
+- [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only; early word whether a run gets better than the last plan
 - [ ] `kc place --where REF`: free places by length of its lines; measure a placement before it is routed (each group moved alone over the board)
-- [ ] routing.md: the order that would have saved a round. Power path and plugs, measure, swap pins, protected places as rule areas on the board, wide supplies alone,
-      short analogue links, all signals, ground vias, then widen; drops of all supplies after each step
 - [ ] Small: `e.note` on sheets; `e.create` with a list says what is wrong; angle of `e.text` in board.md; `kc drc` names the part of silkscreen findings; a part without a
       symbol; `kp impedance` knows _DM/_DP and _H/_L as pairs; tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models;
       `kc export assembly` (F.Fab, unfitted crossed out); rows of labels on silkscreen

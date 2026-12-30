@@ -14,6 +14,9 @@ built on it; here it is measured, on whole boards and with rules made for that. 
                                                            # has both, a part for each case (`CASES`).
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
+    $P test_widen.py [--part lines]                        # `kc widen`, on small boards made for it: a minute. Its undo: `test_apply.py gets_wider`
+    $P bench_widen.py [--routed] [BOARD ...] [-- --apart 0.1]   # what `kc widen` gains with and without sliding, on the demos as they are or laid anew by `kc route`:
+                                                           # mm, resistance, how much lies near others, time, KiCad's rule check before and after
     $P torn_router.py NET -- ARGUMENTS OF kc               # `kc` with a router that does not know of NET at first and brings it back open: what then?
     film.py router SNAPSHOT OUT.png --at 1 5 tidy --window X0,Y0,X1,Y1   # the rounds of a search as pictures, or the placer's states: why does it not come to its end?
     $P test_router.py [ROUTER]                             # the router alone, no KiCad, seconds: a pad outside the outline, does it keep its time.

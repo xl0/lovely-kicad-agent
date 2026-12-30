@@ -54,9 +54,9 @@ def apply(s, number, anyway=False):
         raise Problem(f'plan {number} has laid nothing')
     if (worse := [f'{n} ({still - was})' for n, (was, still) in plan['nets'].items() if still > was]) and not anyway:
         raise Problem(f'nothing done: plan {number} leaves lines open that are joined now: {some(worse)}. If the person wants it all the same: --anyway')
-    if not set(plan['new']).isdisjoint(copper(api)):
+    if not set(plan['new']).difference(plan.get('changed', ())).isdisjoint(copper(api)):
         raise Problem(f'plan {number} is on the board already, or a part of it')
-    message = f'Route {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
+    message = f'{plan.get("verb", "Route")} {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
     step, seconds, base = KIID(value=str(uuid.uuid4())), plan['seconds'], counted(plan['wrong'][0])
 
     with progress.told('route --apply', 'looking whether the plan still fits'), end_with_us():
@@ -85,7 +85,8 @@ def apply(s, number, anyway=False):
                           'at work there, ask them to pause for a moment, or try later')
         if why := refusal(answer):
             raise Problem(f'nothing done: {why}')
-        print(f'plan {number} is on the board, in {seconds:.1f} s: {len(plan["new"])} tracks and vias new, {len(plan["removed"])} taken up' +
+        print(f'plan {number} is on the board, in {seconds:.1f} s: ' + (f'{len(changed)} tracks changed, ' if (changed := plan.get('changed')) else '') +
+              f'{len(plan["new"]) - len(changed or ())} tracks and vias new, {len(plan["removed"]) - len(changed or ())} taken up' +
               ('' if s.headless else f'. One undo step, {message!r}: `kc undo` takes it back'), flush=True)  # now: the check may fail
         if answer.zones_stale:
             print('THE ZONES ARE STILL FILLED AS BEFORE: the person has cancelled that, or it failed. `kc refill` does it; what follows is with them filled')
@@ -112,11 +113,13 @@ def copy_of(s, d):
 
 def sent(api, plan, old, new, message, step, revision=''):
     """The answer to the plan as one ApplyEdits"""
-    remove, create = api.remove_command([KIID(value=i) for i in plan['removed']]), api.create_command([])
-    create.items.extend(new.items)
+    changed = set(plan.get('changed', ()))  # tracks that keep their ids: of both `removed` and `new`
+    remove, create, update = api.remove_command([KIID(value=i) for i in plan['removed'] if i not in changed]), api.create_command([]), api.update_command([])
+    for item, i in zip(new.items, plan['new']):
+        (update if i in changed else create).items.append(item)
     read = ec.ItemsAsRead(items=as_there(api, old.items))
     read.header.document.CopyFrom(api.document)
-    edits = [e for e, m in ((remove, old), (create, new)) if m.items]
+    edits = [e for e, there in ((remove, len(plan['removed']) > len(changed)), (update, changed), (create, create.items)) if there]
     if moves := (plan.get('swap') or {}).get('moves'):  # parts in series, before the tracks that lead to them
         there = api.get_items_by_id([KIID(value=i) for i in moves])
         for f in there:

@@ -57,6 +57,19 @@ as dear. A plane that is cut that badly already passes for one, too: the answer 
 The answer names them, also if lines stay open for it. A track in a plane cuts the way back of what runs over it: open one only if the person wants it,
 `--cost In2.Cu=3` for that one, `--planes none` for all.
 
+## A dense board: in which order
+
+What a board of 700 parts taught; each step kept saves a round:
+
+1. Place what carries current and the plugs first. Before anything is routed, measure: straight lines that cross and their length, as `kc place` tells them. A plug far from its
+   chip shows there in a minute, and in the router after twenty.
+2. Pins that may be exchanged (a controller's, an FPGA's): now, not when lines stay open.
+3. Places that must stay free: rule areas on the board. `--keep-off` is forgotten by the next run.
+4. Wide supplies first and alone, vias at their usual price. `kp drop` for each of them, and for the way back through ground, before the plan is applied.
+5. Short analogue and sense lines, with nothing beside them.
+6. All signals together, the supplies spared: `--spare`.
+7. Ground vias and stitching last, then `kp drop` once more: signals have cut into planes meanwhile.
+
 ## A large board: go on, don't begin anew
 
 The first run of some hundred nets takes many minutes. It is seldom right at once, and seldom wrong everywhere:
@@ -128,6 +141,30 @@ Name all lines that have to come out from under the part, and give it time (`--s
 
 The plan has the list (`swap.csv`: pad, net, what it had) and the tracks for it. Nothing in the schematic changes: show the person the list. If they
 agree, give the pads their nets there, `kc sync`, then `kc route --apply N`: until the board's pads have these nets it refuses and names them.
+
+## When all is laid: wider tracks, `kc widen`
+
+    kc widen                                        # all nets: tracks slide apart where there is room, then get wider where 0.1 mm more than the rules ask stays free
+    kc widen '+5V' --apart 0                        # as far as the rules allow: for a supply, where volts and heat count
+    kc widen '+5V' 'VBAT*' --width '+5V=0.5,0.8,1.2' 'VBAT*=1,2'   # these nets, or a net class by its name; and the widths to try
+    kc widen --no-move --max 0.3                    # every track stays where it is; none gets wider than that
+    kc widen --apply 5                              # the plan on the open board, one undo step
+
+The router lays all lines as thin as the class says and as near as allowed. This is the last step, after all lines, pairs, meanders and stitching vias: lines that have
+slid lie on no router's grid any more, so `kc route --may-move` can't move them. It is a plan as with `kc route`: a copy, KiCad's rule check, a picture; half a minute
+for 8000 tracks, two minutes for 25 000.
+
+- Without `--width`: usual widths up to twice what the net class says, or what the track has. Beside a pad no wider than the pad. A narrow place holds back only itself: there the track stays thin.
+- Pieces between two bends slide, all angles stay. What ends at a pad, a via or a branch, and arcs, stay in place; so do tracks that the rule check had something against.
+- `nearer to a neighbour than 0.1 mm more than the rules ask`: before and now. With `--apart 0` the wider tracks use up the room that sliding made: less resistance, but on most
+  boards more lines at the smallest distance than before, which is worse for crosstalk and yield. So for supplies only, or if the person wants it.
+- `left out`: differential pairs, net classes for an impedance (a number of ohms in the name, a tuning profile), nets that a rule for lengths names, that have meanders or are numbered like one
+  that has (D0 to D7), antennas by their name. A width there is what it has to be. Wrongly taken for one: `--also NET`. **It knows them by names and rules only**: a clock or
+  an RF line of 50 ohm in a class that does not say so gets wider, and loses its impedance: `--leave NET`. If in doubt, `kp impedance` first.
+- `taken back`: what KiCad's check found, or what shut the way for a zone's fill to a pad, is as it was. `filled copper that gave way`: how much the fills have lost; if a supply is
+  among them, `kp drop`.
+- What sliding gains: 1 to 40 % more track gets wider than with `--no-move`, most on dense boards; with `--apart 0` it matters only where lines are packed (a VME board of
+  12 layers: 38 m instead of 24). `--no-move` leaves the person's own drawing in place.
 
 ## Reading the answer
 

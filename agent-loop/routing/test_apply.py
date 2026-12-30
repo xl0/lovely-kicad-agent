@@ -21,14 +21,14 @@ from support import Headless, bed, failed, note, ok, part, same  # noqa: E402  f
 from changes import contents  # noqa: E402
 from race import TITLE, Race  # noqa: E402
 from windows import PCB, window  # noqa: E402
-from kipy.board_types import Group, Track, unwrap  # noqa: E402
+from kipy.board_types import Group, Track, Via, unwrap  # noqa: E402
 from kipy.geometry import Vector2  # noqa: E402
 from kipy.proto.board import board_routing_rules_pb2 as rr  # noqa: E402
 from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 
 DEMO, HUB, BUS = (f'{bed.REPO}/kicad/demos/{x}.kicad_pro' for x in ('pic_programmer/pic_programmer', 'stickhub/StickHub', 'interf_u/interf_u'))
 NETS = ['/CLOCK-RB6', '/DATA-RB7']
-CASES = ('nothing_changed', 'far_away', 'takes_up', 'part_moved', 'drawn_across', 'pad_deleted', 'net_renamed', 'undoes', 'track_changed', 'track_grouped',
+CASES = ('nothing_changed', 'far_away', 'takes_up', 'gets_wider', 'part_moved', 'drawn_across', 'pad_deleted', 'net_renamed', 'undoes', 'track_changed', 'track_grouped',
          'once_while_it_runs', 'across_while_it_runs', 'any_moment', 'all_the_time', 'rules_file_changed', 'person_is_busy')  # of beside_a_person; all.sh has a part for each
 MM = 1000000
 
@@ -100,7 +100,8 @@ class Person(Race):
     # What the plans are tried with. `base`: the board without them and without a change of the person's
 
     def there(self, n):
-        return {t.id.value for t in plan_of(self.w, n)} <= {t.id.value for t in (*self.eyes.get_tracks(), *self.eyes.get_vias())}
+        lies = lambda x: (x.id.value, x.position.x, x.position.y, x.diameter) if isinstance(x, Via) else (x.id.value, x.start.x, x.start.y, x.end.x, x.end.y, x.width)
+        return set(map(lies, plan_of(self.w, n))) <= set(map(lies, (*self.eyes.get_tracks(), *self.eyes.get_vias())))
 
     def back(self, steps):
         self.undo(steps)
@@ -176,6 +177,10 @@ def beside_a_person(only):
 
         def takes_up():
             r.goes('a plan that takes up tracks', again, r.far_away)
+
+        def gets_wider():
+            out = kc(w, 'widen', 'VCC', '--width', 'VCC=0.9,1.2')[1]
+            r.goes('wider tracks', re.search(r'^plan (\d+):', out, re.M)[1], r.far_away)
 
         def part_moved():
             r.refused('a part moved', plan, r.moves_part, r'CLOCK-RB6')

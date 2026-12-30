@@ -109,6 +109,7 @@ parts = {
                  for ns in joined + [[n] for n in literal('agent-loop/test_review.py', 'FOUND') if n not in sum(joined, [])]],
     # kc route: what it promises, and --apply beside a person, a part for each case
     'route': [(n, f'$python agent-loop/routing/test_route.py --part {n}') for n in (*literal('agent-loop/routing/test_route.py', 'SMALL'), 'demos')] + [('fanout', '$python agent-loop/routing/test_fanout.py')]
+             + [('widen-' + n, f'$python agent-loop/routing/test_widen.py --part {n}') for n in literal('agent-loop/routing/test_widen.py', 'PARTS')]
              + [(n, f'agent-loop/routing/test_apply.py {n}') for n in (*literal('agent-loop/routing/test_apply.py', 'CASES'), 'pairs_and_meanders')],
     'sheets': [(n, f'agent-loop/test_sheets.py --only {n} --out "$logs"') for n in choices('agent-loop/test_sheets.py')],
     'place': [(n, f'$python agent-loop/placement/test_place.py --only {n}') for n in choices('agent-loop/placement/test_place.py')],
@@ -175,6 +176,6 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
   suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python
   suite place $python agent-loop/placement/test_place.py
   suite sheets agent-loop/test_sheets.py --out "$logs/sheets"
-  suite route bash -c '"$0" agent-loop/routing/test_route.py && "$0" agent-loop/routing/test_fanout.py && agent-loop/routing/test_apply.py' $python; } &
+  suite route bash -c '"$0" agent-loop/routing/test_route.py && "$0" agent-loop/routing/test_fanout.py && "$0" agent-loop/routing/test_widen.py && agent-loop/routing/test_apply.py' $python; } &
 wait
 [ ! -e "$logs/failed" ]

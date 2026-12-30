@@ -143,6 +143,16 @@ command('fanout', 'lead all open pins of a part out together, each by a short tr
         ('--seconds', {'type': int, 'default': 30, 'help': 'for the search, at most'}), ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
+command('widen', 'plan wider tracks: they slide apart where there is room, then get as wide as leaves them some room. A plan like those of `route`; only --apply changes the open board',
+        ('nets', {'nargs': '*', 'help': "'SPI_*' CLK, or a net class; default: all"}),
+        ('--width', {'nargs': '+', 'default': [], 'metavar': 'NET=MM,MM', 'help': "'+5V=0.5,0.8': the widths to try for these nets or this net class. Default: usual ones up to twice what the net class says, or the track has"}),
+        ('--max', {'type': float, 'metavar': 'MM', 'help': 'no wider than this'}),
+        ('--apart', {'type': float, 'default': 0.1, 'metavar': 'MM', 'help': 'get wider only where so much more than the rules ask stays free; default: %(default)s. 0: as far as the rules allow'}),
+        ('--no-move', {**FLAG, 'help': 'every track stays where it is and only gets wider'}),
+        ('--leave', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets or net classes that stay as they are'}),
+        ('--also', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets or net classes that would be left out, as pairs and those for an impedance are, but may change'}),
+        ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
+        ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
 command('place', 'plan places for parts: roles from the netlist, routed as a proof, a picture. Only --apply changes the open board',
         ('parts', {'nargs': '*', 'help': "'C*' R7 U2"}), ('--at', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'the parts that belong to these, by the netlist: U3'}),
         ('--new', {**FLAG, 'help': 'those that lie beside the board, as after `kc sync`'}),
@@ -366,6 +376,13 @@ def run(a):
             raise Problem('say which part: `kc fanout U3`')
         a.line = sys.argv[1:]
         print('\n'.join(route.plan(s, a, fanout.fan)))
+    elif a.command == 'widen':
+        from . import widen
+        if a.apply:
+            from .apply import apply
+            return 0 if apply(s, a.apply, a.anyway) else 1
+        a.line = sys.argv[1:]
+        print('\n'.join(widen.plan(s, a)))
     elif a.command == 'steer':
         print('\n'.join(steer.steer(s, a.words, a.plan)))
     elif a.command == 'place':

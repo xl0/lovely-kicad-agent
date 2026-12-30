@@ -175,6 +175,12 @@
     piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.
     `steer.py`: `kc steer`: words into a file in the plan's directory that `hear` in `router.cpp` reads between two rounds; and what the router asks back (`now:`, `fight:`,
     `noway:`, `cuts:` in its log), as `kc route`'s progress tells it.
+    `widen.py` (`kc widen`): `plan` with other work on the copy. `Room`'s things and `Rules` say what has to stay free, in a grid of 1 mm cells of its own (`Lines`), as `Room` looks through
+    all entries each time. A piece between two bends slides (`_slide`: how far it may from each thing's corners, then `fits` holds the three pieces changed against all); then all get one step
+    wider before any gets the next (`free`: the parts of a line that are clear at a width, exactly). What KiCad's check finds goes back, width first, then place (`back`: with who took the room).
+    Who cut a zone's fill in two is worked out from the fills (`cutters`): which part of the net came off (`joined`), and beside which track a piece of that part and one of the rest lie that were one.
+    KiCad's open line does not say: it joins the nearest items of both parts, and the gap that was shut may be centimetres away.
+    Tracks keep their ids (`changed` in the plan): KiCad updates thousands in 0.2 s, but takes up to 3 ms to make one.
     `advice.py`: what the answer says beyond the lines: slots that new tracks cut into planes, the part most open lines end at.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
