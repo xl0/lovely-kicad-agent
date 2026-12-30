@@ -175,7 +175,8 @@
     `fanout.py` (`kc fanout`): `plan` with other work on the copy. Pins go by numbers of their own, all at once to a ring round the part on another layer; the
     piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.
     `current.py`: PROJECT.power.toml for `kc route`, read by `powerfile.py` of the kicad-physics skill beside this one (nothing is said without either): supplies
-    of an ampere or more are spared, new lines too thin for their amps told, the plan's board left as `after.kicad_pcb` for `kp power --board`.
+    of an ampere or more are spared; those without a zone are laid as wide as their amps want, if half of that is no wider than their smallest pad (the router's
+    neck), else told as too thin; the plan's board is left as `after.kicad_pcb` for `kp power --board`.
     `steer.py`: `kc steer`: words into a file in the plan's directory that `hear` in `router.cpp` reads between two rounds; and what the router asks back (`now:`, `fight:`,
     `noway:`, `cuts:` in its log), as `kc route`'s progress tells it.
     `widen.py` (`kc widen`): `plan` with other work on the copy. `Room`'s things and `Rules` say what has to stay free, in a grid of 1 mm cells of its own (`Lines`), as `Room` looks through

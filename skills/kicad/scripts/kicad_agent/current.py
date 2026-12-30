@@ -1,4 +1,5 @@
 """What carries current, for `kc route`: from PROJECT.power.toml, which the person and `kp power` of the kicad-physics skill beside this one keep. No file: nothing is said."""
+import math
 import os
 import sys
 
@@ -33,6 +34,22 @@ def carried(path, parts):
 
 def amps(need):
     return f'{need["cont"]:.2g} A' + (f', {need["peak"]:.2g} for {need["seconds"]:g} s' if need['peak'] > need['cont'] else '')
+
+
+def as_wide(needs, nets, parts, rules):
+    """{net: mm} for those of `nets` whose current wants more than their class's width, if such a track gets to all of the net's pads: near them it may be half as wide.
+    A small pin would stay open: `too_thin` tells of its net"""
+    least = {}  # {net: mm, the narrow side of its smallest pad}
+    for p in (p for part in parts for p in part.pads):
+        size = p.item.padstack.copper_layers[0].size
+        least[p.net] = min(least.get(p.net, math.inf), min(size.x, size.y) / MM)
+    out = {}
+    for n in nets & needs.keys():
+        want = math.ceil(needs[n]['width'][0] * 10 - 1e-6) / 10
+        sizes = [rules.size(rules.group[n], x).track_width for x in rules.layers]
+        if want / 2 <= least[n] and want > max(s.opt or s.min for s in sizes) / MM and all(not s.HasField('max') or want <= s.max / MM for s in sizes):
+            out[n] = want
+    return out
 
 
 def too_thin(needs, tracks, poured):

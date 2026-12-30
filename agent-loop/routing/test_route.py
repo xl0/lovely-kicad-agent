@@ -407,23 +407,27 @@ def in_the_way():
 
 def currents():
     """PROJECT.power.toml: a supply that carries current is spared by itself, a line too thin for its own is told, and names that no longer fit"""
-    ends = {'12V': ((12, 42), (48, 42)), 'GND': ((12, 46), (48, 46)), '5V': ((27, 17), (33, 23)), 'S': ((15, 20), (45, 20))}
-    board = Small('currents', ends, [], chip=('12V', 'GND', '5V'), plug=('12V', 'GND', '5V'))
+    ends = {'12V': ((12, 42), (48, 42)), 'GND': ((12, 46), (48, 46)), '5V': ((27, 17), (33, 23)), 'S': ((15, 20), (45, 20)), 'VM': ((12, 34), (48, 34))}
+    board = Small('currents', ends, [], chip=('12V', 'GND', '5V', 'VM'), plug=('12V', 'GND', '5V', 'VM'))
     board.kc('start', '--convert')
     board.py("\nwith pcb.edit('supply') as e: e.zone('5V', 'F.Cu', [(25, 15), (35, 15), (35, 25), (25, 25)])")
     code, out, *_ = board.route('S', '12V')
     check('no list of currents: a line goes through the supply, as ever', not code and re.search('CUTS FILLED COPPER OF SUPPLIES.*5V', out) and 'power.toml' not in out and 'TOO THIN' not in out, out)
     file = board.pro.replace('.kicad_pro', '.power.toml')
     with open(file, 'w') as f:
-        f.write('[path.12V]\nway = ["12V"]\nsource = "U1"\nloads = { U2 = 3 }\n[path.5V]\nway = ["5V"]\nsource = "U1"\nloads = { U2 = 2 }\n')
+        f.write('[path.12V]\nway = ["12V"]\nsource = "U1"\nloads = { U2 = 2.5 }\n[path.5V]\nway = ["5V"]\nsource = "U1"\nloads = { U2 = 2 }\n')
     code, out, plan, d = board.route('S', '12V')
     check('with one: the supply is spared by itself, and why', not code and plan and not plan['open'] and 'CUTS' not in out and re.search(r'^spared, as by currents.power.toml they carry current: 5V \(2 A\)', out, re.M), out)
-    wide = re.search(r"TOO THIN FOR ITS CURRENT: 12V carries 3 A, which wants (\d\.\d+) mm on F.Cu, and has 0.2 mm.*--width '12V=(\d\.\d)'", out)
-    check('  a line too thin for its amps is told, with the width to ask for', wide and 1 < float(wide[1]) <= float(wide[2]) < 3, out)
+    wide = re.search(r'^as wide as their current wants, by currents.power.toml: 12V (\d\.\d) mm \(2.5 A\)', out, re.M)
+    check('  a line that carries current is laid as wide as that wants, and why', wide and 1 < float(wide[1]) < 3 and 'TOO THIN' not in out, out)
     check('  the board of the plan lies there for `kp power`', f'--board {d}/after.kicad_pcb' in out and '"12V"' in open(f'{d}/after.kicad_pcb').read(), out)
-    if wide:
-        code, out, *_ = board.route('12V', '--width', f'12V={wide[2]}')
-        check('  with that width nothing is said', not code and 'TOO THIN' not in out, out)
+    code, out, *_ = board.route('12V', '--width', '12V=0.5')
+    wide = re.search(r"TOO THIN FOR ITS CURRENT: 12V carries 2.5 A, which wants (\d\.\d+) mm on F.Cu, and has 0.5 mm.*--width '12V=(\d\.\d)'", out)
+    check('  another width asked for is taken, and told as too thin, with the one to ask for', not code and 'as wide as' not in out and wide and 1 < float(wide[1]) <= float(wide[2]) < 3, out)
+    with open(file, 'w') as f:
+        f.write('[path.VM]\nway = ["VM"]\nsource = "U1"\nloads = { U2 = 7 }\n')
+    code, out, *_ = board.route('VM')
+    check('  one that so wide a track does not reach the pads of is not widened, only told', not code and 'as wide as' not in out and 'TOO THIN FOR ITS CURRENT: VM' in out, out)
     with open(file, 'a') as f:
         f.write('[path.gone]\nway = ["5V"]\nsource = "U1"\nloads = { U9 = 2 }\n')
     code, out, *_ = board.route('S')

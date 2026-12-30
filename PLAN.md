@@ -79,7 +79,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] `kc steer`: whether an agent really uses it well on a dense board
 - [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
-- [ ] PROJECT.power.toml: `kc route` could lay by it, too (width and vias side by side for each branch, order)
+- [ ] PROJECT.power.toml: `kc route` lays supplies without a zone as wide as their amps want; vias side by side, and a width for each branch, are still to do
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only; early word whether a run gets better than the last plan
 - [ ] `kc place --measure`: two parts that stand badly together, as only one is moved at a time; parts whose places depend on each other without a net that says so
 - [ ] Small: tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models; rows of labels on silkscreen

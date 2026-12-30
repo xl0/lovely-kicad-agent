@@ -632,6 +632,9 @@ def lay_open(c, a, d):
     of_groups = {n for _, group, _ in groups for n in group}
     layers = [x for x in api.get_enabled_layers() if layer_name(x).endswith('.Cu')]
     rules = Rules(api, sorted(layers, key=lambda x: (x == bt.BL_B_Cu, x)))
+    if by_amps := current.as_wide(loaded, names - poured - {n for n, _ in widths}, parts.values(), rules):
+        widths += by_amps.items()
+        told.append(f'as wide as their current wants, by {os.path.basename(a.power)}: {some([f"{short(n)} {w:g} mm ({current.amps(loaded[n])})" for n, w in sorted(by_amps.items())], 8)}. --width says otherwise')
     x1, y1, x2, y2 = board.outline() or (0, 0, 1e3, 1e3)
     cells = lambda s: (x2 - x1) * (y2 - y1) / s ** 2 * len(layers)
     step = next((s for s in STEPS if cells(s) <= CELLS), STEPS[-1])

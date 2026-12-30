@@ -66,7 +66,8 @@ What a board of 700 parts taught; each step kept saves a round:
 2. Pins that may be exchanged (a controller's, an FPGA's): now, not when lines stay open.
 3. Places that must stay free: rule areas on the board. `--keep-off` is forgotten by the next run.
 4. Wide supplies first and alone, vias at their usual price. What each carries stands in `PROJECT.power.toml` (kicad-physics skill, `kp power`): begin that file
-   with the schematic. `kc route` then spares the filled copper of these supplies by itself, tells a line too thin for its amps with the width to ask for, and names the
+   with the schematic. `kc route` then spares the filled copper of these supplies by itself, lays a supply without a zone as wide as its amps want, if a track so wide gets to
+   all its pads (`--width` goes before that), tells a line that is too thin for them, and names the
    `kp power` call that judges the plan, with the way back through ground, before it is applied. Without the file it knows of no current.
 5. Short analogue and sense lines, with nothing beside them.
 6. All signals together, the supplies spared: `--spare`.
