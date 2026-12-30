@@ -343,7 +343,10 @@ def steering():
         check(f'two fight for one gap: the search tells of it, and {first} gets it on a word', not code and 'has heard it' in heard and re.search(r'NO ROOM FOR ALL round \d+,\d+: A B', out)
               and re.search(rf'^open: {other} ', out, re.M) and not re.search(rf'^open: {first} ', out, re.M), heard + out)
         check('  the plan tells what was said, and the search ends when told to', f'STEERED while it searched: first {first}; keep 14,13,19,17; spare 5V=20; finish' in out and time.time() - began < 90, out)
-        ways = laid(board, re.search(r'^(/\S+)/plan\.png$', out, re.M)[1])
+        d = re.search(r'^(/\S+)/plan\.png$', out, re.M)[1]
+        said = board.py("\nimport glob\nfrom kicad_agent.steer import state\nfor f in glob.glob(sys.argv[1] + '/router*.log'): print(state(open(f).read()))", d)
+        check('  the progress tells how many lines are open once it betters what is laid', re.search(r'^bettering what is laid, 1 lines open as yet', said, re.M), said)
+        ways = laid(board, d)
         into = lambda net, x0, y0, x1, y1: [w for w in ways if w[0] == net and any(x0 < w[1] + (w[3] - w[1]) * k / 50 < x1 and y0 < w[2] + (w[4] - w[2]) * k / 50 < y1 for k in range(51))]
         check('  nothing in the place that was to be kept free, nor through the supply that was to be spared', not into('C', 14, 13, 19, 17) and not into('S', 13, 32, 20, 40), str(ways))
     board.kc('stop', '--discard')

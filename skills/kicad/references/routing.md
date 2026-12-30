@@ -95,6 +95,8 @@ Run `kc route` in the background and read its progress every half minute or so. 
 - `kc steer finish`: goes on to clearing up at once. The plan is whole, only with less search behind it.
 
 Several words go into one call, each in quotes. They are heard between two rounds, seconds on most boards. Once it says `bettering what is laid` only `finish` counts.
+How many nets are in conflict foretells little of the end: don't break off a run for that. `bettering what is laid, 47 lines open as yet` does: it seldom gets worse from there, and
+not much better. If that is more than your last plan left, `finish`, and change something before the next run.
 The plan tells what was said (`STEERED while it searched`). `--from` does not take words over: name them again as options.
 
 ## Parts with fine pitch first: `kc fanout`

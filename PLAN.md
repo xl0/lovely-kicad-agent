@@ -80,7 +80,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] `kc steer`: whether an agent really uses it well on a dense board
 - [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
 - [ ] PROJECT.power.toml: `kc route` lays supplies without a zone as wide as their amps want; vias side by side, and a width for each branch, are still to do
-- [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only; early word whether a run gets better than the last plan
+- [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only. (An early word whether a run beats the last plan: nets in conflict at half time are right in 66 % of pairs of
+      runs only; the lines open when it begins to better what is laid are, in 92 %, and are told)
 - [ ] `kc place --measure`: two parts that stand badly together, as only one is moved at a time; parts whose places depend on each other without a net that says so
 - [ ] Small: tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models; rows of labels on silkscreen
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside

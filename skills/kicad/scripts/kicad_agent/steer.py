@@ -97,7 +97,8 @@ def state(log):
     """What a router's log says, for who may help: where it stands, and where judgement is asked for"""
     rounds = re.findall(r'round (\d+): (\d+) nets in conflict', log)
     now = log.rpartition('\nnow:\n')[2] if '\nnow:\n' in log else ''
-    out = ['bettering what is laid' if '\nlegal: ' in log else f'round {rounds[-1][0]}, {rounds[-1][1]} nets still in conflict' if rounds else 'the first round']
+    legal = re.search(r'^legal: .*?(\d+) open', log, re.M)
+    out = [f'bettering what is laid, {legal[1]} lines open as yet' if legal else f'round {rounds[-1][0]}, {rounds[-1][1]} nets still in conflict' if rounds else 'the first round']
     if cuts := re.findall(r'^cuts: (.+)$', now, re.M):
         out.append(f'AS IT LOOKS NOW it cuts filled copper of others: {cuts[-1]} mm')
     fights = re.findall(r'^fight: (\S+) (\S+) (.+)$', now, re.M)
