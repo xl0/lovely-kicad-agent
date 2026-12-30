@@ -32,7 +32,7 @@ def said(d):
 
 def in_numbers(word, known, strict=True):
     """The router's lines for a word. strict: a net that this search does not have is a mistake, not one of another search"""
-    from .route import SPARED, box_of, matching, number_of
+    from .route import SPARED, box_of, dearer, matching
     what, _, of = word.strip().partition(' ')
     of = of.strip()
 
@@ -49,7 +49,7 @@ def in_numbers(word, known, strict=True):
         return [f'{what} {n}\n' for n in nets(of)]
     if what == 'spare' and of:
         name, equals, times = of.rpartition('=')
-        return [f'spare {n} {number_of(times, "spare") if equals else SPARED}\n' for n in nets(name if equals else of)]
+        return [f'spare {n} {dearer(times) if equals else SPARED}\n' for n in nets(name if equals else of)]
     if what == 'keep' and of:
         place, _, on = of.partition(':')
         x1, y1, x2, y2 = box_of(place, 'keep')

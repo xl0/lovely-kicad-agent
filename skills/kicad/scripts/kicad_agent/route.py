@@ -207,6 +207,13 @@ def number_of(value, what):
     return x
 
 
+def dearer(value):
+    """What --spare NET=... says"""
+    if (x := number_of(value, '--spare')) < 1:
+        raise Problem(f'--spare: {value} would draw tracks into that copper; 1 only tells of them, 4 is usual, 20 is strict')
+    return x
+
+
 def matching(patterns, every):
     """The names among `every` that the patterns mean, a pattern being all of a name or its last part. A name as it stands comes first: it may have [ ] in it"""
     out = set()
@@ -590,7 +597,7 @@ def lay_open(c, a, d):
     costly = {}  # {net: what a mm in its filled copper costs others}
     for t in a.spare:
         name, equals, times = t.rpartition('=')
-        costly |= dict.fromkeys(matching([name if equals else t], every), number_of(times, '--spare') if equals else SPARED)
+        costly |= dict.fromkeys(matching([name if equals else t], every), dearer(times) if equals else SPARED)
     if bare_ := sorted(n for n in costly if n not in {x for _, x in supplies} and not GROUND.search(n)):
         raise Problem(f'--spare {some(bare_)}: no filled copper of it on the board')
     widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(a.width, '--width') for n in matching([pattern], every)]
@@ -1161,6 +1168,9 @@ def lay_open(c, a, d):
     if own := [x for x in vias if x.net.name not in poured]:
         lines.append(f'{len(own)} vias in nets without a zone; ' + ('with the other lines as they lie, fewer would do in ' + some(
             [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie') + f'. {unasked} nets were not asked, the time was up' * bool(unasked))
+    if hopping := advice.hops(new, after.values(), names - poured):
+        lines.append('WIDE LINES THAT HOP over thin ones: ' + some([f'{n} ({w:g} mm): {k} vias in a row from {a[0]:.1f},{a[1]:.1f} to {b[0]:.1f},{b[1]:.1f}, {mm:.0f} mm of track' for n, w, k, a, b, mm in hopping], 6) +
+                     '. Lay such a line first and alone, or by hand, and the thin ones after it; or a higher --cost via')
     if small := [New(v, layers) for v in vias if (v.diameter - v.drill_diameter) / MM / 2 < PASTE]:  # the copper of the others keeps their hole off
         room = Room(api, [p.item for p in board.parts()])
         if near := [f'{v.net} at {v.line[0][0]:g},{v.line[0][1]:g} ({found[0][0]:.2g} mm from {found[0][1]})' for v in small if (found := room.beside_paste(v))]:

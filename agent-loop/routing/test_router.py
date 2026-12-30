@@ -123,16 +123,17 @@ def side_by_side():
     options = 'seconds=5', 'tidy=0', 'polish=0', 'gentle=1'
 
     def nearest(result):
-        """Between tracks of two nets, from edge to edge"""
-        places = [(w[1], tuple(float(a) + (float(b) - float(a)) * k / 60 for a, b in zip(w[4:6], w[6:8]))) for w in result if w[0] == 'track' for k in range(61)]
+        """Between tracks of two nets, from edge to edge; and which share of their length is nearer to one another than 0.6 mm"""
+        ends = [(w[1], tuple(map(float, w[4:6])), tuple(map(float, w[6:8]))) for w in result if w[0] == 'track']
+        places = [(n, tuple(x + (y - x) * k / many for x, y in zip(a, b))) for n, a, b in ends for many in [math.ceil(math.dist(a, b) / 0.05)] for k in range(many + 1)]  # a long piece counts for more
         near = [min(math.dist(p, q) for m, q in places if m != n) - 0.15 for n, p in places]
-        return min(near), sorted(near)[len(near) // 2]
+        return min(near), sum(x < 0.6 for x in near) / len(near)
     code, _, result, told = run([*fine, *nets, *body, *there, *ends, order(0)], *options)
     laid = {w[1] for w in result if w[0] == 'track'}
     check('a bundle round a corner: all of it on one layer', not code and len(laid) == 6 and not any(w[0] in ('via', 'open', 'aside') for w in result) and nearest(result)[0] > 0.149, (sorted(laid), nearest(result), told[-600:]))
     close = nearest(result)[1]
     code, _, result, _ = run([*fine, *nets, *body, *there, *ends, order(0.8)], *options)
-    check('  and apart where there is room', not code and len({w[1] for w in result if w[0] == 'track'}) == 6 and nearest(result)[1] > close + 0.1 and nearest(result)[0] > 0.149, (close, nearest(result)))
+    check('  and apart where there is room', not code and len({w[1] for w in result if w[0] == 'track'}) == 6 and nearest(result)[1] < 0.7 * close and nearest(result)[0] > 0.149, (close, nearest(result)))
     wall = ['obs 0 1 b 0 0 4 8 0 8.2 0 8.2 1.5 8 1.5', 'obs 0 1 b 0 0 4 8 2.5 8.2 2.5 8.2 20 8 20']  # room for three
     code, _, result, _ = run([*fine, *nets, *body, *there, *ends, *wall, order(0)], *options)
     laid, aside = {w[1] for w in result if w[0] == 'track'}, {w[1] for w in result if w[0] == 'aside'}

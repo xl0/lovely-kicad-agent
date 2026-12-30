@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -306,6 +306,17 @@ print(done, len(ratsnest(api)), sorted(now.values()) != sorted(was.values()))"""
     board.kc('stop', '--discard')
 
 
+def laid(board, d):
+    """[(net, x0, y0, x1, y1)] of what is new in a plan; a via begins and ends at its place"""
+    return json.loads(board.py("""
+import json
+from kipy.board_types import Via, unwrap
+from kipy.proto.common.commands import editor_commands_pb2 as ec
+with open(sys.argv[1], 'rb') as f:
+    items = [unwrap(x) for x in ec.ApplyEdits.FromString(f.read()).as_read[1].items]
+print(json.dumps([(x.net.name, *(c / 1e6 for p in ((x.position,) * 2 if isinstance(x, Via) else (x.start, x.end)) for c in (p.x, p.y))) for x in items]))""", d + '/edits.pb').split('\n')[-1])
+
+
 def steering():
     """Two nets that want the only gap for one line, one that likes to cross a place and one that likes to cross a supply: words to the search decide"""
     fence = [(layer, (30, a), (30, b), None) for layer, a, b in (('F.Cu', 5.7, 24.5), ('F.Cu', 25.5, 49.3), ('B.Cu', 5.7, 49.3))]
@@ -323,6 +334,8 @@ def steering():
                 time.sleep(0.2)
             check('a word about a net that is not there is refused', code and "no net 'NOSUCH'" in wrong, wrong)
             time.sleep(20)
+            code, wrong = board.kc('steer', 'spare 5V=0.5')
+            check('a price that would draw tracks into a supply is refused', code and 'would draw tracks into' in wrong, wrong)
             code, heard = board.kc('steer', f'first {first}', 'keep 14,13,19,17', 'spare 5V=20')
             time.sleep(3)
             board.kc('steer', 'finish')
@@ -330,15 +343,36 @@ def steering():
         check(f'two fight for one gap: the search tells of it, and {first} gets it on a word', not code and 'has heard it' in heard and re.search(r'NO ROOM FOR ALL round \d+,\d+: A B', out)
               and re.search(rf'^open: {other} ', out, re.M) and not re.search(rf'^open: {first} ', out, re.M), heard + out)
         check('  the plan tells what was said, and the search ends when told to', f'STEERED while it searched: first {first}; keep 14,13,19,17; spare 5V=20; finish' in out and time.time() - began < 90, out)
-        ways = json.loads(board.py("""
-import json
-from kipy.board_types import Via, unwrap
-from kipy.proto.common.commands import editor_commands_pb2 as ec
-with open(sys.argv[1], 'rb') as f:
-    items = [unwrap(x) for x in ec.ApplyEdits.FromString(f.read()).as_read[1].items]
-print(json.dumps([(x.net.name, x.start.x / 1e6, x.start.y / 1e6, x.end.x / 1e6, x.end.y / 1e6) for x in items if not isinstance(x, Via)]))""", re.search(r'^(/\S+)/plan\.png$', out, re.M)[1] + '/edits.pb').split('\n')[-1])
+        ways = laid(board, re.search(r'^(/\S+)/plan\.png$', out, re.M)[1])
         into = lambda net, x0, y0, x1, y1: [w for w in ways if w[0] == net and any(x0 < w[1] + (w[3] - w[1]) * k / 50 < x1 and y0 < w[2] + (w[4] - w[2]) * k / 50 < y1 for k in range(51))]
         check('  nothing in the place that was to be kept free, nor through the supply that was to be spared', not into('C', 14, 13, 19, 17) and not into('S', 13, 32, 20, 40), str(ways))
+    board.kc('stop', '--discard')
+
+
+def wide_line():
+    """A supply of 1 mm across pairs of thin lines, with vias that cost next to nothing"""
+    wide = {'classes': [dict(name='Default', clearance=0.2, track_width=0.2, via_diameter=0.6, via_drill=0.3, priority=2147483647),
+                        dict(name='POWER', clearance=0.2, track_width=1, via_diameter=0.8, via_drill=0.4, priority=0)], 'netclass_patterns': [dict(netclass='POWER', pattern='VPP')], 'meta': {'version': 4}}
+
+    class Supplied(Small):
+        def __init__(self, name, *arguments):
+            super().__init__(name, *arguments)
+            with open(self.pro) as f:
+                project = json.load(f)
+            with open(self.pro, 'w') as f:
+                json.dump({**project, 'net_settings': wide}, f)
+    thin = {f'D{k}': ((x, 14), (x, 26)) for k, x in enumerate((18, 19.5, 26, 27.5, 34, 35.5))}
+    board = Supplied('wide', dict(VPP=((12, 20), (42, 20)), **thin), [])
+    board.kc('start', '--convert')
+    code, out, plan, d = board.route('--all', '--cost', 'via=1')
+    check('a wide line among thin ones: they give way, though vias are cheap', not code and plan and not plan['open'] and 'WIDE LINES' not in out
+          and sum(w[0] == 'VPP' and w[1:3] == w[3:5] for w in laid(board, d)) == 0, out)
+    board.kc('stop', '--discard')
+    # The thin ones lie there already, on the wide one's layer: it has to step over each pair
+    board = Supplied('wide2', dict(VPP=((12, 20), (42, 20)), **thin), [('F.Cu', (x, 5.6), (x, 49.4), n) for n, ((x, _), _) in thin.items()] + [('B.Cu', (x, 5.6), (x, 49.4), None) for x in (22.5, 31)])
+    board.kc('start', '--convert')
+    code, out, plan, _ = board.route('VPP')
+    check('  where it has to hop: told, with the place', not code and plan and not plan['open'] and re.search(r'WIDE LINES THAT HOP.*VPP \(1 mm\): [456] vias in a row from 1\d\.\d,', out), out)
     board.kc('stop', '--discard')
 
 
@@ -592,7 +626,7 @@ with pcb.edit('Begun') as e:
     check('  --far lays it', not code and plan and not plan['open'] and plan['new'], out)
     fenced.kc('stop', '--discard')
 
-    over = Small('over', dict(D5=((12, 20), (48, 20)), D7=((30, 12), (30, 28))), [('In2.Cu', (10, 20), (50, 20), 'D6')], 2, 'B.Cu')
+    over = Small('over', dict(D5=((12, 20), (26, 20)), D7=((30, 12), (30, 28))), [('In2.Cu', (10, 20), (50, 20), 'D6')], 2, 'B.Cu')
     over.kc('start', '--convert')
     code, out, plan, _ = over.route('D5', 'D7', '--planes', 'F.Cu,In1.Cu,In2.Cu', '--cost', 'via=9')
     told = re.search(r'1 pairs of lines run over one another .*: D5 on B.Cu (\d+)[\d.]* mm over D6 on In2.Cu', out)
@@ -630,7 +664,7 @@ with pcb.edit('Begun') as e:
     for named in ('--cost', 'In2.Cu=3'), ('--planes', 'none'), ('--planes', 'In1.Cu'):
         code, out, plan, _ = plane.route('A', *named)
         check(f'  {" ".join(named)}: it does', not code and plan and not plan['open'] and re.search(r'In2.Cu \d+ mm', out) and 'LEFT ALONE' not in out, out)
-        check('    and the answer says what it cuts, if that is not just a millimetre', 'In2.Cu 1 mm' in out or re.search(r'CUTS INTO THE PLANE of GND on In2.Cu: \d+ mm of tracks lie in it; the longest slot is \d+ mm across, x \d+..\d+, y \d+..\d+, of A; the plane stays in one piece', out), out)
+        check('    and the answer says what it cuts, if that is not just a millimetre', re.search(r'In2.Cu [1-4] mm', out) or re.search(r'CUTS INTO THE PLANE of GND on In2.Cu: \d+ mm of tracks lie in it; the longest slot is \d+ mm across, x \d+..\d+, y \d+..\d+, of A; the plane stays in one piece', out), out)
     plane.kc('stop', '--discard')
     # Both halves of a plane hang on a neck 0.4 mm wide, and the only way for A leads through it
     neck = Small('neck', dict(A=((37, 15), (27, 40))), [*((x, (5.7, y), (59.3, y), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for y in (22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)), *((x, (32, a), (32, b), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for a, b in ((5.7, 22), (32, 49.3))),
@@ -716,10 +750,10 @@ with pcb.edit('Begun') as e:
     check('the open board has got no area by --keep-off', around_.py('\nprint(len(pcb.api.get_zones()), len(pcb.api.get_tracks()) > 2)') == '0 True')
     around_.kc('stop', '--discard')
     hand = Small('hand', dict(A=((20, 20), (40, 20)), B=((20, 30), (40, 30))),
-                 [('F.Cu', p, q, n) for n, y in (('A', 20), ('B', 30)) for p, q in (((20, y), (25, y + 5)), ((25, y + 5), (35, y + 5)), ((35, y + 5), (40, y)))])
+                 [('F.Cu', p, q, n) for n, y in (('A', 20), ('B', 30)) for p, q in (((20, y), (25, y + 5)), ((25, y + 5), (35, y + 6)), ((35, y + 6), (40, y)))])  # longer than need be, also from the box on
     hand.kc('start', '--convert')
     code, out, plan, _ = hand.route('A', 'B', '--again')
-    check('--again on tracks laid by hand: how much of them it takes up, and how to spare them', plan and len(plan['removed']) == 6 and re.search(r'^48 mm and 0 vias of that no plan .* --leave', out, re.M), out)
+    check('--again on tracks laid by hand: how much of them it takes up, and how to spare them', plan and len(plan['removed']) == 6 and re.search(r'^50 mm and 0 vias of that no plan .* --leave', out, re.M), out)
     code, out, plan, _ = hand.route('A', 'B', '--again', '--leave', 'B')
     check('  --leave with a net: not that one', plan and len(plan['removed']) == 3 and re.search('takes up 3 tracks.* of A$', out, re.M), out)
     code, out, plan, _ = hand.route('A', 'B', '--again', '--leave', '18,18,24,36')

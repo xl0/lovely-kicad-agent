@@ -79,6 +79,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] `kc steer`: a small picture of the place that is fought for; whether an agent really uses it well on a dense board
+- [ ] `kc widen` (user's idea): after routing, tracks slide apart where there is room and get wider
+- [ ] `/ide`: area, places and a picture of the selection go with it by themselves (user's idea)
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)

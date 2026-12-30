@@ -1,5 +1,6 @@
 """What a person should know of a plan of `kc route` besides its lines: what it does to planes, and on which part its open lines hang."""
 import collections
+import heapq
 import math
 
 from kipy.board_types import Via
@@ -14,6 +15,7 @@ MM = 1e6
 CUT = 5  # mm of others' tracks in a supply's filled copper: less is not worth a word
 SLOT = 5  # mm: shorter ones in a plane are not worth a word
 MANY = 3  # open or long lines on one part, and half of all
+HOP = 15  # mm of track between two vias of a line that steps over others, and back again
 ROUND, FARTHER = 3, 20  # times the straight way and mm more than it: a long way round
 
 
@@ -96,6 +98,54 @@ def slots(before, after, tracks):
             out.append(f'CUTS INTO THE PLANE of {short(net)} on {layer_name(layer)}: {length:.0f} mm of tracks lie in it; the longest slot is {across:.0f} mm across, x {a}..{c}, y {b}..{d}, of '
                        f'{some(sorted(map(short, whose)), 6)}; ' + (f'the plane falls into {pieces[1]} pieces, {pieces[0]} before' if pieces[1] > pieces[0] else 'the plane stays in one piece' if pieces[1] == 1 else
                                                                  f'the plane stays in {pieces[1]} pieces') + '. What runs over the slot on the next layer has no return under it there')
+    return out
+
+
+def hops(new, items, planned):
+    """[(net, mm wide, vias, from, to, mm of track between)] of new lines at least twice as wide as those of most nets on the board (items) that change layers three times or more
+    within HOP mm a time: it steps over thin ones that could go round it"""
+    width = {}
+    for x in items:
+        if not isinstance(x, Via) and x.net.name:
+            width[x.net.name] = max(width.get(x.net.name, 0), x.width / MM)
+    usual = sorted(width.values())[len(width) // 2] if width else 0
+    out = []
+    for n in sorted({x.net.name for x in new} & planned):
+        if width.get(n, 0) < 2 * usual:
+            continue
+        next_to, vias = collections.defaultdict(list), {}
+        for x in new:
+            if x.net.name == n:
+                if isinstance(x, Via):
+                    vias[x.position.x, x.position.y] = []
+                else:
+                    a, b = ((p.x, p.y) for p in (x.start, x.end))
+                    next_to[a].append((b, x.length() / MM))
+                    next_to[b].append((a, x.length() / MM))
+        for v in vias:  # the vias that a track of at most HOP mm leads to, past no other
+            queue, been = [(0, v)], {v}
+            while queue:
+                far, p = heapq.heappop(queue)
+                if p in vias and p != v:
+                    vias[v].append((far, p))
+                    continue
+                for q, mm in next_to[p]:
+                    if q not in been and far + mm <= HOP:
+                        been.add(q)
+                        heapq.heappush(queue, (far + mm, q))
+        rows, left = [], set(vias)
+        while left:
+            row, todo = [], [left.pop()]
+            while todo:
+                v = todo.pop()
+                row.append(v)
+                todo += [q for _, q in vias[v] if q in left]
+                left -= {q for _, q in vias[v]}
+            rows.append(row)
+        for row in rows:
+            if len(row) > 2:
+                a, b = max(((p, q) for p in row for q in row), key=lambda x: math.dist(*x))
+                out.append((n, width[n], len(row), *(tuple(c / MM for c in p) for p in sorted((a, b))), sum(far for v in row for far, _ in vias[v]) / 2))
     return out
 
 

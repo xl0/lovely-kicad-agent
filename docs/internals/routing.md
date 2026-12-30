@@ -22,7 +22,9 @@ take the room and don't know that others needed it more.
 **The map.** The board becomes a grid of 0.05 mm, or 0.1 mm if that would be over 3 million cells. For each net class and layer there is a map: may the *middle* of such a track be in this cell? All clearances are worked into the maps
 beforehand, so the search only asks one cell. Custom rules that hold in regions have maps of their own.
 
-**One net** is laid by A\* over (x, y, layer), from what is joined already to the nearest pad that is not, until all are. A step costs its length times the layer's cost, and on top:
+**One net** is laid by A\* over (x, y, layer), from what is joined already to the nearest pad that is not, until all are. How far it still is, it
+asks a second search over blocks of 4 x 4 cells that comes from the goal and sees walls, prices and vias: so it looks at some 20 000 cells and blocks for a line, not at 270 000. In the rounds
+it trusts that a little more than it should (`greed`), later it doesn't. A step costs its length times the layer's cost, and on top:
 
 | Term | Default | Purpose |
 |---|---|---|
@@ -30,10 +32,12 @@ beforehand, so the search only asks one cell. Custom rules that hold in regions 
 | layer cost | 1; from `--cost` | the agent's say: B.Cu=2 means "only if it saves half the way" |
 | `via` | 4 mm of track | later, in the last stages, 4 times that |
 | bends | 0.15 for 45°, 4 times that for 90° | sharper ones are not allowed |
+| **width** | a via costs up to 4 times as much for a net at least twice as wide as most; it is laid first | a line that carries current should not hop over thin ones |
 | **history** | +2 for each round in which the cell was contested | the memory: such a place stays dear even when free again |
 | **presence** | nets that are there now × `pres`, from 0.1, × 1.5 a round, up to 4 | the pressure: at first nearly free, in the end nearly a wall |
 
-**A round** takes up each net that overlaps another and lays it again at the new prices, in random order. From 40 nets in conflict on, several are laid at once; they don't see each other, and the next round sorts that out.
+**A round** takes up each net that overlaps another and lays it again at the new prices, in random order; its lines that nobody contests stay. From 40 nets in conflict on, several are laid at once; they don't see each other, and the next
+round sorts that out. Who is at work beside whom is then a matter of time: only with one thread does a seed give the same result again.
 
 This is one search from the run below, all 151 nets at once. Orange: contested. The dumps were made by [`agent-loop/routing/film.py`](../../agent-loop/routing/film.py), which builds a copy of the router that writes its state down:
 

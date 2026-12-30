@@ -27,7 +27,7 @@ ROUTER = [('// Lines side by side from one row of pads to another, in this order
     ofstream o( "film-" + name );
     for( auto& n : nets ) if( n.pours.empty() ) for( auto& p : n.paths )
     {
-        for( Cell s : p.states ) { Cell q = s % NXY; int L = s / NXY; o << cx( q % NX ) << "," << cy( q / NX ) << "," << L << "," << ( layerRoutable[L] && occ[trackMap( n.cls, L )][q] > 1 ) << " "; }
+        for( Cell s : p.states ) { Cell q = s % NXY; int L = s / NXY; o << cx( q % NX ) << "," << cy( q / NX ) << "," << L << "," << ( layerRoutable[L] && taken( trackMap( n.cls, L ), q ) > 1 ) << " "; }
         o << "\\n";
     }
 }
