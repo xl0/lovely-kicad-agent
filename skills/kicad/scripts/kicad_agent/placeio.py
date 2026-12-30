@@ -205,24 +205,29 @@ def depth(p, k):
     return min(from_segment(at, a, b) for a, b in zip(room, room[1:] + room[:1])) if inside else 0
 
 
-def roles(parts, planes, asked, lying=frozenset(), fetch=()):
-    """What has to be near what, from the netlist: [(weight, part, pad, part, pad)] by their places in the lists, and {part: Role}. asked:
-    {reference: a pad or part} to go by instead. lying: places in the list of those that lie on the board: somebody meant them so.
-    fetch: references of parts to which all that belongs is to be brought, from wherever it lies"""
+def supplies(parts, planes):
+    """({net: [(part, pad)]}, names of the grounds, of the supplies) by the names of nets, the pins of chips and the capacitors on them"""
     of_net = collections.defaultdict(list)
     for i, p in enumerate(parts):
         for k, net in enumerate(p.nets):
             if net:
                 of_net[net].append((i, k))
+    fed = lambda q: q.proto.symbol_pin.type in (POWER_IN, POWER_OUT) or SUPPLIES.fullmatch((q.proto.symbol_pin.name or '').upper())
+    ground = {n for n in of_net if GROUND.search(n)}
+    return of_net, ground, {n for n, pads in of_net.items() if n not in ground and (n in planes or any(fed(parts[i].pads[k]) for i, k in pads if is_chip(parts[i])) or SUPPLY.match(n)
+                                                                                 or sum(parts[i].is_c and bool(set(parts[i].nets) & ground) for i, _ in pads) > 1)}
+
+
+def roles(parts, planes, asked, lying=frozenset(), fetch=()):
+    """What has to be near what, from the netlist: [(weight, part, pad, part, pad)] by their places in the lists, and {part: Role}. asked:
+    {reference: a pad or part} to go by instead. lying: places in the list of those that lie on the board: somebody meant them so.
+    fetch: references of parts to which all that belongs is to be brought, from wherever it lies"""
+    of_net, ground, supply = supplies(parts, planes)
     kind = lambda i, k: parts[i].pads[k].proto.symbol_pin.type
     pin = lambda i, k: (parts[i].pads[k].proto.symbol_pin.name or '').upper()
     crystal, connector = (lambda i: is_crystal(parts[i])), (lambda i: is_connector(parts[i]))
     chip = lambda i: is_chip(parts[i])
     quartz = lambda i: parts[i].letters in ('Y', 'XT') or bool(re.search('crystal|resonator', parts[i].name, re.I))
-    ground = {n for n in of_net if GROUND.search(n)}
-    supply = {n for n, pads in of_net.items() if n not in ground and (n in planes or any(kind(i, k) in (POWER_IN, POWER_OUT) or SUPPLIES.fullmatch(pin(i, k)) for i, k in pads if chip(i))
-                                                                    or SUPPLY.match(n)
-                                                                    or sum(parts[i].is_c and bool(set(parts[i].nets) & ground) for i, _ in pads) > 1)}
     sheet = functools.cache(lambda i: tuple(x.value for x in parts[i].item.proto.symbol_path.path)[:-1])  # a message of all of the part each time
     large = lambda i: (farads(parts[i].value) or 0) >= LARGE or bool(parts[i].body) and size(parts[i].body) > LARGE_BODY
     # What a net comes from: outputs of regulators, coils of those that switch, else a plug

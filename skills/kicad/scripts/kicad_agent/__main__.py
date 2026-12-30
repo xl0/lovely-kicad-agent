@@ -170,6 +170,9 @@ command('place', 'plan places for parts: roles from the netlist, routed as a pro
         ('--follow', {**FLAG, 'help': 'with --steps: their view goes along'}),
         ('--back', {'metavar': 'N', 'help': 'the reverse of --apply N, also without a window, where there is no undo: parts, texts, and the tracks it took up'}),
         ('--show', {'metavar': 'N', 'help': 'the places of this plan as text: from, to, and what for'}),
+        ('--measure', {**FLAG, 'help': 'the placement as it lies, in seconds: length of the lines, crossings, and which parts would shorten them most elsewhere; --fix: those that have to stay. Changes nothing'}),
+        ('--where', {'metavar': 'PART', 'help': 'free places for this part with what belongs to it, by the length of its lines, to choose from. Changes nothing'}),
+        ('--picture', {**FLAG, 'help': 'with --where: a picture with the places numbered'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
 command('steer', 'a word to a `kc route` that is searching, heard between two of its rounds', ('words', {'nargs': '+', 'metavar': 'WORD', 'help': steer.HOW}),
         ('--plan', {'metavar': 'N', 'help': 'which, if several are at work'}))
@@ -387,7 +390,10 @@ def run(a):
         print('\n'.join(steer.steer(s, a.words, a.plan)))
     elif a.command == 'place':
         from . import place, route
-        if a.drop:
+        if a.measure or a.where:
+            from . import where
+            print('\n'.join(where.measure(s.pcb, a.fix) if a.measure else where.offered(s, a.where, a.picture)))
+        elif a.drop:
             route.dropped(s.project, a.drop, place.ROOT)
         elif a.apply:
             return 0 if place.apply(s, a.apply, a.but, pause=a.steps, view=a.follow) else 1

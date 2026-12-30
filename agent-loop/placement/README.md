@@ -20,6 +20,8 @@ A board like none of the demos, many parts at fixed places and odd angles round 
 
     $P agent-loop/placement/blind.py PLAN_DIR OUT [PERSON.json]              # two neutral pictures of a plan, for a judge who is not to know which is which
 
+    $P agent-loop/placement/bench_where.py ask|names|route ...               # `kc place --measure` and `--where`: is a part found that was put to a bad place, what does the router say
+
 `tries` in a plan's directory says how each try was routed. A judge without a stake finds what no number shows: give a fresh agent the pictures of
 `blind.py`, several boards at once, A and B by chance, and ask which it would take and why.
 
@@ -102,6 +104,25 @@ The same boards from nothing, small parts beside the board (complex: chips too),
 So it routes, and nobody would take it over the work of somebody who knows the board. What the judges named: lights away from their labels, power parts out of their chain,
 crystals and what belongs to a plug put where there was room, no order that the eye finds. `synth.py`, 388 parts, 90 s: fixed angles 0/14442/897, `--turn` by 90 degrees 0/14236/911,
 by 45 1/14824/928.
+
+## `kc place --measure` and `--where`
+
+`bench_where.py ask`, seven demos: one part at a time, with its small ones, put to a random free place where the lines are longer by 1.5 % of all or more. "First": in its own list, chips or plugs.
+
+| moved | named | first | among three | its old place offered, or one as good |
+|---|---|---|---|---|
+| 100 chips | 96 | 90 | 96 | 100 |
+| 46 plugs and modules | 42 | 9 | 34 | 43 |
+
+Of both lists together only 56 of the 146 came first: finished boards have plugs that stand far from their chips for the case's sake, and these are named too, as the netlist can't tell. On the demos
+as they are three chips are named, on two boards, and nine plugs, on four; on vme-wren and video nothing.
+
+`bench_where.py route`, 40 to 90 s of the router, three seeds, all lines laid from nothing:
+
+- Put to a bad place and from there to the first place offered: 17 of 18 times shorter tracks, by 2 to 7 %; fewer open lines 6 times, by up to 13, more twice, by about one.
+- What is named or offered on the demos as they are, moved: 13 of 14 shorter, by up to 11 % (J503 of cm5_minima). So the names are right for the lines, whatever else speaks for the old place.
+- A mm of half perimeter is a mm of track (0.95 to 1.1 laid). **Open lines it does not foretell**: they stay within the router's noise mostly; on cm5_minima a chip whose lines were only 51 mm longer
+  left 19 open instead of 6.
 
 What a judge without a stake found and no number had shown:
 

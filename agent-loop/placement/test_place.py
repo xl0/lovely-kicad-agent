@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|crystal|straps|sensors|plans|person|boards|steps|window|hold|copper|shorted|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|crystal|straps|sensors|plans|person|boards|steps|window|hold|copper|shorted|where|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'where', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -664,6 +664,43 @@ def shorted():
     check('no room for it round there: said too', not code and re.search(r'^plan \d+: J502 LIES ON COPPER .*NO FREE PLACE FOUND', out) and 'NOTHING TO GAIN' not in out, out)
 
 
+def where():
+    """--measure and --where: a part that stands badly is named, its old place offered, the lengths told are those that come true, and nothing changes by asking"""
+    cm5 = Project('cm5_minima')
+    cm5.kc('start', '--convert')
+    mm = lambda out: float(re.search(r' lines, (\d+) mm', out.split('\n')[0])[1])
+    go = lambda at: cm5.py(f"\nfrom kicad_agent.where import go\ngo(pcb, 'D402', {at})")
+    was, (code, out) = cm5.state(), cm5.kc('place', '--measure')
+    check('a board that somebody placed well: no chip stands badly', not code and 'STANDS BADLY' not in out, out)
+    check('a plug that would gain is told apart, as the person decides', re.search(r'BOUND(.*\n)+  J503 \(a plug or module\): 7 lines', out), out)
+    code, told = cm5.kc('place', '--measure', '--fix', 'J503')
+    check('--fix: it is to stay', not code and 'J503 (to stay)' in told, told)
+    go('122, 43, 90')
+    code, out = cm5.kc('place', '--measure')
+    check('moved away: named first', not code and re.search(r'STANDS BADLY.*\n  D402: ', out), out)
+    before, (code, out) = cm5.state(), cm5.kc('place', '--where', 'D402')
+    offers = [(float(a), float(b), int(turn or 0), float(c), what) for a, b, turn, c, what in re.findall(r'^  \d\. ([\d.]+),([\d.]+)(?: turned by (\d+))?, beside \w+: (\d+) mm (.*)', out, re.M)]
+    old = was['parts']['D402'][:2]
+    check('three places and more, the shortest lines first, none near another', not code and len(offers) > 2 and offers == sorted(offers, key=lambda x: x[3]) and all(math.dist(p[:2], q[:2]) >= 8 for p in offers for q in offers if p != q), out)
+    check('one is where it stood', any(math.dist(p[:2], old) < 3 for p in offers), f'{old}\n{out}')
+    check('asking changes nothing', cm5.state() == before)
+    x, y, turn, long_, _ = next(p for p in offers if 'give way' not in p[4])
+    said = go(f'{x}, {y}, {(90 + turn) % 360}')
+    code, out = cm5.kc('place', '--where', 'D402')
+    check('put there its lines are as long as was told, and it lies on no other part', not code and abs(mm(out) - long_) <= 1 and 'overlap' not in said, f'{said}\n{out}')
+    code, out = cm5.kc('place', '--where', 'J701')
+    places = re.findall(r'^  \d\. ([\d.]+),([\d.]+)', out, re.M)
+    x, y, *_ = was['parts']['J701']
+    check('a plug at the upper edge: along the edge only, as far out as it was', not code and 'stands at the edge' in out and any(abs(float(q) - y) < 0.01 for _, q in places), out)
+    cm5.edit("p = pcb.part('D402').item; p.locked = True; e.update(p)")
+    check('locked: said', 'D402 is locked' in cm5.kc('place', '--where', 'D402')[1])
+    code, out = cm5.kc('place', '--where', 'C503')
+    check('a part without a line but supplies: says so', code and 'nothing here says where' in out, out)
+    code, out = cm5.kc('place', '--where', 'J503', '--picture')
+    picture = re.search(r'^(/.*/where\.png)$', out, re.M)
+    check('a picture on request', not code and picture and os.path.getsize(picture[1]) > 20000, out)
+
+
 def ends():
     """What `kc place` and `kc route` start goes with them, however they end; also the KiCad that a copy is open in"""
     def below(pid):
@@ -740,7 +777,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, ends, bed):
+    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, where, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

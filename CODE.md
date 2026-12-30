@@ -219,6 +219,10 @@
     What lies on a part's own place is forgiven when places are mended, as somebody put it there; not what KiCad's check calls an error of its copper with that of others
     (`shorts`, `leave` in the placer's text): such a part leaves whatever its lines gain. Places that no try betters are not routed again, and not drawn.
     Ground that tracks to come need (before edges of dense chips, on the way of pairs) costs parts: `placeio.dear_ground`, worked out with all of the board there.
+  - `where.py` (`kc place --measure`, `--where PART`): no search and no copy, it reads the open board through `placeio.placement` (the placer's text). `Lie`: the parts on a raster, a
+    big number of bits for each row, so that all free places of a shape come from a few shifts. The half perimeters of a group's lines are a term in x plus one in y, both convex
+    (`best`): the best free place of each row is beside the lowest column. What stands at the edge has its places along the edge only (`edge`, `ways`). What no longer fits when moved
+    as it lies is asked for again with less: `Place.how`. Bound parts and plugs are told apart from chips, never left out (`badly`).
   - `stepwise.py` (`kc place --apply N --steps`): the groups of a plan (`place.belonging`, by roles), their order, and the watch for what the person does between two of
     them. `back.json` in the plan's folder holds what takes back each step taken; what is left is worked out from it and the board (`place.rest`), nothing else is kept.
   - `children.py`: programs that `kc` starts for itself (placer, router, a copy's KiCad) are started by `start`, and run inside `end_with_us`: they end with it,

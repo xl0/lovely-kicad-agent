@@ -61,8 +61,8 @@ The answer names them, also if lines stay open for it. A track in a plane cuts t
 
 What a board of 700 parts taught; each step kept saves a round:
 
-1. Place what carries current and the plugs first. Before anything is routed, measure: straight lines that cross and their length, as `kc place` tells them. A plug far from its
-   chip shows there in a minute, and in the router after twenty.
+1. Place what carries current and the plugs first. Before anything is routed, `kc place --measure` ([placing.md](placing.md)):
+   a plug far from its chip shows there in seconds, and in the router after twenty minutes. `kc place --where J5` has places for it.
 2. Pins that may be exchanged (a controller's, an FPGA's): now, not when lines stay open.
 3. Places that must stay free: rule areas on the board. `--keep-off` is forgotten by the next run.
 4. Wide supplies first and alone, vias at their usual price. What each carries stands in `PROJECT.power.toml` (kicad-physics skill, `kp power`): begin that file

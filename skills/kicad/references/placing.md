@@ -35,6 +35,17 @@ Locked parts, parts in a group and what `--fix` names stay, and lights that lie 
 No part changes its side.
 Connectors, modules with an antenna, lights and switches are for the case and the hand: place them with the person first.
 
+**Before you route a dense board: does a part stand badly for its lines?** Seconds, on the open board, and nothing is changed:
+
+    kc place --measure                    # length and crossings of all lines, and which chips and plugs would shorten them most if they alone stood elsewhere, with their small parts
+    kc place --measure --fix J503 'P1*'   # these have to stay: told as such
+    kc place --where J5                   # up to six places for it that really differ, the shortest lines first, and how to put it there. `--picture`: the places numbered
+
+Half perimeters, supplies and ground left out. `STANDS BADLY` are chips: look at `--where`, and move them if nothing speaks against it. `BOUND, or a plug` is the person's decision, for the case, the
+cable or a module that sits on two connectors, but tell them: that is where most is to be gained, and after routing it is too late. A plug at the edge is looked for along the edge only. A finished board has
+such plugs too, so a name there is a question, not a fault. What it doesn't know: loops, heat, noise, height, tracks that lie there. A mm less there is a mm less track, but whether lines stay
+open it does not foretell: that says only `kc route`.
+
 **A board of nothing yet** goes better in two passes, as a person does it: `kc place 'U*' 'Q*'`, look and `--apply`, then the small parts. Leave these beside the
 board meanwhile: where a chip's line goes on through a resistor that isn't placed yet, what lies behind it draws the chip too (`lines go on through R9 R10`). Of three
 boards two routed better so, the crowded one with a third fewer lines open and a fifth fewer vias; a sparse one of two equal channels was better all at once.
