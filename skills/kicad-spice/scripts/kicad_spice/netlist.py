@@ -87,6 +87,8 @@ def read(text):
                 faults += [f'line {i}: {f}' for f in misread(part, kind)]
         if kind in 'rcl' and len(words) > 4 and NUMBER.match(words[3]) and re.fullmatch(r'[a-zµ]+', words[4], re.I) and words[4].lower() in (*SCALE, 'ohm', 'f', 'h', 'uf', 'nf', 'pf', 'uh', 'nh', 'mh'):
             faults.append(f'line {i}: a blank between number and unit: "{words[3]} {words[4]}"')
+        if kind == 'c' and re.search(r'(?i)\bq\s*=', line) and re.search(r'(?i)\bic\s*=', line):
+            faults.append(f'line {i}: ngspice passes over IC= at a capacitor with Q=. Write .ic v({words[1]})=... in a line of its own')
         if kind == 'b' and re.search(r'[/-]\s*\{[^{}]*[-+*/][^{}]*\}', line):
             faults.append(f'line {i}: ngspice pastes the text in {{ }} as it stands, so a/{{b*c}} becomes a/b*c. Write a/({{b*c}})')
     if places and not {'0', 'gnd'} & set(places):

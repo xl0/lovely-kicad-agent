@@ -125,6 +125,11 @@ def misread():
 
 
 def scripts():
+    text = '* t\n.param tau=1m tend={5*tau}\nV1 a 0 1\nR1 a b 1k\nC1 b 0 1u IC=0\n.tran {tau/100} {tend} uic\n*must v(b) > 0.99 from 4.9m : charged\n*vary R1 1% : as bought\n'
+    code, out = ks('run', '-', text=text)
+    check('.tran with parameters, words after a tolerance', code == 0 and '993.3m' in out and 'to 5m' in out, out)
+    code, out = ks('run', '-', text=text.replace('1u IC=0', "Q='1u*V(b)' IC=0"))
+    check('IC= at a capacitor with Q=: refused, with what to write', code == 1 and '.ic v(b)=' in out, out)
     code, out = ks('run', '-', text='* t\n.control\nset controlswait\ntran 10u 1m\nmeas tran top MAX v(a)\nfourier 1k v(a)\nplot v(a)\n.endc\nV1 a 0 SIN(0 1 1k)\nR1 a 0 1')
     check('a .control block: its analysis and its .meas are run, the rest is told', code == 0 and 'top = 1' in out and 'LEFT OUT: fourier' in out, out)
 

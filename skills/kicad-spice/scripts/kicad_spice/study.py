@@ -16,8 +16,8 @@ from .engine import run
 from .netlist import NUMBER, Wrong, read, replaced, value, value_of
 
 MUST = re.compile(r'\*must\s+(.+?)\s*(<=|>=|<|>)\s*(\S+)(?:\s+from\s+(\S+))?(?:\s+to\s+(\S+))?\s*(?::\s*(.*))?$', re.I)
-VARY = re.compile(r'\*vary\s+(\S+)\s+(\S+)\s*$', re.I)
-TRY = re.compile(r'\*try\s+(\S+)\s+(.+)$', re.I)
+VARY = re.compile(r'\*vary\s+(\S+)\s+([^\s:]+)\s*(?::.*)?$', re.I)
+TRY = re.compile(r'\*try\s+(\S+)\s+([^:]+?)\s*(?::.*)?$', re.I)
 OVER = re.compile(r'(avg|rms|integral)\((.*)\)$', re.I)
 CLOSE = 0.01   # a vector is sure if a finer run differs by no more, as a share of its swing
 CORNERS = 6    # up to so many tolerances all corners are run
@@ -55,6 +55,24 @@ def cases(text):
     return musts, vary, tries
 
 
+def number_in(text, word):
+    """4u, {tend} or {2*tend}: with the .param lines of the text. None if it is no number"""
+    if not re.fullmatch(r'\{.*\}', word):
+        return value(word)
+    left = word[1:-1]
+    for _ in range(9):  # one parameter may name another
+        names = [m for m in re.findall(r'(?<![\w.])[a-z_]\w*', left, re.I)]
+        if not names:
+            break
+        for n in set(names):
+            if not (m := re.search(rf'(?im)^\.param\b.*?\b{re.escape(n)}\s*=\s*(\{{[^}}]*\}}|\S+)', text)):
+                return None
+            of = value(m[1])
+            left = re.sub(rf'(?<![\w.]){re.escape(n)}\b', f'({m[1].strip("{}") if of is None else repr(of)})', left)
+    left = re.sub(r'(?<![\w.])[\d.]+(?:e[+-]?\d+)?[a-z]*', lambda m: repr(value(m[0])) if value(m[0]) is not None else 'x', left, flags=re.I)
+    return float(eval(left, {'__builtins__': {}})) if re.fullmatch(r'[\d.e+\-*/() ]+', left) else None
+
+
 def finer(text, by):
     """The same with steps at most span / (1000 * by), or a given limit / by, and tighter tolerances"""
     out = []
@@ -62,7 +80,7 @@ def finer(text, by):
         w = line.split()
         if w and w[0].lower() == '.tran':
             uic = [x for x in w if x.lower() == 'uic']
-            n = [value(x) for x in w[1:] if x.lower() != 'uic']
+            n = [number_in(text, x) for x in w[1:] if x.lower() != 'uic']
             if len(n) < 2 or None in n:
                 raise Wrong(f'not understood: {line}\n    .tran STEP END [BEGIN [LONGEST STEP]] [uic]')
             n += [0.0] * (3 - len(n))

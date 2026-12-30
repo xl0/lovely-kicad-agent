@@ -51,6 +51,7 @@ a circuit without a title loses its first part. `ks` refuses each and says what 
 
 - "has no way for direct current": 1G to ground, or `.ic v(x)=...` with `uic`.
 - "Timestep too small": edges without a duration, ideal switches on coils, a constant-power load that switches off at once. Give edges ns, switches and coils some mOhm.
+- Switching circuits that stop or crawl: `.options method=gear` (no ringing of the solver itself), `abstol=1n vntol=10u` (its own are 1 pA and 1 uV: far too fine for a converter).
 - Start in the state you mean. Without `uic` the simulator first settles the circuit for ever: a converter's output is up already, a fuse has long blown.
 
 ## 3. Out of the design
