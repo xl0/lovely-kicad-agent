@@ -117,5 +117,6 @@ one 57 %; with 0.8 mm 0.4 mV and 9 %. So believe a verdict on ground that is cle
 
 ## For programs
 
+`kc route` and `kr` (kicad-review) go by the file too: what a supply carries is said here and nowhere else.
 `powerfile.py` needs the standard library only: `read(path)`, `bind(power, pads)`, and `needs(bound, pads)`: for each net and each part on it the
 amps, a first width and a number of vias. `power.json` has all of an answer.

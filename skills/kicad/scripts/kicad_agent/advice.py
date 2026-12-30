@@ -7,7 +7,7 @@ from kipy.board_types import Via
 from kipy.proto.board import board_types_pb2 as bt
 
 from .board import layer_name
-from .boardio import flat
+from .boardio import PAD, VIA, flat
 from .facts import names as some, short
 from .room import Area, sides
 
@@ -16,6 +16,7 @@ CUT = 5  # mm of others' tracks in a supply's filled copper: less is not worth a
 SLOT = 5  # mm: shorter ones in a plane are not worth a word
 MANY = 3  # open or long lines on one part, and half of all
 HOP = 15  # mm of track between two vias of a line that steps over others, and back again
+BALLS = 36  # pads in a grid from which on a part is taken for one that lines must get out from under
 ROUND, FARTHER = 3, 20  # times the straight way and mm more than it: a long way round
 
 
@@ -146,6 +147,35 @@ def hops(new, items, planned):
             if len(row) > 2:
                 a, b = max(((p, q) for p in row for q in row), key=lambda x: math.dist(*x))
                 out.append((n, width[n], len(row), *(tuple(c / MM for c in p) for p in sorted((a, b))), sum(far for v in row for far, _ in vias[v]) / 2))
+    return out
+
+
+def no_via_between(parts, rules, nets):
+    """Lines about parts with their pads in a grid, as a BGA, where the via that a net class asks for fits nowhere between four of them: nothing gets out from under those.
+    nets: those with open lines"""
+    out = []
+    for part in parts:
+        pads = [p for p in part.pads if p.net in nets]
+        if len(part.pads) < BALLS or not pads:
+            continue
+        pitch = min(math.dist(pads[0].at, q.at) for q in part.pads if q.id != pads[0].id)
+        turned = math.radians(part.angle)
+        way = [(pitch * math.cos(turned + k * math.pi / 2), -pitch * math.sin(turned + k * math.pi / 2)) for k in range(4)]
+        within = [p for p in pads if all(any(math.dist((p.at[0] + x, p.at[1] + y), q.at) < 0.02 for q in part.pads) for x, y in way)]
+        wants = collections.defaultdict(list)
+        for p in within:
+            g, layer = rules.group[p.net], rules.layers[0 if part.side == 'front' else -1]
+            via = max(rules.size(g, x).via_diameter.opt or rules.size(g, x).via_diameter.min for x in rules.layers) / MM
+            copper = p.item.padstack.copper_layers[0]
+            size = max(copper.size.x, copper.size.y) / MM
+            to_pad = pitch / math.sqrt(2) - size / 2 if copper.shape == bt.PSS_CIRCLE else (pitch - size) / math.sqrt(2)  # from the middle between four to a ball, or to a corner
+            clear = rules.row(VIA, g, (PAD, g, None), layer)[0]
+            most = 2 * (to_pad - clear)
+            if most < via - 1e-6:
+                wants[round(via, 3), round(size, 3), clear, round(most, 2)].append(p)
+        for (via, ball, clear, most), ps in wants.items():
+            out.append(f'NO VIA FITS BETWEEN THE PADS OF {part.ref}, {pitch:.3g} mm apart and {ball:g} wide: {len(ps)} of its lines ask for one of {via:g} mm, and {most:g} is the most with {clear:g} mm of '
+                       'clearance. More time does not help: a net class, or a rule area at the part, with a smaller via and a hole that the fab drills')
     return out
 
 

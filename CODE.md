@@ -200,7 +200,9 @@
     (`what_it_is`): the plan's was read from a file, which lacks some of what KiCad keeps of one made through the API.
     Nets of the person's copper are compared too: a loose track takes the net of what
     crosses it, which no rule check sees.
-  - `along.py`: how far two pads of a net are from each other along its copper; plain numbers in, no KiCad. Used by kicad-review's `read.py`, there for `kc place` too.
+  - `along.py`: the copper of a net as a graph; plain numbers in, no KiCad. How far two pads are from each other along it (`ways`; `kc place` too), the least copper all current
+    between two parts goes through (`narrowest`: a maximum flow, with mm² of tracks, vias, spokes as limits; a filled area has none), from a pad to the next via through
+    the copper of a side (`hole`, squares of 0.1 mm looked at as they are reached), rings of tracks (`rings`).
   - `mating.py`: which way a connector's mouth looks (shape, name, board edge: two must agree) and what stands before it, plain numbers; its distances are our
     judgement, at the top of the file. `plugs.py`: what a part is, its height (package name, or the points of its STEP file, some ms), what plugs into it, with
     sources; the freecad skill reads that table too (`agent_parts.py`), by its path. Both used by kicad-review, there for `kc place`.
@@ -242,7 +244,7 @@
     `Cells` are the copper of a net on one size of cells, `joined` its contacts and one factorisation for any number of currents; `refined` the
     search for cells that are fine enough, for `kp drop` (`one`) and `kp power` (`power.Net.at`) alike.
   - `kp power`: `PROJECT.power.toml` beside the project, never written by a program. `powerfile.py` (standard library only, as `sums.py` and `supplies.py`; for
-    `kc route` too) reads it, binds its names to the pads (`bind`: currents into and out of each net; `broken`, `questions`) and gives first widths (`needs`).
+    `kc route` and `kr` too) reads it, binds its names to the pads (`bind`: currents into and out of each net; `broken`, `questions`) and gives first widths (`needs`).
     `supplies.py`: what the netlist says: nets that look like supplies, the draft, protection diodes, chips that only pass current on.
     `power.py`: a process for each net (`net_job`): all paths and cases as right-hand sides of one matrix; heat and vias are judged there, by `calc.narrow` and
     `calc.pulse`; drops are added up over a path's nets at the end. A via's worth is the rank-one question what its current would do without it (`alone`).
@@ -258,12 +260,17 @@
     the hole nearest to its mask opening, and for ground the nearest via **in the same piece of copper on its side** (a straight line crosses gaps in the fill).
     `ways`: from each pin to the capacitors on its net along the copper, by `kicad_agent/along.py` of the kicad skill (plain numbers, no KiCad needed): tracks by
     length, vias by depth, a filled area nothing if it is broad. `Design.way` says what counts of it: a plane only within 20 mm.
+    `currents`: which parts a supply's current goes through in series is the netlist's word (`checks.carriers`); for each of their nets the narrowest copper and whether one via carries it all.
+    Amperes are mostly not known, so the checks `thin` and `single` compare: with a fuse's rating, with the copper that the same current has on the part's other side, or the net elsewhere.
+    `grounds`: the ground ends of small capacitors. `rings`: signals only, as supplies have second ways on purpose. Tried and left out: thin copper at pads under 1 mm (load switches,
+    0 ohm: all noise), dead branches (the DRC tells every one), second tracks of supplies.
     `geometry.py` has the areas and distances. Custom rules are not asked. `screws`: the copper round each mounting hole. `plugging`: the connectors, by `mating.py`.
     `heat` of a pad (large, in the middle of its footprint): holes in and beside it, the filled areas they reach.
   - `pins.py`: pin table of a data sheet from `pdftotext -layout`: finds the pages by names that stand beside their number, takes the package's column by
     agreement. What it can't read it prints as it stands there, never as "agrees". `--typed` compares with a table the agent typed, word for word.
     No names as text: `unread` names the pages that speak of pins and hold large pictures.
-  - `notes.py`: `PROJECT.review.toml` beside the project: what the person said, and what they accepted with a fingerprint of the parts it hangs on.
+  - `notes.py`: `PROJECT.review.toml` beside the project: what the person said, and what they accepted with a fingerprint of the parts it hangs on. Volts and amperes are
+    `PROJECT.power.toml`'s, read by `powerfile.py` of kicad-physics (`carried`); `[supplies]` here counts for what that one doesn't say. Nets on its paths are `Design.judged`: `kp power` tells of their copper.
   - A net is told by its short name unless several sheets have one of it (`Design.name`); the keys for `kr accept` too.
   - `kr fetch` keeps sheets in `PROJECTDIR/.local/datasheets` (`PART.pdf`, `PART.txt`, `sources.tsv`: only added to, the last line for a file holds; what was asked for is in
     it, so a repeat needs no network). `.local/` gets a `.gitignore` of `*` only when kr makes it. All is fetched into a temporary folder first: a failure leaves nothing.

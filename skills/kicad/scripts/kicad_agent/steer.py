@@ -9,6 +9,7 @@ import time
 from .facts import names as some
 from .session import Problem
 
+AROUND = 5  # mm: what to look at of a place that is fought for
 HOW = "'spare 5V=8' (its filled copper is dearer for others), 'keep 80,50,95,60:B.Cu' (nothing new there if there is any other way), 'first SDA' (as it likes best, others give way), 'leave SDA' (only if room is left in the end), 'finish'"
 
 
@@ -100,7 +101,7 @@ def state(log):
     if cuts := re.findall(r'^cuts: (.+)$', now, re.M):
         out.append(f'AS IT LOOKS NOW it cuts filled copper of others: {cuts[-1]} mm')
     fights = re.findall(r'^fight: (\S+) (\S+) (.+)$', now, re.M)
-    out += [f'NO ROOM FOR ALL round {float(x):.0f},{float(y):.0f}: {some(who.split(), 8)}' for x, y, who in fights[:2]]
+    out += [f'NO ROOM FOR ALL round {float(x):.0f},{float(y):.0f}: {some(who.split(), 8)} (kc look --area {float(x) - AROUND:.0f},{float(y) - AROUND:.0f},{float(x) + AROUND:.0f},{float(y) + AROUND:.0f} shows what is fixed there)' for x, y, who in fights[:2]]
     if none := re.findall(r'^noway: (\S+) (\S+) (\S+)$', now, re.M):
         out.append(f'NO WAY AT ALL: {some([f"{n} (from {float(x):.0f},{float(y):.0f})" for n, x, y in none], 4)}')
     return '. '.join(out) + ('. `kc steer` can help it' if len(out) > 1 and '\nlegal: ' not in log else '')

@@ -568,9 +568,10 @@ def supplied(d):
 
 @check
 def far(d):
-    """Supply pins of chips without a ceramic capacitor near, a line for each supply: near by the copper, not through the air."""
+    """Supply pins of chips without a ceramic capacitor near, a line for each supply: near by the copper, not through the air. For one that stands near, a way of up to 8 mm is let pass."""
     rows = collections.defaultdict(list)
     chips = collections.defaultdict(set)
+    grounds = (d.board or {}).get('grounds', {})
     for p in fitted(d, *CHIP):
         for q in p['pins']:
             if q['net'] and q['type'] == 'power_input' and not is_ground(q['net']):
@@ -582,13 +583,17 @@ def far(d):
         for ref in refs:
             for num in [q['num'] for q in d.parts[ref]['pins'] if q['net'] == net and q['type'] == 'power_input']:
                 near = sorted(((way, c, v) for c, v in caps if (way := d.way(ref, num, c, net)) is not None), key=lambda n: (*n[0][:2], n[1]))
-                small = [n for n in near if n[2] is None or 2.1e-8 < n[2] < 2.3e-6]
-                if not d.pads.get((ref, num)) or any(mm <= 5 for (mm, *_), *_ in small) or any(mm <= 10 and straight <= 5 for (mm, straight, _), *_ in near):  # a large one across a plane is none of its own
+                loop = lambda n: n[0][0] + (g if (g := grounds.get(n[1], [0])[0]) > 1 else 0)  # both ends: to the pin, and from its ground pad to the plane
+                small = sorted((n for n in near if n[2] is None or 2.1e-8 < n[2] < 2.3e-6), key=loop)
+                if not d.pads.get((ref, num)) or any(min(n[0][:2]) <= 5 and loop(n) <= 8 for n in small) or any(
+                        mm <= 10 and straight <= 5 for (mm, straight, _), _, v in near if v and v >= 2.3e-6):  # a large one across a plane is none of its own
                     continue
                 if small:
-                    (mm, straight, way), c, _ = small[0]
+                    (_, straight, way), c, _ = small[0]
+                    mm = loop(small[0])
                     beside = min(((x, r) for r in refs - {ref} if (x := d.distance(r, c, net)) is not None), default=(straight, None))
                     by = f'{way[1]} via{"s" * (way[1] != 1)}, ' * bool(way[1]) + f'{straight:.0f} straight' if way and mm != straight else 'straight'
+                    by += f', {grounds[c][0]:.0f} of it at its ground pad' if mm > small[0][0][0] else ''
                     told = f'{mm:.0f} mm ({c}, {by}' + (f', which stands at {beside[1]}' if beside[1] and beside[0] < 0.6 * straight else '') + ')'
                 else:
                     mm, told = 999, 'none on this supply'
@@ -597,8 +602,139 @@ def far(d):
         worst = {}  # of each chip its worst pin
         for mm, ref, text in sorted(found, reverse=True):
             worst.setdefault(ref, text)
-        yield 'odd', 'far', d.name(net), (f'supply pins without a ceramic capacitor within 5 mm along the copper (a plane that joins both counts nothing for 20 mm around); how far the nearest small one (22 nF to 2.2 uF) is, the worst pin of each chip: {", ".join(list(worst.values())[:12])}. '
+        yield 'odd', 'far', d.name(net), (f'supply pins without a ceramic capacitor within 5 mm along the copper, both ends counted (a plane that joins pin and capacitor counts nothing for 20 mm around); how far the nearest small one (22 nF to 2.2 uF) is, the worst pin of each chip: {", ".join(list(worst.values())[:12])}. '
                                         'Does the data sheet want one at each pin?')
+
+
+# Which parts a supply's current goes through, and what of it `read.py` measures on the board
+
+SWITCH = re.compile(r'^(SW|LX|PH|PHASE|VSW|SWITCH)[\dAB_]*$|^L[12]$')
+STEERS = re.compile(r'^(G|GATE|B|BASE)\d*$')
+
+
+def takes(d, p):
+    """Whether a part takes a supply's current or passes it on. Small ones don't, but resistors of 0.1 ohm or less do"""
+    if p['kind'] == 'R':
+        return two(p) and (v := ohms(p['value'])) is not None and v <= 0.1
+    return p['kind'] not in ('C', 'RN', 'TP', 'H', 'MH', 'FID', 'JP', 'LOGO') and not p['dnp']
+
+
+def carriers(d):
+    """{ref: {nets}} by which a supply's current goes into and out of fuses, coils of converters, transistors, diodes and switches between two supplies,
+    regulators, and connectors that nothing else on the board feeds"""
+    out = {}
+    fed = lambda n: d.supply(n) or any(d.parts[r]['kind'] in ('F', 'L') for r, _ in d.nets.get(n, []))
+    for p in fitted(d):
+        nets = {q['net'] for q in p['pins'] if q['net']}
+        if p['kind'] == 'F' and len(nets) == 2:
+            out[p['ref']] = nets
+        elif p['kind'] == 'L' and len(nets) == 2:
+            if any(q['type'] == 'power_output' or any(map(SWITCH.match, words(q['name']))) for n in nets if not is_ground(n) for r, q in d.nets.get(n, []) if d.parts[r]['kind'] in CHIP):
+                out[p['ref']] = nets
+        elif p['kind'] in ('D', 'SW', 'R') and len(nets) == 2 and takes(d, p) and not is_led(p):
+            if all(fed(n) and not is_ground(n) for n in nets):
+                out[p['ref']] = nets
+        elif p['kind'] == 'Q':
+            nets = {q['net'] for q in p['pins'] if q['net'] and not STEERS.match(q['name'].upper())}
+            if any(map(d.supply, nets)):
+                out[p['ref']] = nets
+        elif p['kind'] in (*CHIP, 'VR', 'PS') and len(p['pins']) < 60 and feeding(d, p)[3]:
+            out[p['ref']] = {q['net'] for q in p['pins'] if q['net'] and (q['type'] in ('power_input', 'power_output') or any(map(SWITCH.match, words(q['name']))))}
+        elif plug(p):
+            source = {n for n in nets if d.supply(n) and not any(r != p['ref'] and (d.parts[r]['kind'] in ('L', 'Q', 'D', 'FB') or q['type'] == 'power_output' or plug(d.parts[r]) or
+                                                                                    d.parts[r]['kind'] == 'R' and takes(d, d.parts[r])) for r, q in d.nets.get(n, []))}
+            if source:
+                out[p['ref']] = source | {n for n in nets if is_ground(n)}
+    return out
+
+
+def small(d):
+    """[(ref, supply, ground net)] of the capacitors for the fast currents of chips: 22 nF to 1 uF"""
+    return [(c, net, end) for net in d.nets if d.supply(net) for c, v, end in d.capacitors(net)
+            if end and is_ground(end) and (v is None or 2.1e-8 < v < 1.1e-6) and not ends(d.parts[c])]
+
+
+def rated_amps(p):
+    """What a fuse's value says"""
+    said = re.search(r'(?<![\d.])(\d+(?:\.\d+)?)\s?(m?)A(?![A-Za-z])', p['value']) if p['kind'] == 'F' else None
+    return float(said[1]) * (1e-3 if said[2] else 1) if said else None
+
+
+def place(cut):
+    """Where the copper is narrowest, as `currents` in read.py has it"""
+    at = lambda p: f'{p[0]:.1f},{p[1]:.1f}'
+    say = {'track': lambda w, layer, a, b: f'{w:g} mm of track on {layer} from {at(a)} to {at(b)}', 'via': lambda drill, p: f'a via of {drill:g} mm at {at(p)}', 'spokes': lambda pad: f'the spokes at {pad}', 'pad': lambda pad: f'pad {pad}'}
+    return ' and '.join(say[kind](*rest) for kind, *rest in cut[:3]) + (f' and {len(cut) - 3} more' if len(cut) > 3 else '')
+
+
+def carried(d):
+    """{(ref, net): as `currents` in read.py has it, with `least` and `tracks` as mm of track on the front}"""
+    t = d.board['copper'][0]['t'] if d.board else 1
+    return {(c['ref'], c['net']): {**c, 'amps': carries(c['least'] * 1000, 1), 'least': c['least'] / t, 'tracks': c['tracks'] / t} for c in (d.board or {}).get('currents', [])}
+
+
+@check
+def thin(d):
+    """A wide pad that a supply's current goes through, joined by little copper: less than its fuse lets through (which `kp power` doesn't ask), or than the same current has elsewhere."""
+    all_ = carried(d)
+    for (ref, net), c in all_.items():
+        if any(kind == 'pad' for kind, *_ in c['cut']) or c['own'] < 1 or c['least'] > 0.4 * c['own']:
+            continue
+        p, least = d.parts[ref], c['least']
+        most = lambda some: max(some, key=lambda o: o['least'], default={'least': 0})
+        other = most([o for (r, n), o in all_.items() if r == ref and n != net and not is_ground(n) and not is_ground(net)])
+        likes = most([o for (r, n), o in all_.items() if r != ref and n == net])
+        text = f'{p["value"]}: all the current at {d.name(net)} goes through {place(c["cut"])}: {c["amps"]:.1f} A at +20 K'
+        if (fuse := rated_amps(p)) and c['amps'] < 0.7 * fuse:
+            yield 'odd', 'thin', ref, f'{text}, and the fuse lets {fuse:g} A through for ever'
+        elif least > 0.6 or net in d.judged:
+            continue
+        elif other['least'] >= max(0.8, 2.5 * least):
+            yield 'odd', 'thin', ref, f'{text}, though its pads are wide, and the same current has {other["least"] / least:.0f} times the copper on the other side, at {d.name(other["net"])}'
+        elif likes['least'] >= max(1, 3 * least):
+            yield 'odd', 'thin', ref, f'{text}, though its pads are wide, and the net has {likes["least"] / least:.0f} times the copper at {likes["ref"]}' + ('. Its heat takes that way too' if is_ground(net) else '')
+
+
+@check
+def single(d):
+    """A supply's current through one via. Whether that matters hangs on the amperes: only where they are known, or the copper on both sides says they are many."""
+    sure, others, all_ = [], [], carried(d)
+    for (ref, net), c in all_.items():
+        if not c['via'] or not c['via'][2] or net in d.judged:
+            continue
+        x, y, drill = c['via']
+        copper = min(c['tracks'], max([o['least'] for (r, n), o in all_.items() if r == ref and n != net and not is_ground(n)], default=math.inf))  # what the same current has
+        known = rated_amps(d.parts[ref]) or d.said(net).get('amps')
+        text = f'{ref} {d.name(net)} ({drill:g} mm at {x:.1f},{y:.1f}'
+        if known and known >= 1:
+            sure.append((ref, f'{text}, {known:g} A)'))
+        elif known is None and copper >= 1:
+            sure.append((ref, f'{text}, wide copper on both sides)'))
+        elif known is None and copper >= 0.5:
+            others.append((-copper, ref, text + ')'))
+    if sure:
+        yield 'odd', 'single', 'one_via', f'all the current goes through one via, nothing beside it if that one fails: {"; ".join(t for _, t in sure[:12])}. From about 1 A on two are usual'
+    if others:
+        others.sort()
+        yield 'number', 'single', 'one_via', f'all the current goes through one via: {"; ".join(t for *_, t in others[:12])}. More than 1 A anywhere there?'
+
+
+@check
+def ground_ends(d):
+    """Small capacitors that begin a long way from the ground plane."""
+    found = sorted(((mm, c, what) for c, (mm, what) in (d.board or {}).get('grounds', {}).items() if mm > 3), key=lambda f: (-f[0], natural(f[1])))
+    if found:
+        yield 'odd', 'ground_end', 'capacitors', (f'small capacitors whose ground pad is far from the next ground via, and from the ground pin of a chip they serve, through the copper on their side: '
+                                                 f'{", ".join(f"{c} {mm:.1f} mm" if what else f"{c} over {mm:g} mm" for mm, c, what in found[:12])}{" ..." * (len(found) > 12)}. That way is part of the loop as the one to the supply pin is')
+
+
+@check
+def rings(d):
+    """Signals that go two ways to the same place."""
+    found = sorted(((r[0], net, r) for net, rs in (d.board or {}).get('rings', {}).items() for r in rs[:1]), key=lambda f: f[:2])
+    if found:
+        yield 'odd', 'ring', 'signals', ('signals whose tracks go two ways to the same place, so that one of the two is not needed (left over from another routing?): ' +
+                                                   '; '.join(f'{d.name(net)}, {mm:.0f} mm all round, with the track on {layer} from {a[0]:.1f},{a[1]:.1f} to {b[0]:.1f},{b[1]:.1f}' for _, net, (mm, layer, a, b) in found[:8]) + ' ...' * (len(found) > 8))
 
 
 def carries(width, um):
@@ -626,6 +762,9 @@ def currents(d):
         if not rows:
             continue
         said = (d.supplies.get(net) or d.supplies.get(last(net)) or {}).get('amps')
+        if net in d.judged:
+            yield 'number', 'copper', d.name(net), (f'{said:g} A by PROJECT.power.toml' if said else 'its amperes are open in PROJECT.power.toml') + ': `kp power` tells whether its copper stands that'
+            continue
         tell = ', '.join(f'{w:g} mm wide ({n:.0f} mm long): {carries(w, um):.1f} A' for (w, um), n in sorted(rows.items())[:4])
         filled = sum(b['zones'].get(net, {}).values())
         # most of it narrow, on the way from or to something that may draw more

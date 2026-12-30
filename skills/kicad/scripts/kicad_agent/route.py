@@ -1114,6 +1114,7 @@ def lay_open(c, a, d):
     lines += filter(None, (advice.hang_on([([p.part for x in (e.start, e.end) if (p := by_id.get(x.item.value))], e.length.value_nm / MM, None) for e in is_open], 'open lines', on_net),
                            advice.hang_on(advice.long_ways(pads, after.values(), {t.net.name for t in tracks} - poured - of_groups - set(still)), 'lines that go a long way round', on_net)))
     if is_open:
+        lines += advice.no_via_between(parts.values(), rules, {e.net.name for e in is_open})
         ends = [(x.position.x_nm / MM, x.position.y_nm / MM) for e in is_open for x in (e.start, e.end)] + [p for e in is_open if e.net.name in stuck for p in stuck[e.net.name][1]]
         near = {}
         for i in loosen({x.net.name for x in before.values()} - names - poured - of_pairs - give) & set(after):

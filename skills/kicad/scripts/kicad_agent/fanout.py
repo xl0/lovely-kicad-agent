@@ -15,6 +15,7 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 
 from .advice import fills
 from .board import layer_name
+from .advice import no_via_between
 from .boardio import FILLED, MM, PAD, TRACK, Rules, distance, inside, once, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .room import New, Room
@@ -401,7 +402,7 @@ def report(c, a, d, f, told, got, mates, ringed, moved, lost, before, was_open, 
             lines.append(f'NO WAY OUT for {name(p)}' + ('' if f.stuck.get(p.id) else ', the others took the room') + (f'. Beside it: {", ".join(near)}' if (near := f.beside(p)) else ''))
         if len(left) > 12:
             lines.append(f'NO WAY OUT for {len(left) - 12} more: {some(map(name, left[12:]), 30)}')
-        lines += smaller(f, a, rules_with, left)
+        lines += no_via_between([left[0].part], rules_with(), {p.net for p in left}) or smaller(f, a, rules_with, left)
     if anew:
         lines.append(f'{len(anew)} pins of {some(sorted({p.net for p in anew}))} gave way: their vias were laid anew, together with the others')
     if moved or lost:

@@ -567,7 +567,7 @@ def copper_of(board, parts, nets):
         if z.proto.type == bt.ZT_COPPER and z.net and z.net.name in out:
             for layer, filled in z.filled_polygons.items():
                 for p in filled:
-                    out[z.net.name].fill(layer, flat(p.outline.proto))
+                    out[z.net.name].fill(layer, flat(p.outline.proto), z.id.value)
     called = {q.id.value: (i, k) for i, p in enumerate(parts) for k, q in enumerate(p.pads)}
     pads = [q for q in board.get_pads() if q.net and q.net.name in out and q.id.value in called]
     shapes = collections.defaultdict(dict)

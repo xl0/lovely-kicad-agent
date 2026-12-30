@@ -63,11 +63,10 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
   a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
-- [ ] Review: capacitors far from their pin or from the next ground via along the copper, supplies on a single via, power pads that only a
-  thin track joins, dead tracks;
-  see-through pictures of the copper, tile by tile, for the reader
+- [ ] Review: see-through pictures of the copper, tile by tile, for the reader; narrow necks of filled areas on boards without a PROJECT.power.toml
 - [ ] The properties panel keeps what is being typed when the other editor's file changes on disk
-- [ ] Try `kc fanout` and `kc route --swap` on a BGA of 1000 balls
+- [ ] BGA of 784 balls, 12 layers (vme-wren): all but some of its 608 lines are laid in ten minutes, if the via fits between the balls. Not tried: its DDR4 bus with
+      `--match`, `--swap` at that size
 - [ ] The API's gaps (`docs/api-wishlist.md`)
 - [ ] Transactions, instead of "the person wins" (still there for schematics, to be removed): an agent's edit is one moment for the
       person. 1. (done) A whole edit in one request, all or nothing, refused if the person
@@ -78,9 +77,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       zones anew from nothing, instead of only what was cut; meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
-- [ ] `kc steer`: a small picture of the place that is fought for; whether an agent really uses it well on a dense board
-- [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
-- [ ] PROJECT.power.toml: `kc route` could lay by it, too (width and vias side by side for each branch, order); `kr` should read it instead of asking for volts and amps again
+- [ ] `kc steer`: whether an agent really uses it well on a dense board
+- [ ] PROJECT.power.toml: `kc route` could lay by it, too (width and vias side by side for each branch, order)
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only; early word whether a run gets better than the last plan
 - [ ] `kc place --where REF`: free places by length of its lines; measure a placement before it is routed (each group moved alone over the board)
 - [ ] Small: tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models; rows of labels on silkscreen

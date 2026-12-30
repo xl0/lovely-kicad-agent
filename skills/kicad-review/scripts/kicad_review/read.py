@@ -9,8 +9,10 @@
 #                                middles: {body, courtyard, pads: [x, y] from the footprint's origin}, spans: {the same: [width, height]}, silk: [polyline], texts,
 #                                pads: [{num, net, at, size, pin, type, hole, and of `making` below: copper, paste, via, ground, heat}]}}
 #             (pads and silk: `at` on the board; silk only of footprints with two pads)
-#             screws: the mounting holes with the copper near them, see `screws` below; plugging: the connectors and what stands before them, see `plugging`; ways: from pins to capacitors along the copper, see `ways`
+#             screws: the mounting holes with the copper near them, see `screws` below; plugging: the connectors and what stands before them, see `plugging`; ways: from pins to capacitors along the copper, see `ways`; currents,
+#             grounds: the copper that carries a supply's current, and the ground ends of small capacitors, see there; rings: {net: [[mm all round, layer, from, to]]} of tracks of signals
 #             tracks: {net: {layer: {width: length}}}, vias: {net: [[drill, count]]}, zones: {net: {layer: filled area}}}
+import copy
 import glob
 import json
 import math
@@ -27,7 +29,7 @@ from kipy.proto.board import board_pb2, board_types_pb2
 from kipy.proto.common.types.base_types_pb2 import GFT_FILLED
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))))
-from kicad_review import checks, geometry  # noqa: E402
+from kicad_review import checks, design, geometry  # noqa: E402
 from kicad_review.design import is_ground  # noqa: E402
 
 out = {'project': session.project, 'documents': [d.name for d in session.documents()], 'sheets': [], 'parts': {}}
@@ -108,29 +110,25 @@ def screws(b, parts):
     return [hole for hole, _ in found]
 
 
-def ways(b, parts, depths):
-    """{'U1.5': {'C3': [mm along the copper, vias, [layers of filled areas on the way]]}} from the pads of chips and modules to the capacitors on their nets, not for ground.
-    Of each pad the twelve nearest that way, and the four that are nearest in a straight line."""
-    kind = lambda f: re.match(r'[A-Za-z]*', f.ref)[0].upper()
-    chip = lambda f: len(f.held) > 3 and kind(f) not in ('J', 'P', 'CN', 'C', 'R', 'RN', 'L', 'FB', 'D', 'H', 'TP', 'SW')
-    pads, chips, caps = {}, set(), set()
+def nets_of(b, parts, depths, thick):
+    """{net: along.Net}: the copper of all nets with pads"""
+    pads = {}
     for f in parts:
         for p in f.held:
-            if p.net and p.number and not is_ground(p.net):
+            if p.net and p.number:
                 pads.setdefault(p.net, []).append((f, p))
-                (caps if kind(f) == 'C' else chips if chip(f) else set()).add(p.net)
-    nets = {n: along.Net(depths) for n in sorted(chips & caps)}
+    nets = {n: along.Net(depths, thick) for n in sorted(pads)}
     for t in b.get_tracks():
         if n := nets.get(t.net.name):
             n.track(t.layer, arc_line(mm(t.start), mm(t.mid), mm(t.end)) if hasattr(t, 'mid') else [mm(t.start), mm(t.end)], t.width / MM)
     for v in b.get_vias():
         if n := nets.get(v.net.name):
-            n.via(mm(v.position), v.diameter / MM, set(v.padstack.layers))
+            n.via(mm(v.position), v.diameter / MM, set(v.padstack.layers), v.drill_diameter / MM if v.drill_diameter >= 0.05 * MM else 0)  # `checks.drills` tells of those without
     for z in b.get_zones():
         if not z.is_rule_area() and z.net and (n := nets.get(z.net.name)):
             for layer, polys in z.filled_polygons.items():
                 for p in polys:
-                    n.fill(layer, flat(p.outline.proto))
+                    n.fill(layer, flat(p.outline.proto), z.id.value)
     every = [(n, f, p) for n in nets for f, p in pads[n]]
     outlines = {}
     for l in depths:
@@ -139,9 +137,23 @@ def ways(b, parts, depths):
                 outlines.setdefault(p.id, {})[l] = flat(shape.proto.outline)
     for n, f, p in every:
         nets[n].pad(f'{f.ref}.{p.number}', p.at, outlines.get(p.id, {}))
-    out = {}
-    for n, net in nets.items():
-        held = [(f.ref, p.at) for f, p in pads[n] if kind(f) == 'C']
+    return nets
+
+
+def ways(parts, nets):
+    """{'U1.5': {'C3': [mm along the copper, vias, [layers of filled areas on the way]]}} from the pads of chips and modules to the capacitors on their nets, not for ground.
+    Of each pad the twelve nearest that way, and the four that are nearest in a straight line."""
+    kind = lambda f: re.match(r'[A-Za-z]*', f.ref)[0].upper()
+    chip = lambda f: len(f.held) > 3 and kind(f) not in ('J', 'P', 'CN', 'C', 'R', 'RN', 'L', 'FB', 'D', 'H', 'TP', 'SW')
+    pads, out = {}, {}
+    for f in parts:
+        for p in f.held:
+            if p.net in nets and p.number and not is_ground(p.net):
+                pads.setdefault(p.net, []).append((f, p))
+    for n in sorted(pads):
+        net, held = nets[n], [(f.ref, p.at) for f, p in pads[n] if kind(f) == 'C']
+        if not held:
+            continue
         for f, p in pads[n]:
             if chip(f) and (name := f'{f.ref}.{p.number}') not in out:
                 to = {}
@@ -151,6 +163,51 @@ def ways(b, parts, depths):
                 straight = [r for r, _ in sorted(held, key=lambda h: math.dist(h[1], p.at))[:4]]
                 keep = {*sorted(to, key=lambda r: to[r].mm)[:12], *straight}
                 out[name] = {r: [w.mm, w.vias, [layer_name(a) for a in w.areas]] for r, w in to.items() if r in keep}
+    return out
+
+
+def currents(d, nets):
+    """[{ref, net, own: mm of width that its pads have, least: mm² of copper that all its current goes through, cut: where that is, tracks: mm² if vias were no
+    limit, via: [x, y, drill] if it all goes through that one}] of the parts that a supply's current goes through (`checks.carriers`)"""
+    out, passes = [], {ref for ref, p in d.parts.items() if not checks.takes(d, p)}
+    for ref, on in checks.carriers(d).items():
+        for name in sorted(on & set(nets)):
+            net = nets[name]
+            pads = {n.rpartition('.')[2]: i for i, (n, _, outlines) in enumerate(net.pads) if n.rpartition('.')[0] == ref and outlines}
+            others = {n.rpartition('.')[0] for n, *_ in net.pads} - {ref} - passes
+            least, cut = net.narrowest(ref, others)
+            if not pads or not least:
+                continue
+            vias, one = net.narrowest(ref, others, 'vias')
+            v = net.joins[one[0]][2][1] if vias == 1 else None
+            told = []
+            for what in cut:
+                kind = 'pad' if isinstance(what, tuple) else net.joins[what][2][0]
+                if kind == 'pad':
+                    told.append(['pad', net.pads[what[1]][0]])
+                elif kind == 'track':
+                    layer, points, r = net.tracks[net.joins[what][2][1]]
+                    told.append(['track', round(2 * r, 3), layer_name(layer), points[0], points[-1]])
+                elif kind == 'via':
+                    told.append(['via', net.vias[net.joins[what][2][1]][3], net.vias[net.joins[what][2][1]][0]])
+                else:
+                    told.append(['spokes', net.pads[next(n for n in net.joins[what][:2] if n[0] == 'pad')[1]][0]])
+            out.append({'ref': ref, 'net': name, 'own': round(sum(map(net.width, pads.values())), 3), 'least': round(least, 5), 'cut': told,
+                        'tracks': round(net.narrowest(ref, others, 'tracks')[0], 5), 'via': [*net.vias[v][0], net.vias[v][3]] if v is not None else None})
+    return out
+
+
+def grounds(d, footprints, nets):
+    """{capacitor of 22 nF to 1 uF on a supply: [mm from the edge of its ground pad through the copper of its side to the next via, or to a ground pad of a chip on
+    that supply, 'via', 'pad' or null: none within 8 mm]}"""
+    out = {}
+    for c, supply, ground in checks.small(d):
+        if c in out or c not in footprints or ground not in nets:
+            continue
+        layer = BoardLayer.BL_B_Cu if footprints[c]['side'] == 'back' else BoardLayer.BL_F_Cu
+        pad = next((name for name, _, outlines in nets[ground].pads if name.rpartition('.')[0] == c and layer in outlines), None)
+        if pad:
+            out[c] = nets[ground].hole(pad, layer, {r for r, _ in d.nets[supply] if d.parts[r]['kind'] in checks.CHIP})
     return out
 
 
@@ -491,6 +548,12 @@ if 'board' in out['documents']:
         for layer, polys in z.filled_polygons.items():
             d = zones.setdefault(z.net.name, {})
             d[layer_name(layer)] = d.get(layer_name(layer), 0) + sum(area(p.outline) - sum(map(area, p.holes)) for p in polys)
+    d = design.Design(copy.deepcopy({k: out[k] for k in ('project', 'parts')}))
+    nets = nets_of(b, board_parts, depths, {l: t for l, t in zip(depths, (c['t'] for c in copper))})
+    carried = currents(d, nets)
+    # a second way is meant for a supply, known as one or not
+    quiet = {c['net'] for c in carried} | set(zones) | {n for n in d.nets if is_ground(n) or d.supply(n) or any((v or 0) > 9e-9 and end and is_ground(end) for _, v, end in d.capacitors(n))}
     out['board'] = {'outline': pcb.outline(), 'copper': copper, 'thickness': thickness, 'classes': classes, 'sizes': sizes,
-                    'footprints': footprints, 'screws': (holes := screws(b, board_parts)), 'plugging': plugging(b, board_parts, session.project, holes), 'ways': ways(b, board_parts, depths), 'tracks': tracks, 'doubled': [[*k[:2], *k[3:5], n] for k, n in alike.items() if n > 1], 'vias': vias, 'zones': zones}
+                    'footprints': footprints, 'screws': (holes := screws(b, board_parts)), 'plugging': plugging(b, board_parts, session.project, holes), 'ways': ways(board_parts, nets),
+                    'currents': carried, 'grounds': grounds(d, footprints, nets), 'rings': {n: [[mm_, layer_name(l), *ends] for mm_, l, *ends in r] for n, net in nets.items() if n not in quiet and (r := net.rings())}, 'tracks': tracks, 'doubled': [[*k[:2], *k[3:5], n] for k, n in alike.items() if n > 1], 'vias': vias, 'zones': zones}
 json.dump(out, open(sys.argv[1], 'w'))

@@ -96,7 +96,7 @@ def read(project, keep=None):
     if not data['parts']:
         sys.exit(f'kr: {data["project"]} has no schematic with parts in KiCad: a review goes by the schematic')
     said = notes.read(data['project'])
-    return design.Design(data, said), place, said
+    return design.Design(data, said, notes.carried(data['project'], data, said)), place, said
 
 
 def told(d, said):
@@ -123,7 +123,7 @@ def open_questions(d, said):
     unknown = [d.name(n) for n in supplies if n not in d.volts]
     if unknown:
         lines.append(f'  volts of: {", ".join(unknown[:20])}  (first look whether a regulator, a text on the sheet or a data sheet says it)')
-    amps = [d.name(n) for n in supplies if 'amps' not in d.said(n)]
+    amps = [d.name(n) for n in supplies if 'amps' not in d.said(n) and not any(m in d.judged or {m, design.last(m)} & set(d.skipped) for m in d.rails.get(n, [n]))]
     if amps:
         lines.append(f'  the most amperes of: {", ".join(amps[:20])}')
     plugs = [r for r in words.by_ref(d.parts) if checks.plug(d.parts[r]) and r not in said.get('connectors', {}) and len(d.parts[r]['pins']) > 1]
@@ -131,7 +131,7 @@ def open_questions(d, said):
         lines.append(f'  what is plugged in at: {", ".join(f"{r} {d.parts[r]["value"]}" for r in plugs[:30])}')
     if 'fab' not in said:
         lines.append('  who makes it (layers, copper)')
-    return ['NOT SAID YET (PROJECT.review.toml holds the answers):', *lines] if lines else []
+    return ['NOT SAID YET (volts and amperes go into PROJECT.power.toml, the rest into PROJECT.review.toml):', *lines] if lines else []
 
 
 def get(url, to):
@@ -343,6 +343,8 @@ def main(a):
             print('Data sheets fetched before:\n' + '\n'.join('  ' + h for h in have))
         for part in by.values():
             print('\n' + '\n'.join(part))
+        if d.judged or d.power:
+            print('\n' + '\n'.join(['PROJECT.power.toml says what the supplies carry. Whether their copper and vias stand it is not told here: run `kp power` (kicad-physics)'] * bool(d.judged) + ['  ' + l for l in d.power]))
         ask = open_questions(d, said)
         if ask:
             print('\n' + '\n'.join(ask))

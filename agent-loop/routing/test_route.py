@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -432,6 +432,24 @@ def currents():
         f.write('[path.12V\n')
     code, out, *_ = board.route('S')
     check('  a file that can not be read is told, and the plan is made', not code and re.search("NOT LOOKED AT: .*currents.power.toml", out), out)
+    board.kc('stop', '--discard')
+
+
+def balls():
+    """A chip with its pads in a grid so narrow that the via of the net class fits nowhere between them"""
+    def chip(name, pitch):
+        grid = {f'N{k}{j}': [(20 + pitch * k, 20 + pitch * j)] for k in range(6) for j in range(6)}
+        grid['N22'].append((50, 40))
+        board = Small(name, grid, [], chip=tuple(grid))
+        board.kc('start', '--convert')
+        return board
+    board = chip('balls', 1.55)
+    code, out, plan, _ = board.route('N22')
+    check('a via that fits nowhere between the balls: said, with the size that would', not code and plan and plan['open'] and 'NO VIA FITS BETWEEN THE PADS OF U1, 1.55 mm apart and 1 wide: 1 of its lines ask for one of 0.6 mm, and 0.38 is the most with 0.2 mm' in out, out)
+    board.kc('stop', '--discard')
+    board = chip('balls2', 1.9)
+    code, out, plan, _ = board.route('N22')
+    check('  where it fits nothing is said, and the line is laid', not code and plan and not plan['open'] and 'NO VIA FITS' not in out, out)
     board.kc('stop', '--discard')
 
 

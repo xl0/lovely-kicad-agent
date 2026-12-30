@@ -48,10 +48,14 @@ Read `design.txt` whole: every part, each pin with its net and with what else is
 ## 2. Ask, once
 
 `kr read` ends with what nobody has said yet. Find out yourself what the design or a data sheet tells. Ask for the rest in **one** message:
-volts and amperes of the supplies, what is plugged in from outside, who makes the board and who fits the parts, what they know of and accept. `kr notes` makes
-`PROJECT.review.toml` beside the project: put the answers there, so that no review asks again.
+volts and amperes of the supplies, what is plugged in from outside, who makes the board and who fits the parts, what they know of and accept. Put the answers into two files beside
+the project, so that nobody asks again:
 
-**Nobody there to ask** (you were told so, or no answer comes): don't wait and don't write to `PROJECT.review.toml`, it holds only what a person said. Take the likeliest case
+- **Volts and amperes: `PROJECT.power.toml`**, the one place for them. `kr`, `kp power` and `kc route` read it; `kp power --draft` (kicad-physics) prints a first one with every ampere open.
+- All else: `PROJECT.review.toml`, which `kr notes` begins. Its `[supplies]` still counts for a net that the other file has no path or no number for (the most volts at an input, a reference), and
+  for everything if the kicad-physics skill isn't there. Where both speak and differ, `kr read` tells it and goes by `PROJECT.power.toml`: ask which is right.
+
+**Nobody there to ask** (you were told so, or no answer comes): don't wait and don't write to these files, they hold only what a person said. Take the likeliest case
 for each open point from the design and the data sheets, name it under "Assumed", go through all rows, and tell what hangs on an assumption as a question.
 **What the person says and the file says something else** ("it isn't routed yet", "it runs on 5 V"): the file is what gets ordered. Tell the contradiction first, before the findings.
 
@@ -60,6 +64,7 @@ for each open point from the design and the data sheets, name it under "Assumed"
 - **FAULTS** are true by the design's own data. Look at the place (`kr again C53`), think whether it could be meant, then they are findings.
 - **ODD** are true differences: a sibling wired another way, a supply without a capacitor, a symbol that differs from KiCad's. Each needs your answer:
   a finding, a question, or fine (then not a word about it).
+- **There is a `PROJECT.power.toml`**: `kr` says nothing of the copper of the nets on its paths, `kp power` judges it, by the amperes. Run it, its faults are findings.
 - What it is silent on is not checked. It sees no pin of a part whose symbol is wrong in the same way as the net, no wrong part, no missing one without siblings.
 
 ## 4. The way through
@@ -120,8 +125,8 @@ says at its top. Each ends as one of:
 - **No fix in a finding.** You see the symptom, not the reasons of the design, and a wrong fix leads the next one astray. Only where the source itself asks for a remedy ("1 uF at
   this pin", p. 12) quote it, with the page. An idea of your own goes under "Ideas" or nowhere.
 - Only sources you opened. "Usual practice" is one too, if you say that it is that.
-- Nothing that is ERC's or DRC's subject (clearances, courtyards, unconnected pins), only how many errors there are. One exception, as the board can't be made with it: vias
-  without a drill, or with one that no fab makes (`drill:` lines).
+- Nothing that is ERC's or DRC's subject (clearances, courtyards, unconnected pins), only how many errors there are. Two exceptions: vias without a drill,
+  or with one that no fab makes (`drill:` lines), as the board can't be made with it; and copper that leads nowhere (row 14 of way.md), as a small thing.
 - No praise, no list of what is fine. "No findings" is an answer; with it goes what was not checked.
 - Offer `kc show REF` to point at a place, and to make the changes they agree to (kicad skill). Then `kr read` again, and for each finding the same sum under the same condition with the
   new parts: that something was changed doesn't show that it is solved.

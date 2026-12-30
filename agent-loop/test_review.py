@@ -343,10 +343,10 @@ def copper():
 
     chip = 'U1 X | 1:VDD:power_input=+3V3 2:GND=GND', 'C1 100n | 1=+3V3 2=GND', 'L1 2u2 | 1=/sw 2=+3V3'
 
-    def told_far(x, way):
+    def told_far(x, way, grounds={}):
         feet = {'U1': {'lib': 'a:b', 'value': '', 'at': [0, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [pad('1', '+3V3', 0, 0), pad('2', 'GND', 1, 0)]},
                 'C1': {'lib': 'a:c', 'value': '', 'at': [x, 0], 'angle': 0, 'side': 'front', 'silk': [], 'texts': [], 'pads': [pad('1', '+3V3', x, 0), pad('2', 'GND', x + 1, 0)]}}
-        d = made(*chip, board={'footprints': feet, 'ways': {'U1.1': {'C1': way}} if way else {}})
+        d = made(*chip, board={'footprints': feet, 'grounds': grounds, 'ways': {'U1.1': {'C1': way}} if way else {}})
         return told(d, 'far'), words.text(d)['design.txt']
     got, text = told_far(3, [31, 1, []])
     check('capacitor beside its pin, but a long way by the copper', len(got) == 1 and '31 mm (C1, 1 via, 3 straight)' in got[0][3] and 'C1 100n>GND 3.0mm (copper: 31.0mm, 1 via)' in text, (got, text))
@@ -356,6 +356,9 @@ def copper():
     check('capacitor 40 mm off that a plane joins', len(got) == 1 and '40 mm (C1, straight)' in got[0][3], got)
     check('capacitor near, copper a little longer', not told_far(4, [7, 0, []])[0])
     check('capacitor near, no track yet', not told_far(4, None)[0])
+    got, _ = told_far(3, [6, 0, []], {'C1': [4, 'via']})
+    check('capacitor near, but 6 mm by the copper and 4 more from its ground pad', len(got) == 1 and '10 mm (C1, 3 straight, 4 of it at its ground pad)' in got[0][3], got)
+    check('capacitor near, ground via beside it', not told_far(3, [6, 0, []], {'C1': [0.8, 'via']})[0])
 
 
 def plugging():
@@ -462,6 +465,135 @@ def heat():
     got = chip(parts=[*regulator, 'L1 2u2 | 1=+3V3 2=/sw'], beside=3)
     check('no such loss where a coil is', got and 'loses' not in got[0][3], got)
     check('nothing on vias before a track is laid', not chip(board={'tracks': {}}))
+
+
+def currents():
+    """The narrowest copper, the next via, rings: by themselves, and what the checks say of them."""
+    F, I, B = 'F', 'I', 'B'
+    box = lambda x, y, w=1.0, h=1.0: [(x - w, y - h), (x + w, y - h), (x + w, y + h), (x - w, y + h)]
+
+    def net(*tracks, vias=(), fills=(), other=F, small=1.0):
+        n = along.Net({F: 0.0, I: 0.4, B: 1.6}, {F: 0.035, I: 0.0175, B: 0.035})
+        n.pad('U1.1', (0, 0), {F: box(0, 0)})
+        n.pad('U2.1', (20, 0), {other: box(20, 0, small, small)})
+        for layer, width, *points in tracks:
+            n.track(layer, points, width)
+        for at in vias:
+            n.via(at, 0.6, {F, I, B}, 0.3)
+        for layer, points in fills:
+            n.fill(layer, points)
+        return n
+    kinds = lambda n, cut: [w[0] if isinstance(w, tuple) else n.joins[w][2][0] for w in cut]
+
+    def is_(name, n, mm2, *what, count='all'):
+        got, cut = n.narrowest('U1', {'U2'}, count)
+        check(f'narrowest: {name}', abs(got - mm2) < 0.01 * mm2 + 1e-9 and (count == 'vias' or kinds(n, cut) == list(what)), (got, kinds(n, cut)))
+    is_('the thinner of two tracks in a row', net((F, 0.5, (0, 0), (10, 0)), (F, 0.3, (10, 0), (20, 0))), 0.3 * 0.035, 'track')
+    is_('two side by side', net((F, 0.5, (0, 0), (20, 0)), (F, 0.3, (0, 0), (0, 5)), (F, 0.3, (0, 5), (20, 5)), (F, 0.3, (20, 5), (20, 0))), 0.8 * 0.035, 'track', 'track')
+    is_('an inner layer has less copper', net((I, 0.5, (0, 0), (20, 0)), vias=[(0, 0), (20, 0)]), 0.5 * 0.0175, 'track')
+    barrel = math.pi * 0.3 * 0.02
+    through = lambda *vias: net((F, 2, (0, 0), (10, 0)), (B, 2, (10, 0), (20, 0)), vias=vias, other=B)
+    is_('one via', through((10, 0)), barrel, 'via')
+    is_('one via, counted', through((10, 0)), 1, count='vias')
+    is_('two vias, counted', through((10, 0), (10, 0.7)), 2, count='vias')
+    is_('without the vias', through((10, 0)), 0.6 * 2 * 0.035, 'pad', count='tracks')
+    is_('a small pad at the other end', net((F, 0.5, (0, 0), (20, 0)), small=0.1), 0.6 * 0.2 * 0.035, 'pad')
+    area = [(3, -5), (25, -5), (25, 5), (3, 5)]
+    is_('a wide area', net((F, 1, (0, 0), (5, 0)), fills=[(F, area)]), 0.035, 'track')
+    spokes = [(3, -5), (17, -5), (17, -0.2), (19.5, -0.2), (19.5, 0.2), (17, 0.2), (17, 5), (3, 5)]
+    is_('one spoke into a pad', net((F, 1, (0, 0), (5, 0)), fills=[(F, spokes)]), 0.4 * 0.035, 'area')
+    is_('two areas that meet', net((F, 1, (0, 0), (5, 0)), fills=[(F, [(3, -5), (10, -5), (10, 5), (3, 5)]), (F, [(10, -4), (25, -4), (25, 4), (10, 4)])]), 0.035, 'track')
+    is_('no way', net((F, 1, (0, 0), (5, 0))), 0)
+    is_('a track that ends beside a pad and still lies on it', net((F, 0.4, (0, 0), (20, 1.15))), 0.4 * 0.035, 'track')
+
+    ground = lambda fill, *vias, parts=(): net(vias=vias, fills=[(F, fill)]).hole('U1.1', F, parts)
+    plain = [(-3, -3), (25, -3), (25, 3), (-3, 3)]
+    slit = [(-3, -3), (2, -3), (2, 2.5), (2.5, 2.5), (2.5, -3), (25, -3), (25, 3), (-3, 3)]
+    got = ground(plain, (4, 0))
+    check('next via: 2.7 mm from the edge of the pad to that of the via', abs(got[0] - 2.7) < 0.15 and got[1] == 'via', got)
+    got = ground(slit, (4, 0))
+    check('next via: round a slit', 5 < got[0] < 5.5 and got[1] == 'via', got)
+    check('next via: none within 8 mm', ground(plain, (12, 0)) == (8, None), ground(plain, (12, 0)))
+    got = net(fills=[(F, [(-3, -3), (25, -3), (25, 3), (-3, 3)])], small=14).hole('U1.1', F, {'U2'})
+    check('next via: the chip\'s own ground pad first', got[1] == 'pad' and abs(got[0] - 5) < 0.15, got)
+    way = (F, 0.2, (0, 0), (20, 0)), (F, 0.2, (0, 0), (0, 5)), (F, 0.2, (0, 5), (20, 5)), (F, 0.2, (20, 5), (20, 0))
+    got = net(*way).rings()
+    check('ring: 50 mm round', got and all(r[0] == 50 for r in got), got)
+    check('no ring: one way', not net(*way[:3]).rings())
+    check('no ring: tracks on each other', not net(way[0], (F, 0.3, (0, 0), (12, 0)), (F, 0.3, (12, 0), (20, 0))).rings())
+
+    mm = lambda w: w * 0.035
+    track = lambda w: [['track', w, 'F.Cu', [0, 0], [9, 0]]]
+    end = lambda ref, net, least, own=1.5, cut=None, via=None, tracks=None: {'ref': ref, 'net': net, 'own': own, 'least': mm(least), 'cut': cut or track(least), 'tracks': mm(tracks or least), 'via': via}
+    parts = lambda fuse='FUSE': [f'F1 {fuse} | 1=VIN 2=VBUS', 'J1 X | 1=VIN 2=GND', 'U1 REG | 1:IN:power_input=VBUS 2:GND=GND']
+    found = lambda name, *ends, fuse='FUSE', said=None, **board: told(made(*parts(fuse), board={'currents': list(ends)} | board, said=said), name)
+    got = found('thin', end('F1', 'VIN', 0.3), end('F1', 'VBUS', 2))
+    check('thin: 7 times the copper on the other side of a fuse', len(got) == 1 and got[0][2] == ('F1',) and '0.3 mm of track on F.Cu' in got[0][3] and '7 times' in got[0][3], got)
+    check('thin: the same net is wide elsewhere', found('thin', end('F1', 'VIN', 0.3), end('J1', 'VIN', 3)))
+    check('not thin: as narrow on both sides', not found('thin', end('F1', 'VIN', 0.3), end('F1', 'VBUS', 0.4)))
+    check('not thin: a small pad', not found('thin', end('F1', 'VIN', 0.3, own=0.6), end('F1', 'VBUS', 2)))
+    check('not thin: the chip\'s own pin is what is narrow', not found('thin', end('F1', 'VIN', 0.2, cut=[['pad', 'U1.1']]), end('F1', 'VBUS', 2)))
+    check('thin: less than the fuse lets through', 'the fuse lets 3 A' in str(found('thin', end('F1', 'VIN', 0.4), end('F1', 'VBUS', 0.4), fuse='3A 32V')))
+    check('not thin: a small fuse', not found('thin', end('F1', 'VIN', 0.4), end('F1', 'VBUS', 0.4), fuse='500mA'))
+    one = {'via': [3, 4, 0.3], 'cut': [['via', 0.3, [3, 4]]]}
+    got = found('single', end('F1', 'VIN', 0.5, tracks=2, **one), end('F1', 'VBUS', 2))
+    check('one via between wide copper', len(got) == 1 and 'F1 VIN (0.3 mm at 3.0,4.0' in got[0][3], got)
+    check('one via, a fuse of 1.5 A', found('single', end('F1', 'VIN', 0.5, **one), fuse='1.5A'))
+    check('one via, a fuse of 0.5 A', not found('single', end('F1', 'VIN', 0.5, tracks=2, **one), fuse='0.5A'))
+    check('one via, narrow copper: only a number', not found('single', end('F1', 'VIN', 0.5, tracks=0.6, **one), end('F1', 'VBUS', 0.6)))
+    check('one via, 2 A as the person said', found('single', end('F1', 'VIN', 0.5, **one), said={'supplies': {'VIN': {'amps': 2}}}))
+    check('one via, 0.2 A as the person said', not found('single', end('F1', 'VIN', 0.5, tracks=2, **one), end('F1', 'VBUS', 2), said={'supplies': {'VIN': {'amps': 0.2}}}))
+    got = found('ground_end', grounds={'C1': [5.2, 'via'], 'C2': [0.4, 'via'], 'C3': [8, None]})
+    check('ground ends far from a via', len(got) == 1 and 'C3 over 8 mm, C1 5.2 mm' in got[0][3] and 'C2' not in got[0][3], got)
+    check('ground ends near one', not found('ground_end', grounds={'C2': [2.4, 'via']}))
+    check('a signal that goes two ways', found('ring', rings={'/a': [[50, 'F.Cu', [0, 0], [20, 0]]]}))
+
+    d = made('F1 1A | 1=VIN 2=+5V', 'L1 2u2 | 1=/sw 2=+3V3', 'L2 10u | 1=+3V3 2=/vdda', 'U1 REG | 1:VIN:power_input=+5V 2:SW:output=/sw 3:GND:power_input=GND', 'R1 0.01 | 1=+3V3 2=+3V3_A', 'R2 10k | 1=+3V3 2=/en',
+             'Q1 FET | 1:G=/g 2:S=+3V3 3:D=/out', 'J1 IN | 1=VIN 2=GND', 'J2 OUT | 1=+3V3 2=GND', 'D1 red | 1:K=/led 2:A=+3V3 | lib=Device:LED', 'C1 1u | 1=+3V3_A 2=GND')
+    got = checks.carriers(d)
+    want = {'F1': {'VIN', '+5V'}, 'L1': {'/sw', '+3V3'}, 'U1': {'+5V', '/sw', 'GND'}, 'R1': {'+3V3', '+3V3_A'}, 'Q1': {'+3V3', '/out'}, 'J1': {'VIN', 'GND'}}
+    check('what a supply\'s current goes through', got == want, got)
+
+
+def carried():
+    """PROJECT.power.toml before [supplies] of PROJECT.review.toml."""
+    from kicad_review import __main__ as cli
+    parts = ['J1 IN | 1=VBAT 2=GND', 'F1 3A | 1=VBAT 2=VMAIN', 'U1 REG | 1:IN:power_input=VMAIN 2:GND:power_input=GND 3:OUT:power_output=-5V', 'U2 X | 1:VSS:power_input=-5V 2:GND=GND', 'U3 Y | 1:VDD:power_input=VREF 2:GND=GND',
+             'C1 10uF/16V | 1=VMAIN 2=GND']
+    path = '[path.main]\nway = ["VBAT", "F1", "VMAIN"]\nsource = "J1"\nloads = { U1 = "1.5 A, 2.5 A for 5 ms" }\nvolts = 24\n[path.minus]\nway = ["-5V"]\nsource = "U1"\nloads = { U2 = "?" }\nvolts = 5\n[skip]\nVREF = "a reference"\n'
+    old = {'supplies': {'VMAIN': {'amps': 4, 'volts': 24}, 'VREF': {'volts': 2.5}, '-5V': {'amps': 0.3}, 'VBAT': {'amps': 2}}}
+    with tempfile.TemporaryDirectory() as t:
+        def of(text, said=old, *more):
+            with open(f'{t}/x.power.toml', 'w') as f:
+                f.write(text)
+            plain = made(*parts, *more, board={'tracks': {'VMAIN': {'F.Cu': {'0.2': 30}}}})
+            data = plain.data | {'board': plain.data['board'] | {'footprints': {}}}
+            return design.Design(data, said, notes.carried(f'{t}/x', data, said))
+        d = of(path)
+        check('power file: amperes and volts of a path', d.said('VMAIN')['amps'] == 1.5 and d.volts['VMAIN'] == 24 and d.said('VBAT')['amps'] == 1.5, d.supplies)
+        check('power file: volts below ground stay there', d.volts['-5V'] == -5, d.volts)
+        check('power file: what it leaves open, [supplies] still says; what it has no path for, too', d.said('-5V')['amps'] == 0.3 and d.volts['VREF'] == 2.5, d.supplies)
+        lines = '\n'.join(d.power)
+        check('power file: a contradiction is told, a number between continuous and peak is none', 'x.review.toml says otherwise of VMAIN: 4 amps, there 1.5' in lines and 'VBAT' not in lines, lines)
+        check('power file: what is open is told', 'how many amps does U2 draw' in lines, lines)
+        check('power file: a rating by its volts', told(d, 'rating', 'fault'), d.volts)
+        got = [i for i in checks.run(d) if i[1] == 'copper' and i[2] == ['VMAIN']]
+        check('power file: its copper is left to kp power', [i[0] for i in got] == ['number'] and '1.5 A by PROJECT.power.toml: `kp power`' in got[0][3], got)
+        asked = '\n'.join(cli.open_questions(d, old))
+        check('power file: nobody is asked again', 'amperes of' not in asked and 'volts of: VBAT  (' in asked, asked)
+        lines = '\n'.join(of(path.replace('"F1"', '"F9"')).power)
+        check('power file: a path that no longer fits', 'does not fit the design any more: main: no part F9' in lines, lines)
+        check('power file: a slip in it', 'NOT READ' in of('[path.x]\nwya = 1\n').power[0])
+        os.remove(f'{t}/x.power.toml')
+        check('no power file: [supplies] as ever', notes.carried(f'{t}/x', {}, old)[0] == {} and design.Design(made(*parts).data, old).said('VMAIN')['amps'] == 4)
+        with open(f'{t}/x.power.toml', 'w') as f:
+            f.write(path)
+        there, notes.PHYSICS = notes.PHYSICS, f'{t}/none'
+        try:
+            got = notes.carried(f'{t}/x', {}, old)
+            check('power file, but no kicad-physics: told', not got[0] and 'NOT READ: the kicad-physics skill' in got[3][0], got)
+        finally:
+            notes.PHYSICS = there
 
 
 def rails():
@@ -782,6 +914,14 @@ FOUND = {
     'video/video': ['polarity:D1'],                          # DO-34 with the band at pad 1; the old symbol has the anode there
     'sonde xilinx/sonde xilinx': ['polarity:D1'],            # the same
 }
+# {demo: {check, with its part if there is a line for each: words of it}}: what they say of the copper that carries current, of ground ends and rings: each looked at in a picture, or proven (the ring stays joined without the track)
+COPPER = {
+    'multichannel/multichannel_mixer': {'single': 'J5 +12V'},  # all of +12V, 1.5 mm of track on both sides
+    'kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213': {'thin F201': '0.4 mm of track', 'thin VR201': '0.4 mm of track', 'ground_end': 'C101 '},  # 0.4 mm for all that the board takes; the tab of the regulator
+    'tiny_tapeout/tinytapeout-demo': {'ground_end': 'C43 '},
+    'openair-max/One-Air-Max': {'thin F1': '0.25 mm of track', 'single': 'F1 +5V', 'ground_end': 'C73 '},  # 0.25 mm behind a fuse of 2 A
+    'video/video': {'ring': 'PTADR-', 'ground_end': 'C71 '},
+}
 # small ones that all.sh runs as one part: a round of ten parts or fewer has a queue of its own
 TOGETHER = [['sonde xilinx/sonde xilinx', 'complex_hierarchy/complex_hierarchy', 'interf_u/interf_u'], ['multichannel/multichannel_mixer', 'pic_programmer/pic_programmer'],
             ['stickhub/StickHub', 'openair-max/One-Air-Max']]
@@ -873,6 +1013,9 @@ def demos(names):
                     shutil.copy(f'{t}/x.json', f'{a.keep}/{name.split("/")[0].replace(" ", "_")}.json')
                 with open(f'{t}/x.json') as f:
                     data = json.load(f)
+                got = {i[1] + (f' {i[2][0]}' if i[1] == 'thin' else ''): i[3] for i in checks.run(design.Design(copy.deepcopy(data))) if i[0] == 'odd' and i[1] in ('thin', 'single', 'ground_end', 'ring')}
+                want = COPPER.get(name, {})
+                check(f'{name}: of its copper {sorted(got)}', set(got) == set(want) and all(want[k] in got[k] for k in want), got)
                 nets, values = netlist(f'{prefix}/bin/kicad-cli', project + '.kicad_sch', t)
                 mine = {f'{r}.{q["num"]}': q['net'].replace('{slash}', '/') for r, p in data['parts'].items() for q in p['pins'] if q['net'] and f'{r}.{q["num"]}' not in NOT_IN_NETLIST}
                 nets = {k: v.replace('{slash}', '/') for k, v in nets.items()}
@@ -916,7 +1059,7 @@ p.add_argument('--demo', nargs='*', metavar='NAME')
 p.add_argument('--keep', metavar='DIR', help='with --demo: put what read.py gave for each demo there as JSON, to try checks on')
 a = p.parse_args()
 if a.demo is None:
-    reading(), cases(), on_board(), making(), copper(), plugging(), screws(), heat(), rails(), sheets(), shared(), outside(), kept(), cut(), accepted(), tables()
+    reading(), cases(), on_board(), making(), copper(), currents(), carried(), plugging(), screws(), heat(), rails(), sheets(), shared(), outside(), kept(), cut(), accepted(), tables()
 else:
     demos(a.demo)
 print(f'{len(failed)} failed' + (': ' + '; '.join(failed) if failed else ''))

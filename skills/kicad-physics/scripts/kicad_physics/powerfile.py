@@ -1,4 +1,4 @@
-"""PROJECT.power.toml, beside the project: what carries current. Standard library only, no solver: `kp power` and `kc route` both read it here.
+"""PROJECT.power.toml, beside the project: what carries current. Standard library only, no solver: `kp power`, `kc route` and `kr` all read it here.
 
 read(path) -> {'limits': {...}, 'assumed': [limits nobody gave], 'paths': [Path], 'protect': {ref: Surge or None}, 'skip': {net: why}}
 bind(power, pads) -> Bound: the paths as currents into and out of each net, by the pads the board has now

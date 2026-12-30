@@ -136,9 +136,9 @@ def from_part_number(text):
 
 class Design:
     """`parts` {ref: dict as in read.py, with `ref`, `kind` (letters of the reference)}, `nets` {name: [(ref, pin dict)]} without parts that
-    are not populated, `volts` {net: V} by name or as the person said (`said`), `board` as in read.py or None."""
+    are not populated, `volts` {net: V} by name or as the person said (`said`), `board` as in read.py or None. `carried`: of `notes.carried`, before what `notes` say."""
 
-    def __init__(self, data, notes=None):
+    def __init__(self, data, notes=None, carried=({}, (), (), ())):
         self.data, self.parts, self.board = data, data['parts'], data.get('board')
         self.notes = notes or {}
         self.nets, self.out = {}, []
@@ -153,7 +153,9 @@ class Design:
         for net in {q['net'] for p in self.parts.values() for q in p['pins'] if q['net']}:
             short.setdefault(last(net), []).append(net)
         self.short = short
-        self.supplies = self.notes.get('supplies', {})
+        by_power, self.judged, self.skipped, self.power = carried  # judged: nets whose copper `kp power` judges; skipped: names; power: lines to tell
+        old = self.notes.get('supplies', {})
+        self.supplies = old | {net: old.get(net, old.get(last(net), {})) | new for net, new in by_power.items()}
         self.volts = {}
         for net in self.nets:
             said = self.supplies.get(net) or self.supplies.get(last(net)) or {}
