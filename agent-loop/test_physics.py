@@ -405,20 +405,24 @@ def demo():
         project = os.path.join(tmp, 'cm5', 'CM5_MINIMA_3.kicad_pro')
         subprocess.run([kc, '-p', project, 'start'], env=env, check=True, capture_output=True)
         t = time.time()
-        out = subprocess.run([kp, '-p', project, 'impedance', '-o', os.path.join(tmp, 'cm5.png')], env=env, capture_output=True, text=True)
+        out = subprocess.run([kp, '-p', project, 'impedance', '-o', os.path.join(tmp, 'impedance')], env=env, capture_output=True, text=True)
         print(out.stdout)
         check('cm5_minima end to end', out.returncode == 0 and '18 pairs' in out.stdout and 'Median: 90.' in out.stdout
-              and '100.' in out.stdout.split('Median:')[1][:60] and os.path.exists(os.path.join(tmp, 'cm5.png')),
+              and '100.' in out.stdout.split('Median:')[1][:60] and os.path.exists(os.path.join(tmp, 'impedance', 'impedance.png')) and '](impedance.png)' in open(os.path.join(tmp, 'impedance', 'impedance.md')).read(),
               f'{time.time() - t:.0f} s' + ('' if out.returncode == 0 else out.stderr[-500:]))
         # M2_3V3 from the buck's inductor to the M.2 connector, 2.5 A: the trial's own solver had 27.5 mV at 5.95e4 S/mm, which is
         # 28.7 mV with this copper (25 °C); padne, with pads as points, 29.5-30.3
         t = time.time()
-        out = subprocess.run([kp, '-p', project, 'drop', 'M2_3V3', '--source', 'L701.2', '--load', 'J701=2.5', '--sense', 'R705.1',
-                              '-o', os.path.join(tmp, 'drop.png')], env=env, capture_output=True, text=True)
+        out = subprocess.run([kp, 'drop', '-p', project, 'M2_3V3', '--source', 'L701.2', '--load', 'J701=2.5', '--sense', 'R705.1',
+                              '-o', os.path.join(tmp, 'drop')], env=env, capture_output=True, text=True)
         print(out.stdout)
         mv = float(out.stdout.split('J701 (2.5 A): ')[1].split(' mV')[0]) if 'J701 (2.5 A): ' in out.stdout else None
-        check('cm5_minima drop end to end', mv is not None and 28.0 < mv < 29.5 and os.path.exists(os.path.join(tmp, 'drop.png')),
+        check('cm5_minima drop end to end', mv is not None and 28.0 < mv < 29.5 and sorted(os.listdir(os.path.join(tmp, 'drop'))) == ['drop.json', 'drop.md', 'drop.png'],
               f'{mv} mV, {time.time() - t:.0f} s' + ('' if out.returncode == 0 else out.stderr[-500:]))
+        n = json.load(open(os.path.join(tmp, 'drop', 'drop.json')))
+        said = open(os.path.join(tmp, 'drop', 'drop.md')).read()
+        check('its numbers in drop.json and drop.md are those of the words', f"{n['loads'][0]['drop_mV']:.2f}" == f'{mv:.2f}' and f'| J701 | 2.5 | {mv:.2f} |' in said
+              and abs(n['picture']['drop_mV'][1] - mv) < 0.5 and n['vias'][0]['amps'] >= n['vias'][-1]['amps'] > 0 and 'ASSUMED' in said, str(n['picture']))
     finally:
         subprocess.run([kc, '-p', os.path.join(tmp, 'cm5'), 'stop', '--discard'], env=env, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
@@ -635,6 +639,9 @@ def use():
     helped = subprocess.run(kp + ['drop', '-h'], capture_output=True, text=True, env=env, cwd=tmp).stdout
     check('kp drop -h tells --cell, --drill, --long', all(x in helped for x in ('--cell', '--drill', '--long')), '')
     code, out = run('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--drill', '0.001')
+    from kicad_physics import picture
+    steps = [picture.round_steps(v) for v in (0.13, 1, 28.6, 33.6, 99, 1234)]
+    check('the numbers at a colour bar: round, four to nine, up to the top', all(4 <= len(s) <= 9 and s[0] == 0 and s[-1] <= v * 1.001 and v - s[-1] <= s[1] for s, v in zip(steps, (0.13, 1, 28.6, 33.6, 99, 1234))), str(steps))
     check('kp drop --drill 0.001', code == 1 and 'between 0.05 and 1' in out and len(out.splitlines()) == 1, out[:100])
     # kc takes the only project open when none is named or near: kp then names it first
     from kicad_physics.__main__ import taken

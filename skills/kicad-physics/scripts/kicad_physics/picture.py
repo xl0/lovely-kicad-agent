@@ -1,5 +1,5 @@
 """The picture of a check: the board around the checked tracks, each cut coloured by how far its impedance is off, numbered marks
-at the problems of the answer, and what was assumed. Written as a PDF with Helvetica, made a PNG by pdftoppm (poppler)."""
+at the problems of the answer, and what was assumed. Drawn as a PDF page with Helvetica, of which pdftoppm (poppler) makes the PNG."""
 import subprocess
 import textwrap
 import zlib
@@ -113,10 +113,7 @@ def draw(r, d, tol, head, found, out_png):
         x += 30 + 5 * len(label)
     put(b'0.3 0.3 0.3 rg BT /F1 8 Tf 20 8 Td (%s) Tj ET' % _text(f'x {x0:.0f}..{x1:.0f} mm, y {y0:.0f}..{y1:.0f} mm (y down, as in KiCad); '
                                                                 f'rings with numbers: the problems of the answer'))
-    pdf = out_png[:-4] + '.pdf'
-    open(pdf, 'wb').write(_pdf(W, H, b'\n'.join(c)))
-    subprocess.run(['pdftoppm', '-png', '-r', '120', '-singlefile', pdf, out_png[:-4]], check=True)
-    return out_png
+    written(out_png, W, H, b'\n'.join(c))
 
 
 STOPS = np.array([[0.27, 0.0, 0.33], [0.23, 0.32, 0.55], [0.13, 0.57, 0.55], [0.37, 0.79, 0.38], [0.99, 0.91, 0.14]])   # dark to light
@@ -131,33 +128,73 @@ def shade(x):
     return (c * 255).astype(np.uint8)
 
 
-def draw_drop(r, head, marks, out_png):
-    """For each layer that carries a share of the current: the drop (mV below the source) over the current density (A/mm², log),
-    cut to where its copper is, three layers to a row, with numbered marks. marks: [(number, (x, y))]"""
+def written(png, width, height, content, images=()):
+    subprocess.run(['pdftoppm', '-png', '-r', '120', '-singlefile', '-', png[:-4]], input=_pdf(width, height, content, images), check=True)
+
+
+def round_steps(top):
+    """0, and round values up to `top`, four to seven of them"""
+    step = 10 ** np.floor(np.log10(top / 4))
+    step = next(k * step for k in (10, 5, 2.5, 2, 1) if top / (k * step) >= 3.99)
+    return [k * step for k in range(int(top / step + 1e-9) + 1)]
+
+
+def ranges(r):
+    """What the maps of a drop show: {layers, drop_mV: its most, density: (least, most) in A/mm² of the colours, x, y: mm}, and the cells they are of"""
     cells, lay, V, Jm, (x0, y0, h, W, H) = r['maps']
     ok = np.isfinite(V)
     p99 = {li: np.percentile(Jm[(lay == li) & ok], 99) for li in np.unique(lay[ok])}
     layers = [li for li, q in sorted(p99.items()) if q >= 0.05 * max(p99.values())]
     sel = np.isin(lay, layers) & ok
     i, j = np.divmod(cells[sel], W)
-    i0, i1, j0, j1 = i.min(), i.max() + 1, j.min(), j.max() + 1
+    i0, i1, j0, j1 = (int(v) for v in (i.min(), i.max() + 1, j.min(), j.max() + 1))
+    jmax = max(float(np.percentile(Jm[sel], 99.5)), 1e-9)
+    return dict(layers=[r['layers'][li] for li in layers], drop_mV=max(float(np.max(-V[sel])) * 1000, 1e-9), density=(jmax / 300, jmax),
+                x=(x0 + j0 * h, x0 + j1 * h), y=(y0 + i0 * h, y0 + i1 * h)), layers, (i0, i1, j0, j1)
+
+
+def draw_drop(r, title, below, marks, png):
+    """For each layer that carries a share of the current: the drop (mV below the source) over the current density (A/mm², log), cut to where its
+    copper is, three layers to a row, a colour bar at the end of each row, numbered marks. title: the first line large; below: small lines under the
+    maps. marks: [(number, (x, y))]"""
+    cells, lay, V, Jm, (x0, y0, h, W, H) = r['maps']
+    ok = np.isfinite(V)
+    shown, layers, (i0, i1, j0, j1) = ranges(r)
+    vmax, (jmin, jmax) = shown['drop_mV'], shown['density']
     bin_ = max(1, int(np.ceil(max(i1 - i0, j1 - j0) / 360)))          # cells per pixel
     ph, pw = int(np.ceil((i1 - i0) / bin_)), int(np.ceil((j1 - j0) / bin_))
     scale = 300 / max(ph, pw)                                         # points per pixel: a panel's long side 300 pt
-    vmax = max(np.max(-V[sel]) * 1000, 1e-9)
-    jmax = max(np.percentile(Jm[sel], 99.5), 1e-9)
     cols = min(3, len(layers))
     PW, PH = pw * scale, ph * scale
-    Wp = int(30 + cols * (PW + 20))
-    head = head + [f'Pictures: dark to light, drop 0..{vmax:.2f} mV, current density {jmax / 300:.2g}..{jmax:.2g} A/mm² (log); grey: no '
-                   f'copper of the net; x {x0 + j0 * h:.1f}..{x0 + j1 * h:.1f} mm, y {y0 + i0 * h:.1f}..{y0 + i1 * h:.1f} mm (y down, '
-                   'as in KiCad); layers that carry under 5 % of the most are left out']
-    notes = [l for line in head for l in textwrap.wrap(line, max(60, int((Wp - 40) / (TEXT * 0.52))))]
-    top = 20 + (len(notes) + 1) * (TEXT + 3)
+    BAR, HEAD = 78, 15                                                # points: a colour bar with its numbers; the title
+    CELL = max(PH, 90) + 30                                           # of a row: a bar needs some height for its numbers
+    Wp = int(max(30 + cols * (PW + 20) + BAR, 420))
+    wrapped = lambda s, size: textwrap.wrap(s, max(30, int((Wp - 40) / (size * 0.52))))
+    head = [(s, size) for k, line in enumerate(title) for size in [TEXT if k else HEAD] for s in wrapped(line, size)]
+    notes = [s for line in below for s in wrapped(line, TEXT)]
     rows = -(-len(layers) // cols)
-    Hp = int(top + rows * 2 * (PH + 30) + 30)
+    top = 16 + sum(size + 4 for _, size in head)
+    Hp = int(top + rows * 2 * CELL + len(notes) * (TEXT + 3) + 24)
     c, images = [], []
     put = lambda s: c.append(s.encode() if isinstance(s, str) else s)
+    say = lambda x, y, s, size=TEXT: put(b'0 0 0 rg BT /F1 %d Tf %.2f %.2f Td (%s) Tj ET' % (size, x, y, _text(s)))
+
+    def bar(x, y, height, unit, ticks):
+        """ticks: [(0..1, words)], of which one that would lie on an earlier one is left out"""
+        images.append((1, 128, shade(np.linspace(1, 0, 128)[:, None]).tobytes()))
+        put(f'q 12 0 0 {height:.2f} {x:.2f} {y:.2f} cm /Im{len(images) - 1} Do Q 0 0 0 RG 0.5 w {x:.2f} {y:.2f} 12 {height:.2f} re S')
+        say(x, y + height + 4, unit)
+        there = []
+        for at, words in ticks:
+            Y = y + at * height
+            if all(abs(Y - o) >= TEXT for o in there):
+                there.append(Y)
+                put(f'{x + 12:.2f} {Y:.2f} m {x + 15:.2f} {Y:.2f} l S')
+                say(x + 17, Y - 3, words)
+    unit, by = ('V', 1e-3) if vmax >= 1000 else ('mV', 1) if vmax >= 0.1 else ('µV', 1e3)
+    linear = [(1, f'{vmax * by:.3g}'), *((v / (vmax * by), f'{v:g}') for v in round_steps(vmax * by))]
+    place = lambda v: np.log(v / jmin) / np.log(jmax / jmin)
+    log = [(1, f'> {jmax:.2g}'), (0, f'< {jmin:.2g}'), *((place(v), f'{v:g}') for m in (1, 3) for e in range(-12, 6) for v in [m * 10.0 ** e] if jmin < v < jmax)]
     for n_, li in enumerate(layers):
         m = (lay == li) & ok
         ii, jj = np.divmod(cells[m], W)
@@ -167,25 +204,33 @@ def draw_drop(r, head, marks, out_png):
         jv = np.zeros(ph * pw)
         np.maximum.at(jv, pix, Jm[m])
         empty = cnt == 0
-        for row, (what, img) in enumerate((('drop, mV below the source', vv / vmax),
-                                          ('current density, A/mm² (log)', np.log10(np.maximum(jv, jmax / 300) / (jmax / 300)) / np.log10(300)))):
+        for row, (what, img) in enumerate((('drop below the source', vv / vmax), ('current density (log)', place(np.maximum(jv, jmin))))):
             img = np.where(empty, np.nan, img).reshape(ph, pw)
             images.append((pw, ph, shade(img).tobytes()))
             X0 = 20 + (n_ % cols) * (PW + 20)
-            Y0 = Hp - top - ((n_ // cols) * 2 + row + 1) * (PH + 30) + 10
+            Y0 = Hp - top - ((n_ // cols) * 2 + row) * CELL - PH - 14
             put(f'q {PW:.2f} 0 0 {PH:.2f} {X0:.2f} {Y0:.2f} cm /Im{len(images) - 1} Do Q')
-            put(b'0 0 0 rg BT /F1 %d Tf %.2f %.2f Td (%s) Tj ET' % (TEXT, X0, Y0 + PH + 4, _text(f"{r['layers'][li]}: {what}")))
-            for n, (x, y) in marks:
-                X = X0 + ((x - x0) / h - j0) / bin_ * scale
-                Y = Y0 + PH - ((y - y0) / h - i0) / bin_ * scale
-                if X0 <= X <= X0 + PW and Y0 <= Y <= Y0 + PH:
-                    put(f'0 0 0 RG 1.2 w {circle(X, Y, 6)} S 1 1 1 rg {X + 7:.2f} {Y + 1:.2f} {6 + 5 * len(str(n)):.2f} 10 re f')
-                    put(b'0 0 0 rg BT /F1 9 Tf %.2f %.2f Td (%s) Tj ET' % (X + 8, Y + 3, _text(str(n))))
-    y = Hp - 14
+            say(X0, Y0 + PH + 4, f"{r['layers'][li]}: {what}" if PW > 130 else r['layers'][li])
+            if n_ % cols == cols - 1 or n_ == len(layers) - 1:
+                tall = max(PH, 90)
+                bar(X0 + PW + 14, Y0 + PH - tall, tall, *((unit, linear) if row == 0 else ('A/mm²', log)))
+            rings = [(str(n), X0 + ((x - x0) / h - j0) / bin_ * scale, Y0 + PH - ((y - y0) / h - i0) / bin_ * scale) for n, (x, y) in marks]
+            rings = [(n, X, Y) for n, X, Y in rings if X0 <= X <= X0 + PW and Y0 <= Y <= Y0 + PH]
+            boxes = [(X - 6, Y - 6, X + 6, Y + 6) for _, X, Y in rings]
+            for n, X, Y in rings:   # its number on the side where no other ring or number is
+                w = 3 + 5 * len(n)
+                sides = [(X + 7, Y - 5), (X - 7 - w, Y - 5), (X - w / 2, Y + 7), (X - w / 2, Y - 17)]
+                over = lambda p: sum(p[0] < b[2] and b[0] < p[0] + w and p[1] < b[3] and b[1] < p[1] + 10 for b in boxes)
+                x, y = min(sides, key=over)
+                boxes.append((x, y, x + w, y + 10))
+                put(f'0 0 0 RG 1.2 w {circle(X, Y, 6)} S 1 1 1 rg {x:.2f} {y:.2f} {w:.2f} 10 re f')
+                say(x + 1.5, y + 2, n)
+    y = Hp - 8
+    for line, size in head:
+        y -= size + 4
+        say(20, y + 2, line, size)
+    y = 12 + len(notes) * (TEXT + 3)
     for line in notes:
-        put(b'0 0 0 rg BT /F1 %d Tf 20 %.2f Td (%s) Tj ET' % (TEXT, y, _text(line)))
         y -= TEXT + 3
-    pdf = out_png[:-4] + '.pdf'
-    open(pdf, 'wb').write(_pdf(Wp, Hp, b'\n'.join(c), images))
-    subprocess.run(['pdftoppm', '-png', '-r', '120', '-singlefile', pdf, out_png[:-4]], check=True)
-    return out_png
+        say(20, y, line)
+    written(png, Wp, Hp, b'\n'.join(c), images)

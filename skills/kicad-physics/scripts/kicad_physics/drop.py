@@ -607,3 +607,51 @@ def text(r, d, net, source, loads, sense, given):
         marks += [(len(marks) + 1, tuple(vias[0][1]))]
     lines.append(f"Loss in the copper: {r['power'] * 1000:.1f} mW")
     return '\n'.join(lines), marks
+
+
+def numbers(r, d, net, source, loads, marks, given):
+    """The answer as plain numbers, for drop.json: mm, mV, A, A/mm², mW. `error_mV` holds the ± of the words"""
+    from . import picture
+    shown, *_ = picture.ranges(r)
+    per = {}
+    for i, at, la, lb in r['vias']:
+        k = tuple(round(float(v), 3) for v in at)
+        per[k] = max(per.get(k, 0), float(i))
+    vias = [dict(amps=i, at=list(k)) for k, i in sorted(per.items(), key=lambda x: -x[1])]
+    dens = sorted(r['density'], key=lambda x: -x[3])
+    of = lambda what, e: {k: dict(drop_mV=float(v) * 1000, error_mV=float(r[e][k]) * 1000) for k, v in r[what].items()}
+    drops = of('drop', 'err')
+    return dict(board=d['board'], net=net, amps=sum(a for *_, a in loads), source=list(source),
+                loads=[dict(load=n, amps=a, **drops[n], **(dict(worst_pad=r['split'][n][0], worst_pad_mV=float(r['split'][n][1]) * 1000) if n in r['split'] else {})) for n, _, a in loads],
+                sense=[dict(pad=k, **v) for k, v in (of('sense', 'sense_err') if r['sense'] else {}).items()],
+                density=[dict(layer=l, p99=float(q), peak=float(j), at=[float(v) for v in p]) for j, l, p, q in dens],
+                vias=vias, loss_mW=float(r['power']) * 1000, cell_mm=float(r['cell_mm']), note=r['note'] or None,
+                assumed=dict(**({} if 'temp' in given else dict(temp_C=25)), **({} if 'plating' in given else dict(plating_mm=float(r['plating'])))),
+                marks=[dict(number=n, what='density' if n <= min(3, len(dens)) else 'via', at=[float(v) for v in p]) for n, p in marks],
+                picture=dict(layers=shown['layers'], drop_mV=[0, shown['drop_mV']], density=list(shown['density']), x_mm=list(shown['x']), y_mm=list(shown['y'])))
+
+
+def page(n, title, rings, text, board):
+    """drop.md: the picture, the numbers in tables, and what was assumed"""
+    row = lambda *cells: '| ' + ' | '.join(str(c) for c in cells) + ' |'
+    at = lambda p: f'{p[0]:.2f}, {p[1]:.2f}'
+    v = volts_of(n['net'])
+    p = n['picture']
+    known = [l for l in text.splitlines() if l.startswith(('NOT RESOLVED', 'Coarser', 'ASSUMED'))]
+    out = [f'# {title}', '', f'{board}, net {n["net"]}, direct current.', '', '![Drop above, current density below, by layer](drop.png)', '',
+           f'{rings} x {p["x_mm"][0]:.1f} to {p["x_mm"][1]:.1f} mm, y {p["y_mm"][0]:.1f} to {p["y_mm"][1]:.1f} mm, y down as in KiCad. '
+           'Layers with under 5 % of the most current density are left out.', '',
+           '## Drop from the source', '', row('Load', 'A', 'mV', '±', *(['%'] if v else [])), row('---', *['--:'] * (4 if v else 3))]
+    out += [row(x['load'], f"{x['amps']:g}", f"{x['drop_mV']:.2f}", f"{max(x['error_mV'], 0.005):.2f}", *([f"{x['drop_mV'] / (10 * v):.2f}"] if v else [])) for x in n['loads']]
+    out += [''] * bool(n['sense']) + [f"Sense point {x['pad']}: {x['drop_mV']:.2f} mV ± {max(x['error_mV'], 0.005):.2f} below the source; regulation takes that back." for x in n['sense']]
+    out += ['', '## Current', '', row('Layer', '99 % below, A/mm²', 'peak, A/mm²', 'at, mm'), row('---', '--:', '--:', '---')]
+    out += [row(x['layer'], f"{x['p99']:.1f}", f"{x['peak']:.0f}", at(x['at'])) for x in n['density']]
+    out += ['', 'Peaks are at corners and pad edges, where current crowds, and grow with finer cells: go by the 99 %.']
+    if n['vias']:
+        out += ['', row('Via at, mm', 'A'), row('---', '--:'), *(row(at(x['at']), f"{x['amps']:.2f}") for x in n['vias'][:10])]
+        out += ['', f"The ten with the most of {len(n['vias'])}."] if len(n['vias']) > 10 else []
+    out += ['', f"Loss in the copper: {n['loss_mW']:.1f} mW.", '', '## What this rests on', '', *(f'- {l}' for l in known), f"- Cells of {n['cell_mm']:.4f} mm at the finest; ± from three sizes of them."]
+    if '\nWidth for +' in text:  # --dt
+        first, *more = ('Width for +' + text.split('\nWidth for +')[1]).splitlines()
+        out += ['', f'## {first.rstrip(":")}', '', *(f'- {l.strip()}' for l in more)]
+    return '\n'.join(out) + '\n'

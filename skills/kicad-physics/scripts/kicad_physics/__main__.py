@@ -28,7 +28,7 @@ c.add_argument('--tol', type=float, default=10.0, help='percent; default 10, as 
 c.add_argument('--rise', type=float, help='rise time in ns, if the person knows it: far-end crosstalk in percent')
 c.add_argument('--fab-stackup', action='store_true', help="the person said the board's stackup is the fab's")
 c.add_argument('--all', action='store_true', help='every problem, and the impedance of every checked net')
-c.add_argument('-o', '--out', help='PNG; default in $TMPDIR/kicad-physics')
+c.add_argument('-o', '--out', metavar='FOLDER', help='for impedance.png and impedance.md; default in $TMPDIR/kicad-physics')
 c.add_argument('--board', help=argparse.SUPPRESS)        # a dump.py file instead of the open board: for tests
 c.add_argument('--jobs', type=int, help=argparse.SUPPRESS)
 c.add_argument('--long', action='store_true', help='go on even if it takes more than two minutes')
@@ -46,15 +46,20 @@ c.add_argument('--cell', type=float, metavar='MM', help='the finest cells, if it
                '(then less exact; the error says how much)')
 c.add_argument('--drill', type=float, metavar='MM', help="the vias' drill where KiCad gives none a fab drills; default 0.1 (assumed)")
 c.add_argument('--long', action='store_true', help='go on with finer cells even if it takes more than two minutes')
+c.add_argument('--title', help='of the picture; default: net, current, source and loads')
 c.add_argument('--dt', type=float, metavar='K', help='where are its tracks, necks and vias too narrow for this temperature rise?')
-c.add_argument('-o', '--out', help='PNG; default in $TMPDIR/kicad-physics')
+c.add_argument('-o', '--out', metavar='FOLDER', help='for drop.png, drop.md and drop.json (all numbers); default in $TMPDIR/kicad-physics')
 c.add_argument('--board', help=argparse.SUPPRESS)
 calc.arguments(commands)
+for c in commands.choices.values():  # before the command or after it
+    c.add_argument('-p', '--project', default=argparse.SUPPRESS, help="as kc's: any file of the project or its directory")
 
 
 def checked(a):
     """One line for each argument that makes no sense, before anything is read"""
     bad = []
+    if a.out and (os.path.isfile(a.out) or a.out.endswith(('.png', '.pdf'))):
+        bad.append(f'-o {a.out}: a folder, made if need be; the picture and the words go in there')
     if a.command == 'impedance':
         for t in a.target:
             if not re.fullmatch(r'[^=]+=\d+(\.\d+)?[ds]?', t):
@@ -116,12 +121,22 @@ def main():
         r = impedance.check(d, a.target, a.nets, a.tol, a.jobs, a.rise, a.long)
     except impedance.Problem as e:
         sys.exit(f'kp impedance: {e}')
-    out = a.out or os.path.join(work, f"impedance-{d['board'].rsplit('.', 1)[0]}.png")
-    text = report.text(r, d, a.tol, a.fab_stackup, a.all, out if r['targets'] else None)
+    out = folder(a, work, d['board'].rsplit('.', 1)[0])
+    png = os.path.join(out, 'impedance.png')
+    text = report.text(r, d, a.tol, a.fab_stackup, a.all, png if r['targets'] else None)
     if r['targets']:
         head = [text.splitlines()[0]] + [l for l in text.splitlines() if l.startswith(('ASSUMED', 'Hint', 'Target', 'On target'))]
-        picture.draw(r, d, a.tol, head, r['shown'], out)
+        picture.draw(r, d, a.tol, head, r['shown'], png)
+    title, *lines = [l for l in text.splitlines() if l.strip() and not l.startswith('Picture: ')]
+    with open(os.path.join(out, 'impedance.md'), 'w') as f:
+        f.write(f'# {title}\n\n' + ('![Impedance along the tracks](impedance.png)\n\n' if r['targets'] else '') + re.sub(r'\n{3,}', '\n\n', '\n'.join(f'- {l.strip()}' if l.startswith(' ') else f'\n{l}\n' for l in lines)).strip() + '\n')
     print(text)
+
+
+def folder(a, work, name):
+    out = a.out or os.path.join(work, f'{a.command}-{name}')
+    os.makedirs(out, exist_ok=True)
+    return out
 
 
 def read(a, work):
@@ -164,10 +179,19 @@ def drop_command(a, d, work):
     text, marks = drop.text(r, d, net, a.source, loads, a.sense, given)
     if a.dt:
         text += '\n' + calc.narrow_text(r, d, net, a.dt, sum(x for _, _, x in loads))
-    out = a.out or os.path.join(work, f"drop-{net.strip('/').replace('/', '_')}.png")
-    picture.draw_drop(r, text.splitlines(), marks, out)
-    print(text + f'\nPicture: {out} (numbers: the places of the most current density, then of the '
-          'via with the most current)')
+    out = folder(a, work, net.strip('/').replace('/', '_'))
+    n = drop.numbers(r, d, net, a.source, loads, marks, given)
+    worst = max(n['loads'], key=lambda x: x['drop_mV'])
+    title = a.title or f"{impedance.short(net)}: {n['amps']:g} A from {', '.join(a.source)} to {', '.join(x['load'] for x in n['loads'])}"
+    dens = sum(m['what'] == 'density' for m in n['marks'])
+    rings = f"Rings: {('1', '1 and 2', '1 to 3')[dens - 1]}, the most current density" + (f'; {len(marks)}, the via with the most current' if n['vias'] else '') + '. Grey: no copper of the net.'
+    picture.draw_drop(r, [title, f"most drop {worst['drop_mV']:.3g} ± {max(worst['error_mV'], 0.005):.2g} mV at {worst['load']}, loss {n['loss_mW']:.3g} mW"],
+                      [l.replace('the ± below says how far off it may be', 'the ± says how far off it may be') for l in text.splitlines() if l.startswith(('NOT RESOLVED', 'Coarser'))] + [rings], marks, os.path.join(out, 'drop.png'))
+    with open(os.path.join(out, 'drop.json'), 'w') as f:
+        json.dump(n, f, indent=1, ensure_ascii=False)
+    with open(os.path.join(out, 'drop.md'), 'w') as f:
+        f.write(drop.page(n, title, rings, text, d['board']))
+    print(text + f'\nPicture, the same as a page, and all numbers: {out}/drop.png, drop.md, drop.json')
 
 
 def source_doubts(d, net, names):
