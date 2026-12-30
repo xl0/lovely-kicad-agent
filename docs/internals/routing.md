@@ -81,7 +81,7 @@ Over 127 real plans of the whisper-cam work, 39 % of the time went into step 4, 
 | `U601 has 19 of the 24 open lines` | It is about one part, not about routing | Move it, or lay its lines first |
 | `also new, where the tracks cut zones apart` | A filled area was cut and joined again by tracks | If it carries current: `kp drop` |
 
-The levers: which nets go into one call, `--may-move`, `--again`, `--cost LAYER=`, `--planes`, `--spare NET`, `--width`, `--keep-off BOX`, `--leave`, `--seconds`. The most effective one is not an option: **what goes together into one call.**
+The levers: which nets go into one call, `--from PLAN`, `--may-move`, `--again`, `--cost LAYER=`, `--planes`, `--spare NET`, `--width`, `--keep-off BOX`, `--leave`, `--seconds`. The most effective one is not an option: **what goes together into one call.**
 
 ## A run: a board in six decisions
 

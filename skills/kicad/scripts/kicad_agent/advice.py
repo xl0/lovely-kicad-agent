@@ -28,27 +28,40 @@ def fills(board, planes):
     return out
 
 
-def cuts(supplies, tracks, spared, usual):
-    """A line about filled copper of supplies that tracks of others now cut. supplies: `fills` before, without ground. No rule check minds that; the volts and the heat do"""
-    found = collections.defaultdict(lambda: [0, collections.Counter(), collections.Counter()])  # {net: [mm, by layer, by whose tracks]}
+def across(supplies, tracks):
+    """(net, layer, whose track, mm of it) wherever one of these tracks lies in the filled copper of another net"""
     for (layer, net), there in supplies.items():
         for t in tracks:
-            if t.layer == layer and t.net.name != net:
+            if not isinstance(t, Via) and t.layer == layer and t.net.name != net:
                 (x, y), (u, v) = ((p.x / MM, p.y / MM) for p in (t.start, t.end))
                 long = math.dist((x, y), (u, v))
                 n = max(1, math.ceil(long / 0.5))
-                mm = sum(any(piece.has((x + (u - x) * (k + 0.5) / n, y + (v - y) * (k + 0.5) / n)) for piece in there) for k in range(n)) * long / n
-                if mm:
-                    found[net][0] += mm
-                    found[net][1][layer_name(layer)] += mm
-                    found[net][2][t.net.name] += mm
+                if mm := sum(any(piece.has((x + (u - x) * (k + 0.5) / n, y + (v - y) * (k + 0.5) / n)) for piece in there) for k in range(n)) * long / n:
+                    yield net, layer, t.net.name, mm
+
+
+def lies_in(supplies, tracks):
+    """{net: mm of its tracks in this copper of others}"""
+    out = collections.Counter()
+    for _, _, whose, mm in across(supplies, tracks):
+        out[whose] += mm
+    return out
+
+
+def cuts(supplies, tracks, spared, usual):
+    """A line about filled copper of supplies that tracks of others now cut. supplies: `fills` before, without ground. No rule check minds that; the volts and the heat do"""
+    found = collections.defaultdict(lambda: [0, collections.Counter(), collections.Counter()])  # {net: [mm, by layer, by whose tracks]}
+    for net, layer, whose, mm in across(supplies, tracks):
+        found[net][0] += mm
+        found[net][1][layer_name(layer)] += mm
+        found[net][2][whose] += mm
     told = [(n, mm, by, whose) for n, (mm, by, whose) in sorted(found.items(), key=lambda x: -x[1][0]) if mm >= CUT]
     if not told:
         return []
     line = 'CUTS FILLED COPPER OF SUPPLIES, which no rule check minds: ' + '; '.join(
-        f'{short(n)} {mm:.0f} mm ({", ".join(f"{k} {x:.0f}" for k, x in by.most_common(3))}; most of it by {some([short(w) for w, _ in whose.most_common(3)])})' for n, mm, by, whose in told[:6]) + (f'; and {len(told) - 6} nets more' if len(told) > 6 else '')
+        f'{short(n)} {mm:.0f} mm ({", ".join(f"{k} {x:.0f}" for k, x in by.most_common(3))}; most of it by {some([short(w) for w, _ in whose.most_common(5)])})' for n, mm, by, whose in told[:6]) + (f'; and {len(told) - 6} nets more' if len(told) > 6 else '')
     left = [n for n, *_ in told if n not in spared]
-    return [line + '. If it carries current: ' + (f'--spare {" ".join(short(n) for n in left[:6])} makes each mm there cost {usual} (NET=TIMES: another price); ' if left else 'a higher price, or --keep-off; ') + 'then `kp drop` tells what is left']
+    return [line + '. If it carries current: ' + (f'--spare {" ".join(short(n) for n in left[:6])} makes each mm there cost {usual} (NET=TIMES: another price); ' if left else 'a higher price, or --keep-off; ') + 'with --from and the number of this plan only the nets that cut them are laid anew. Then `kp drop` tells what is left']
 
 
 def slots(before, after, tracks):

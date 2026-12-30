@@ -37,7 +37,7 @@
 //   swap NET FIRST LAST            the net may choose: pads whose obs have a number from FIRST to LAST as their net are places for it to end, if it has terms
 //                                  there. One net each. Each such pad has a number of its own, which is no net to lay
 //   dear PIECE NET LAYER COST N X Y ...     filled copper of NET that others had better leave whole: a mm of their track in it costs COST mm, a via as much as
-//                                  1 mm there. More lines of a PIECE are holes in it
+//                                  1 mm there. COST 1: only to tell, after the rounds, how much of it the tracks of others cut. More lines of a PIECE are holes in it
 //   guide NET LAYER WIDTH N X Y ...         stay within WIDTH of this line, on LAYER (-1: any); more lines of a net add up
 //
 // Options of note: gentle=1: what is `laid` stays, and what is open finds room by few others giving way. loose=MM: with that, a change stands that is
@@ -107,7 +107,7 @@ double stopAt = 1e30;   // no search goes on after that
 
 double STEP, X0, Y0; int NX, NY, NXY, NL;
 struct Dear { int piece, net, layer; double cost; Poly p; }; vector<Dear> dear; vector<array<double, 2>> dearOf = { { 0, 0 } };   // [k]: its net, and what a mm costs more there
-vector<vector<uint8_t>> dearAt;   // by layer and cell: which, 0: none. Empty if there is nothing dear
+vector<vector<uint8_t>> dearAt, cutAt;   // by layer and cell: which, 0: none; what costs, and all. Empty if there is nothing
 vector<double> layerCost; vector<char> layerPref, layerRoutable; vector<string> layerName;
 enum { TT, TV, VT, VV };
 vector<Class> classes; int C;   // the first C have maps, the others tell what these are like in places
@@ -1155,14 +1155,15 @@ int main( int argc, char** argv )
     }
     if( !dear.empty() )
     {
-        dearAt.assign( NL, vector<uint8_t>( NXY, 0 ) ); map<pair<int, double>, int> known; int last = INT32_MIN;
+        cutAt.assign( NL, vector<uint8_t>( NXY, 0 ) ); map<pair<int, double>, int> known; int last = INT32_MIN; bool costs = false;
         for( auto& d : dear )
         {
             auto [f, isNew] = known.insert( { { d.net, d.cost }, (int) dearOf.size() } ); if( isNew ) dearOf.push_back( { (double) d.net, d.cost - 1 } );
             if( dearOf.size() > 255 ) { cerr << "too many kinds of dear copper\n"; return 2; }
-            const uint8_t k = d.piece == last ? 0 : f->second; last = d.piece;   // a hole after its piece
-            cellsNear( d.p, 0, [&]( Cell q ) { dearAt[d.layer][q] = k; } );
+            const uint8_t k = d.piece == last ? 0 : f->second; last = d.piece; costs |= d.cost != 1;   // a hole after its piece
+            cellsNear( d.p, 0, [&]( Cell q ) { cutAt[d.layer][q] = k; } );
         }
+        if( costs ) dearAt = cutAt;
     }
     if( talk ) cerr << NX << " x " << NY << " x " << NL << ", " << nets.size() << " nets, " << total << " connections, " << dead << " pads without access, " << now() << " s to set up\n";
 
@@ -1232,16 +1233,28 @@ int main( int argc, char** argv )
     {
         const size_t end = min( fresh.size(), k + atOnce );
         #pragma omp parallel for schedule( dynamic, 1 )
-        for( size_t j = k; j < end; j++ ) route( nets[fresh[j]], pres, gentle );
+        for( size_t j = k; j < end; j++ )
+        {
+            // Where others lie already, past them if there is a way: across them it would take all these up again
+            Net& n = nets[fresh[j]]; const bool past = kept && !gentle; route( n, past ? 0 : pres, past || gentle ); if( past && n.open ) route( n, pres, false );
+        }
         for( size_t j = k; j < end; j++ ) mark( nets[fresh[j]] );
         if( talk && now() - said > 10 ) { said = now(); cerr << "first round: " << end << " of " << fresh.size() << " nets, " << said << " s\n"; }
     }
-    int bad = 0, least = INT32_MAX, since = 0;
+    int bad = 0, least = INT32_MAX, since = 0; double toldCuts = 0;
     for( it = 1; !gentle && it <= P["iters"] && now() < stopAt; it++ )
     {
         vector<int> hot; bad = 0;
         for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless ) k++; if( k ) { hot.push_back( i ); bad += k; } }
         if( talk ) cerr << expanded / 1000000 << " M; round " << it << ": " << hot.size() << " nets in conflict at " << bad << " places, " << now() << " s, " << searching << " of it searching\n";
+        if( talk && !cutAt.empty() && now() - toldCuts > 15 )
+        {
+            toldCuts = now(); map<int, double> cut; vector<pair<double, string>> most;
+            for( auto& n : nets ) for( auto& p : n.paths ) for( size_t k = 1; k < p.states.size(); k++ ) if( const Cell s = p.states[k]; s / NXY == p.states[k - 1] / NXY )
+                if( const int d = cutAt[s / NXY][s % NXY]; d && dearOf[d][0] != n.id ) cut[dearOf[d][0]] += STEP;
+            for( auto [id, mm] : cut ) if( mm >= 5 ) most.push_back( { mm, nets[netIndex[id]].name } );
+            std::sort( most.rbegin(), most.rend() ); cerr << "cuts:"; for( size_t k = 0; k < min<size_t>( most.size(), 8 ); k++ ) cerr << " " << most[k].second << " " << lround( most[k].first ); cerr << "\n";
+        }
         if( bad < least ) { least = bad; since = it; }
         if( hot.empty() || ( !soft.empty() && it > since + 15 ) ) break;   // where a soft one is the only way, it never settles
         shuffle( hot.begin(), hot.end(), rnd );

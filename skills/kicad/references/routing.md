@@ -18,6 +18,8 @@ A plan that leaves lines open which are joined now is refused too, by name; `--a
     kc route --at U3 U4.7                 # the nets of these parts and pads
     kc route --area 80,50,120,80          # the nets with a pad in there; --inside: no new copper outside
     kc route --all --seconds 120          # all that is open
+    kc route --from 26 --spare 5V         # go on from plan 26, applied or not: of its nets what still fits stays as it lay there; anew are only nets whose parts have
+                                          # moved, that something is in the way of now, or that cut the copper --spare names. A minute, not twenty
     kc route SDA SCL --again              # take up what they have and lay it anew; locked and grouped tracks stay;
                                           # what finds no way again is left as it was ("NO BETTER WAY")
     kc route --at J1 --again --leave 20,30,35,60 'USB_*'     # but not what reaches into this box, nor these nets: a fan-out laid by hand
@@ -54,6 +56,15 @@ A signal layer with a pour between its tracks is told from a plane by them: more
 as dear. A plane that is cut that badly already passes for one, too: the answer says so (`is taken for a signal layer`), and `--planes In2.Cu` keeps off it.
 The answer names them, also if lines stay open for it. A track in a plane cuts the way back of what runs over it: open one only if the person wants it,
 `--cost In2.Cu=3` for that one, `--planes none` for all.
+
+## A large board: go on, don't begin anew
+
+The first run of some hundred nets takes many minutes. It is seldom right at once, and seldom wrong everywhere:
+
+- Look at the lines that `kc route` writes while it works: `AS IT LOOKS NOW it cuts filled copper of others: 5V 540 ...`. If it cuts what must stay whole, stop it and name that with `--spare`.
+- A plan that is nine tenths right: `--from N` with what was missing (`--spare`, `--keep-off`, moved parts), again and again. It need not be on the board.
+- On the board already: `e.unroute` or `--again` for the nets that are wrong, not for all. `--may-move` with the nets that the answer names (`other lines took the room: X`), a dozen at most.
+- `--no-keep-room` in all runs but the last. Ground and supplies first, or last: a pad that loses its fill to a new line gets a via; where there is no room the answer names it.
 
 ## Parts with fine pitch first: `kc fanout`
 

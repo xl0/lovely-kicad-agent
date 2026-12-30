@@ -220,11 +220,87 @@ class Fenced(Small):
                           *(('F.Cu', (6 + .7 * (k % 30), 42 + .7 * (k // 30)), (6.4 + .7 * (k % 30), 42 + .7 * (k // 30)), None) for k in range(300))])  # many, for how often they are read
 
     def torn(self, *arguments):
-        """`kc route` with a router that does not know of OLD at first and brings it back open"""
-        done = subprocess.run([f'{ROOT}/skills/kicad/.venv/bin/python', f'{ROOT}/agent-loop/routing/torn_router.py', 'OLD', '--', '-p', self.pro, 'route', 'A', 'B', '--may-move', 'OLD', '--seconds', '4', *arguments],
-                              capture_output=True, text=True, env=ENV, cwd=TMP)
-        d = next(iter(re.findall(r'^(/\S+)/plan\.png$', done.stdout, re.M)), None)
-        return done.stdout + done.stderr, json.load(open(f'{d}/plan.json')) if d else None
+        return forgetful(self, 'OLD', 'A', 'B', '--may-move', 'OLD', *arguments)
+
+
+def forgetful(board, net, *arguments):
+    """`kc route` with a router that does not know of this net at first and brings it back open; NET!: that never hears of it"""
+    done = subprocess.run([f'{ROOT}/skills/kicad/.venv/bin/python', f'{ROOT}/agent-loop/routing/torn_router.py', net, '--', '-p', board.pro, 'route', *arguments, '--seconds', '4'],
+                          capture_output=True, text=True, env=ENV, cwd=TMP)
+    d = next(iter(re.findall(r'^(/\S+)/plan\.png$', done.stdout, re.M)), None)
+    return done.stdout + done.stderr, json.load(open(f'{d}/plan.json')) if d else None
+
+
+def pockets():
+    """A line that lies a long way round, and laid anew closes the pocket in which a ground pad has its fill"""
+    pocket = [((28, 18), (28, 22)), ((28, 18), (33.6, 18)), ((28, 22), (33.6, 22))]
+    around = [((34, 12), (40, 12)), ((40, 12), (40, 28)), ((40, 28), (34, 28))]
+    for full in (False, True):
+        lines = [*(('F.Cu', a, b, None) for a, b in pocket), *(('F.Cu', a, b, 'A') for a, b in around), *(('B.Cu', (27, 17 + k * .5), (35, 17 + k * .5), None) for k in range(13) if full)]
+        board = Small(f'pocket{int(full)}', dict(A=((34, 12), (34, 28)), GND=((30, 20), (12, 12))), lines, planes={'F.Cu': 'GND', 'B.Cu': 'GND'})
+        board.kc('start', '--convert')
+        board.py("\nwith pcb.edit('joined') as e: e.via((15, 40), net='GND')")
+        out, plan = forgetful(board, 'GND!', 'A', '--again', '--planes', 'B.Cu')
+        if not full:
+            check('a ground pad that loses its fill to a line laid anew gets a via, and the line stays', plan and plan['new'] and plan['removed'] and not plan['open'] and plan['nets'].get('GND', [0, 0])[1] == 0
+                  and 'got a via of their own: GND (1)' in out, out)
+        else:
+            check('  no room for that via: the plan is offered, the pad named', plan and plan['new'] and plan['removed'] and plan['nets']['GND'] == [0, 1] and re.search(r'WORSE.*GND: GND0\.1', out), out)
+            code, said = board.kc('route', '--apply', '1')
+            check('  --apply does not do it unasked', code and '--anyway' in said, said)
+        board.kc('stop', '--discard')
+
+
+def going_on():
+    """--from: four lines laid; then something lies in the way of one, and another cuts a supply that is to be spared"""
+    board = Small('going', {'A': ((15, 40), (45, 40)), 'B': ((15, 44), (45, 44)), 'C': ((15, 35), (45, 35)), 'S': ((15, 20), (45, 20)), '5V': ((27, 17), (33, 23)), 'NEW': ((50, 10), (50, 45))}, [])
+    board.kc('start', '--convert')
+    board.py("\nwith pcb.edit('supply') as e: e.zone('5V', 'F.Cu', [(25, 15), (35, 15), (35, 25), (25, 25)])")
+    code, out, first, d = board.route('A', 'B', 'C', 'S')
+    check('four lines, one of them across a supply', not code and first and not first['open'] and re.search(r'CUTS FILLED COPPER OF SUPPLIES.*5V .*by S\)', out), out)
+    board.py("\nwith pcb.edit('in the way') as e: e.zone(None, ['F.Cu', 'B.Cu'], [(29, 34), (31, 34), (31, 36), (29, 36)], keepout='tracks vias')")
+    ways = lambda number: json.loads(board.py("""
+import collections, json, os
+from kipy.board_types import Via, unwrap
+from kipy.proto.common.commands import editor_commands_pb2 as ec
+with open(sys.argv[1] + '/edits.pb', 'rb') as f:
+    items = [unwrap(x) for x in ec.ApplyEdits.FromString(f.read()).as_read[1].items]
+out = collections.defaultdict(list)
+for x in items: out[x.net.name].append(sorted([[p.x, p.y] for p in ((x.position,) if isinstance(x, Via) else (x.start, x.end))]))
+print(json.dumps({n: sorted(v) for n, v in out.items()}))""", f'{os.path.dirname(d)}/{number}').split('\n')[-1])
+    code, out, plan, _ = board.route('--from', '1', '--spare', '5V')
+    was, now = ways(1), ways(2)
+    check('--from: its nets without naming them; what fits stays to the nm, what does not is laid anew', not code and plan and not plan['open'] and was['A'] == now['A'] and was['B'] == now['B'] and was['C'] != now['C'], out)
+    check('  a net that cuts what --spare names is laid anew, round it', was['S'] != now['S'] and 'CUTS' not in out and re.search(r'FROM PLAN 1: 3 of 4 nets.*anew.*: S', out), out)
+    code, out = board.kc('route', '--from', '9')
+    check('  no such plan: told', code and 'no such plan' in out, out)
+    board.kc('stop', '--discard')
+
+
+def pushing():
+    """A gap in a fence through whose middle a line goes. A second one has room only if that makes some"""
+    fence = [(layer, (30, a), (30, b), None) for layer, a, b in (('F.Cu', 5.7, 9.25), ('F.Cu', 10.75, 49.3), ('B.Cu', 5.7, 49.3))]
+    board = Small('push', {'A': ((15, 10), (45, 10)), 'B': ((15, 14), (45, 14))}, [*fence, ('F.Cu', (15, 10), (45, 10), 'A')])
+    board.kc('start', '--convert')
+    said = board.py("""
+from kicad_agent import route
+from kicad_agent.boardio import ratsnest
+from kicad_agent.board import layer_name
+api = pcb.api
+line, = [e for e in ratsnest(api) if e.net.name == 'B']
+was = {i: route.as_it_lies(x) for i, x in route.copper(api).items()}
+done = route.pushed_through(api, line, [l for l in api.get_enabled_layers() if layer_name(l) == 'F.Cu'])
+now = {i: route.as_it_lies(x) for i, x in route.copper(api).items() if x.net.name != 'B'}
+print(done, len(ratsnest(api)), sorted(now.values()) != sorted(was.values()))""")
+    check('KiCad\'s router lays a line where another has to be pushed aside', said.split('\n')[-1] == 'True 0 True', said)
+    board.kc('stop', '--discard')
+    board = Small('push2', {'A': ((15, 10), (45, 10)), 'B': ((15, 14), (45, 14))}, [*fence, ('F.Cu', (15, 10), (45, 10), 'A')])
+    board.kc('start', '--convert')
+    code, out, plan, _ = board.route('B', checked=False)
+    check('  but `kc route` pushes nothing that is not of its plan', not code and plan and plan['open'] and not plan['removed'] and not plan['new'], out)
+    code, out, plan, _ = board.route('B', '--may-move', 'A', checked=False)
+    check('  with --may-move it does, or lays both anew', not code and plan and not plan['open'], out)
+    board.kc('stop', '--discard')
 
 
 def servers():
@@ -252,6 +328,9 @@ def bundles():
 
 def main():
     bundles()
+    pockets()
+    going_on()
+    pushing()
     pic = Project('pic_programmer')
     pic.kc('start')
     said = pic.py(NAMES)

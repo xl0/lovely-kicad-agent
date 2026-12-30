@@ -78,6 +78,9 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       zones anew from nothing, instead of only what was cut; meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
+- [ ] Routing with the agent's judgement in the middle of a search (user, 30 Dec): the router goes on by itself, and between two rounds
+      reads what the agent has written meanwhile (spare this supply, nothing here, this net first, leave that one). It tells in two or three lines, with a small
+      picture, where judgement would help: a supply being cut, more nets than room in a gap, lines without hope. No answer: it goes on. After the search is faster
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)

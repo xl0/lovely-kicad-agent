@@ -224,7 +224,8 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     they were read before. soft: groups of nets, pairs mostly, whose tracks may be crossed where there is no other way: the result then has
     `crossed`, the number of the group, a place, and for which nets; it has to be taken up. window: x0, y0, x1, y1 in mm, the router sees no more of the board,
     and of a net only the pieces that reach in there. as_net: {id of a pad: the number it goes by}, one of no net of the board: `kc route --swap` tells
-    the router who may end there. spare: {net: what a mm of others' track costs in the filled copper of its zones, as it is now}"""
+    the router who may end there. spare: {net: what a mm of others' track costs in the filled copper of its zones, as it is now; 1: no more
+    than elsewhere, but the router tells while it works how much is cut}"""
     progress.at('writing down for the router what is there')
     tracks, vias = ([x for x in items if x.id.value not in gone] for items in (board.get_tracks(), board.get_vias()))
     tracks, vias = once(sorted(tracks, key=lambda t: -t.width)), once(vias)
@@ -836,8 +837,8 @@ def inside(polygon, p):
     return odd
 
 
-def as_laid(board, names, head):
-    """[(net, corners)] of what these nets have, for `laid`: of those only that lie on the router's grid but for their ends on pads.
+def as_laid(board, items, head):
+    """[(net, corners)] of these tracks and vias, for `laid`: of those nets only that lie on the router's grid but for their ends on pads.
     head: the first lines of a snapshot"""
     lines = [x.split() for x in head.split('\n')]
     step, x0, y0 = map(float, lines[1][1:4])
@@ -848,15 +849,15 @@ def as_laid(board, names, head):
     def cell(p):
         x, y = (p.x / MM - x0) / step, (p.y / MM - y0) / step
         return (round(x), round(y)) if abs(x - round(x)) < 1e-3 and abs(y - round(y)) < 1e-3 else None
-    for t in board.get_tracks():
-        if t.net.name in names:
+    for t in items:
+        if not isinstance(t, Via):
             a, b, layer = cell(t.start), cell(t.end), index[bt.BoardLayer.Name(t.layer)[3:-3]]
             if a and b and not hasattr(t, 'mid') and (a[0] == b[0] or a[1] == b[1] or abs(a[0] - b[0]) == abs(a[1] - b[1])):
                 out[t.net.name].append(f'2 {a[0]} {a[1]} {layer} {b[0]} {b[1]} {layer}')
             elif not {(t.net.name, p.x, p.y) for p in (t.start, t.end)} & pads:
                 strange.add(t.net.name)
-    for v in board.get_vias():
-        if v.net.name in names:
+    for v in items:
+        if isinstance(v, Via):
             if a := cell(v.position):
                 out[v.net.name].append(f'2 {a[0]} {a[1]} 0 {a[0]} {a[1]} {len(index) - 1}')
             else:
