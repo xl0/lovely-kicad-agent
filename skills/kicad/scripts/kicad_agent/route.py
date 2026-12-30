@@ -43,7 +43,7 @@ from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlign
 
 from .board import crossing, layer_name, on_layers, within as in_zone  # noqa: E402
 from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, once as each_once, ratsnest, refill, simple, snapshot  # noqa: E402
-from . import advice, bundle  # noqa: E402
+from . import advice, bundle, steer as steering  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, like_pairs, match, net_lengths  # noqa: E402
@@ -421,20 +421,18 @@ def router(d, k, text, options, threads, seeds):
         f.write(text)
     threads = threads or max(1, len(os.sched_getaffinity(0)) // 2)
     seeds = min(seeds, threads)
+    ear = steering.listening(d, k, text, [w[1] for w in (x.split() for x in text[:4000].split('\n')) if w and w[0] == 'layer'])
     running, done, t0, until = {}, {}, time.time(), math.inf
 
     def far():
         """How far the tries are, and what comes of it as it looks now: who sees that it cuts what it may not need not wait for the end"""
         with open(max(glob.glob(f'{glob.escape(d)}/router{k}.*.log'), key=os.path.getmtime)) as f:
-            said = f.read()
-        rounds, cuts = re.findall(r'round (\d+): (\d+) nets in conflict', said), re.findall(r'^cuts: (.+)$', said, re.M)
-        what = 'bettering what is laid' if '\nlegal: ' in said else f'round {rounds[-1][0]}, {rounds[-1][1]} nets still in conflict' if rounds else 'the first round'
-        return f'{len(running)} tries at work, one of them: {what}' + (f'. AS IT LOOKS NOW it cuts filled copper of others: {cuts[-1]} mm' if cuts else '')
+            return f'{len(running)} tries at work, one of them: {steering.state(f.read())}'
     progress.at('searching', far)
     try:
         for seed in range(1, seeds + 1):
             with open(f'{d}/router{k}.{seed}.log', 'w') as log:
-                running[seed] = start(['nice', '-n', '10', ROUTER, f'{d}/snapshot{k}', f'{d}/result{k}.{seed}', f'seed={seed}', f'threads={threads // seeds}', *options],
+                running[seed] = start(['nice', '-n', '10', ROUTER, f'{d}/snapshot{k}', f'{d}/result{k}.{seed}', f'seed={seed}', f'threads={threads // seeds}', f'steer={ear}', *options],
                                                  stderr=log)
         while running and time.time() < until:
             time.sleep(0.05)
@@ -1090,6 +1088,8 @@ def lay_open(c, a, d):
     on_net = list(on_net.values())
     lines += filter(None, (advice.hang_on([([p.part for x in (e.start, e.end) if (p := by_id.get(x.item.value))], e.length.value_nm / MM, None) for e in is_open], 'open lines', on_net),
                            advice.hang_on(advice.long_ways(pads, after.values(), {t.net.name for t in tracks} - poured - of_groups - set(still)), 'lines that go a long way round', on_net)))
+    if words := steering.said(d):
+        lines.append(f'STEERED while it searched: {"; ".join(words)}')
     if a.keep_off and is_open and (inside_ := [e for e in is_open if any(b[0] <= p.position.x_nm / MM <= b[2] and b[1] <= p.position.y_nm / MM <= b[3] for b in (box_of(x.partition(':')[0]) for x in a.keep_off) for p in (e.start, e.end))]):
         lines.append(f'{len(inside_)} of the open lines end in a --keep-off')
     if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:

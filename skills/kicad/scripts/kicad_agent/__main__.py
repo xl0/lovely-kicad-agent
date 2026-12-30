@@ -13,7 +13,7 @@ import traceback
 from kipy.errors import ApiError, ConnectionError
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
-from . import calllog, children, facts, session as sessions
+from . import calllog, children, facts, session as sessions, steer
 from .export import KINDS, export
 from .look import look, render, view
 from .pointing import editors, highlight, show
@@ -161,6 +161,8 @@ command('place', 'plan places for parts: roles from the netlist, routed as a pro
         ('--back', {'metavar': 'N', 'help': 'the reverse of --apply N, also without a window, where there is no undo: parts, texts, and the tracks it took up'}),
         ('--show', {'metavar': 'N', 'help': 'the places of this plan as text: from, to, and what for'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
+command('steer', 'a word to a `kc route` that is searching, heard between two of its rounds', ('words', {'nargs': '+', 'metavar': 'WORD', 'help': steer.HOW}),
+        ('--plan', {'metavar': 'N', 'help': 'which, if several are at work'}))
 BLOCK = '--block', {**FLAG, 'help': 'of a `kc py` with several edit blocks the last one only'}
 command('undo', 'take back what the last `kc` command that changed something did; again: the one before', BLOCK)
 command('redo', 'the reverse of undo', BLOCK)
@@ -364,6 +366,8 @@ def run(a):
             raise Problem('say which part: `kc fanout U3`')
         a.line = sys.argv[1:]
         print('\n'.join(route.plan(s, a, fanout.fan)))
+    elif a.command == 'steer':
+        print('\n'.join(steer.steer(s, a.words, a.plan)))
     elif a.command == 'place':
         from . import place, route
         if a.drop:

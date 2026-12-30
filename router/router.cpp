@@ -858,7 +858,8 @@ double lengthOf( int& vias )
 
 int main( int argc, char** argv )
 {
-    for( int i = 3; i < argc; i++ ) { string a = argv[i]; size_t e = a.find( '=' ); if( !P.count( a.substr( 0, e ) ) ) { cerr << "unknown " << a << "\n"; return 2; } P[a.substr( 0, e )] = stod( a.substr( e + 1 ) ); }
+    string steer;
+    for( int i = 3; i < argc; i++ ) { string a = argv[i]; size_t e = a.find( '=' ); if( a.substr( 0, e ) == "steer" ) { steer = a.substr( e + 1 ); continue; } if( !P.count( a.substr( 0, e ) ) ) { cerr << "unknown " << a << "\n"; return 2; } P[a.substr( 0, e )] = stod( a.substr( e + 1 ) ); }
     if( argc < 3 ) { cerr << "usage: kicad-router SNAPSHOT RESULT [key=value ...]; snapshots of version " << VERSION << "\n"; return 2; }
     // The CPUs that the process may use, not all of the machine: half of them, unless told
     if( !P["threads"] ) P["threads"] = max( 1, omp_get_num_procs() / 2 );
@@ -1241,17 +1242,70 @@ int main( int argc, char** argv )
         for( size_t j = k; j < end; j++ ) mark( nets[fresh[j]] );
         if( talk && now() - said > 10 ) { said = now(); cerr << "first round: " << end << " of " << fresh.size() << " nets, " << said << " s\n"; }
     }
+    // What the agent says meanwhile: whole lines that are added to the file `steer`, heard between two rounds
+    //   spare NET COST       as `dear` has it, for copper that is told there        keep X0 Y0 X1 Y1 LAYERS   mm, a bit mask: nothing here if there is any other way
+    //   first NET            goes as it likes best and stays so: others give way    leave NET                 lays it only if room is left in the end       finish
+    size_t heardTo = 0; bool finish = false, settled = false; set<int> chosen, left, again;   // indices; again: to be laid anew
+    auto hear = [&]
+    {
+        ifstream f( steer ); if( steer.empty() || !f ) return;
+        f.seekg( heardTo ); string line;
+        while( getline( f, line ) && !f.eof() )
+        {
+            heardTo += line.size() + 1; istringstream s( line ); string w; int id; s >> w;
+            auto whoLiesIn = [&]( auto in ) { for( int i : order ) for( auto& p : nets[i].paths ) if( any_of( p.states.begin(), p.states.end(), in ) ) { again.insert( i ); break; } };
+            if( settled && w != "finish" ) { cerr << "late: " << line << "\n"; continue; }   // nothing would sort out any more what crosses
+            if( w == "spare" && !cutAt.empty() )
+            {
+                double cost; s >> id >> cost; set<int> which; for( size_t k = 1; k < dearOf.size(); k++ ) if( dearOf[k][0] == id ) { dearOf[k][1] = cost - 1; which.insert( k ); }
+                if( dearAt.empty() ) dearAt = cutAt;
+                whoLiesIn( [&]( Cell q ) { return which.count( dearAt[q / NXY][q % NXY] ); } ); if( netIndex.count( id ) ) again.erase( netIndex[id] );
+            }
+            else if( w == "keep" && dearOf.size() < 255 )
+            {
+                double x0, y0, x1, y1; int on; s >> x0 >> y0 >> x1 >> y1 >> on; const int k = dearOf.size(); dearOf.push_back( { 0, 99 } );
+                if( cutAt.empty() ) cutAt.assign( NL, vector<uint8_t>( NXY, 0 ) );
+                if( dearAt.empty() ) dearAt = cutAt;
+                for( int l = 0; l < NL; l++ ) if( on >> l & 1 ) cellsNear( Poly{ { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } }, 0, [&]( Cell q ) { dearAt[l][q] = k; } );
+                whoLiesIn( [&]( Cell q ) { return dearAt[q / NXY][q % NXY] == k; } );
+            }
+            else if( ( w == "first" || w == "leave" ) && s >> id && netIndex.count( id ) )
+            {
+                const int i = netIndex[id]; Net& n = nets[i]; if( !count( order.begin(), order.end(), i ) || !n.pours.empty() ) { cerr << "deaf: " << line << "\n"; continue; }
+                if( w == "first" ) { unmark( n ); route( n, 0.01, false ); mark( n ); chosen.insert( i ); left.erase( i ); }
+                else { unmark( n ); n.paths.clear(); mark( n ); n.open = n.clusters - 1; n.hopeless = true; left.insert( i ); chosen.erase( i ); }
+            }
+            else if( w == "finish" ) finish = true;
+            if( talk ) cerr << "heard: " << line << ", " << now() << " s\n";
+        }
+    };
     int bad = 0, least = INT32_MAX, since = 0; double toldCuts = 0;
     for( it = 1; !gentle && it <= P["iters"] && now() < stopAt; it++ )
     {
+        hear(); if( finish ) break;
         vector<int> hot; bad = 0;
-        for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless ) k++; if( k ) { hot.push_back( i ); bad += k; } }
+        for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless || again.count( i ) ) k++; if( k && !chosen.count( i ) && !left.count( i ) ) { hot.push_back( i ); bad += k; } }
         if( talk ) cerr << expanded / 1000000 << " M; round " << it << ": " << hot.size() << " nets in conflict at " << bad << " places, " << now() << " s, " << searching << " of it searching\n";
-        if( talk && !cutAt.empty() && now() - toldCuts > 15 )
+        const bool tell = talk && now() - toldCuts > 15; if( tell ) { toldCuts = now(); cerr << "now:\n"; }
+        if( tell && it > 5 )
         {
-            toldCuts = now(); map<int, double> cut; vector<pair<double, string>> most;
+            // Where judgement would help: places that several nets want, round after round, and nets without any way
+            map<pair<int, int>, map<int, int>> wanted; const int wide = max( 1, (int) lround( 3 / STEP ) );
+            for( int i : hot ) for( auto& p : nets[i].paths ) for( Cell s : p.states ) if( const int l = s / NXY; layerRoutable[l] && occ[trackMap( nets[i].cls, l )][s % NXY] > 1 && history[l][s % NXY] >= 3 * P["hist"] )
+                for( int o = 0; o < 4; o++ ) wanted[{ ( s % NXY % NX + o % 2 * wide / 2 ) / wide * 2 - o % 2, ( s % NXY / NX + o / 2 * wide / 2 ) / wide * 2 - o / 2 }][i]++;
+            vector<pair<int, pair<int, int>>> most; for( auto& [at, who] : wanted ) if( who.size() > 1 ) most.push_back( { (int) who.size(), at } );
+            std::sort( most.rbegin(), most.rend() ); vector<pair<int, int>> told;
+            for( auto& [k, at] : most ) if( told.size() < 3 && none_of( told.begin(), told.end(), [&]( auto& o ) { return abs( o.first - at.first ) < 6 && abs( o.second - at.second ) < 6; } ) )
+            {
+                told.push_back( at ); cerr << "fight: " << cx( ( at.first + 1 ) * wide / 2 ) << " " << cy( ( at.second + 1 ) * wide / 2 ); for( auto [i, c] : wanted[at] ) cerr << " " << nets[i].name; cerr << "\n";
+            }
+            for( int i : order ) if( Net& n = nets[i]; n.open && n.hopeless && !left.count( i ) && n.pours.empty() && !n.stuck.empty() ) cerr << "noway: " << n.name << " " << cx( n.stuck[0] % NXY % NX ) << " " << cy( n.stuck[0] % NXY / NX ) << "\n";
+        }
+        if( tell && !cutAt.empty() )
+        {
+            map<int, double> cut; vector<pair<double, string>> most;
             for( auto& n : nets ) for( auto& p : n.paths ) for( size_t k = 1; k < p.states.size(); k++ ) if( const Cell s = p.states[k]; s / NXY == p.states[k - 1] / NXY )
-                if( const int d = cutAt[s / NXY][s % NXY]; d && dearOf[d][0] != n.id ) cut[dearOf[d][0]] += STEP;
+                if( const int d = cutAt[s / NXY][s % NXY]; d && dearOf[d][0] && dearOf[d][0] != n.id ) cut[dearOf[d][0]] += STEP;
             for( auto [id, mm] : cut ) if( mm >= 5 ) most.push_back( { mm, nets[netIndex[id]].name } );
             std::sort( most.rbegin(), most.rend() ); cerr << "cuts:"; for( size_t k = 0; k < min<size_t>( most.size(), 8 ); k++ ) cerr << " " << most[k].second << " " << lround( most[k].first ); cerr << "\n";
         }
@@ -1263,7 +1317,7 @@ int main( int argc, char** argv )
         for( size_t k = 0; k < hot.size(); k += many )
         {
             const size_t end = min( hot.size(), k + many ); vector<char> clash( many );
-            for( size_t j = k; j < end; j++ ) clash[j - k] = conflicts( nets[hot[j]], false, 1 ) || nets[hot[j]].open || it < 4;
+            for( size_t j = k; j < end; j++ ) clash[j - k] = conflicts( nets[hot[j]], false, 1 ) || nets[hot[j]].open || it < 4 || again.count( hot[j] );
             for( size_t j = k; j < end; j++ ) if( clash[j - k] ) unmark( nets[hot[j]] );
             double began = now();
             #pragma omp parallel for schedule( dynamic, 1 ) num_threads( (int) P["threads"] )
@@ -1274,6 +1328,7 @@ int main( int argc, char** argv )
             searching += now() - began;
             for( size_t j = k; j < end; j++ ) if( clash[j - k] ) mark( nets[hot[j]] );
         }
+        again.clear();
         for( int i : poured ) { unmark( nets[i] ); route( nets[i], pres, false ); mark( nets[i] ); }
         pres = min( pres * P["grow"], P["most"] );
     }
@@ -1327,12 +1382,14 @@ int main( int argc, char** argv )
         int worst = -1, k = 0;
         for( int i : order ) if( !nets[i].paths.empty() ) { int j = conflicts( nets[i], false, 1 );
                 // One with a zone holds much more together: only if nothing else helps
-                if( j && nets[i].pours.empty() ) j += 1 << 20;
+                if( j && nets[i].pours.empty() && !chosen.count( i ) ) j += 1 << 20;
                 if( j > k ) { k = j; worst = i; } }
         if( worst < 0 ) break;
         drop( worst );
     }
     for( int i : out ) { route( nets[i], 0, true ); mark( nets[i] ); }
+    for( int i : left ) { route( nets[i], 0, true ); mark( nets[i] ); }
+    settled = true;
     auto pourAgain = [&] { for( int i : poured ) { unmark( nets[i] ); route( nets[i], 0, true ); mark( nets[i] ); } };
     pourAgain();
     auto openNow = [&] { int o = 0; for( int i : order ) o += nets[i].open; return o; };
@@ -1445,7 +1502,7 @@ int main( int argc, char** argv )
             return false;
         };
         int bestOpen = openNow(); vector<pair<vector<Path>, int>> bestPaths; for( auto& n : nets ) bestPaths.push_back( { n.paths, n.open } );
-        while( now() < until )
+        while( now() < until && ( hear(), !finish ) )
         {
             loose = P["loose"] && lack();
             shuffle( order.begin(), order.end(), rnd ); stable_partition( order.begin(), order.end(), [&]( int i ) { return nets[i].open > 0; } );
@@ -1453,7 +1510,7 @@ int main( int argc, char** argv )
             for( int k = 0; int i : order )
             {
                 if( now() > until ) break;
-                if( k++ % 8 == 0 ) for( int j : order ) if( nets[j].open && nets[j].pours.empty() && now() < until ) improve( j, 0.05 * pow( 40, rnd() % 100 / 100.0 ) );
+                if( k++ % 8 == 0 ) for( int j : order ) if( nets[j].open && nets[j].pours.empty() && !left.count( j ) && now() < until ) improve( j, 0.05 * pow( 40, rnd() % 100 / 100.0 ) );
                 if( !loose && nets[i].pours.empty() && nets[i].touched && !nets[i].open ) improve( i, 0.05 + rnd() % 100 / 200.0 );
                 if( loose ) if( int o = openNow(); o < bestOpen ) { loose = lack(); bestOpen = o; bestPaths.clear(); for( auto& n : nets ) bestPaths.push_back( { n.paths, n.open } ); }
             }

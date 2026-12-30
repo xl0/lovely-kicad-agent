@@ -106,7 +106,7 @@ parts = {
                  for joined in [literal('agent-loop/test_review.py', 'TOGETHER')]
                  for ns in joined + [[n] for n in literal('agent-loop/test_review.py', 'FOUND') if n not in sum(joined, [])]],
     # kc route: what it promises, and --apply beside a person, a part for each case
-    'route': [('promises', '$python agent-loop/routing/test_route.py'), ('fanout', '$python agent-loop/routing/test_fanout.py')]
+    'route': [(n, f'$python agent-loop/routing/test_route.py --part {n}') for n in (*literal('agent-loop/routing/test_route.py', 'SMALL'), 'demos')] + [('fanout', '$python agent-loop/routing/test_fanout.py')]
              + [(n, f'agent-loop/routing/test_apply.py {n}') for n in (*literal('agent-loop/routing/test_apply.py', 'CASES'), 'pairs_and_meanders')],
     'sheets': [(n, f'agent-loop/test_sheets.py --only {n} --out "$logs"') for n in choices('agent-loop/test_sheets.py')],
     'place': [(n, f'$python agent-loop/placement/test_place.py --only {n}') for n in choices('agent-loop/placement/test_place.py')],

@@ -61,10 +61,25 @@ The answer names them, also if lines stay open for it. A track in a plane cuts t
 
 The first run of some hundred nets takes many minutes. It is seldom right at once, and seldom wrong everywhere:
 
-- Look at the lines that `kc route` writes while it works: `AS IT LOOKS NOW it cuts filled copper of others: 5V 540 ...`. If it cuts what must stay whole, stop it and name that with `--spare`.
+- Watch what `kc route` writes while it works, and say a word to it: next section.
 - A plan that is nine tenths right: `--from N` with what was missing (`--spare`, `--keep-off`, moved parts), again and again. It need not be on the board.
 - On the board already: `e.unroute` or `--again` for the nets that are wrong, not for all. `--may-move` with the nets that the answer names (`other lines took the room: X`), a dozen at most.
 - `--no-keep-room` in all runs but the last. Ground and supplies first, or last: a pad that loses its fill to a new line gets a via; where there is no room the answer names it.
+
+## A word to a search that is at work: `kc steer`
+
+The router weighs millimetres, vias and crossings. It does not know which copper carries 30 A, which net may go the long way, or that a part is about to move.
+Run `kc route` in the background and read its progress every half minute or so. These lines ask for judgement; without any answer it goes on by itself:
+
+- `AS IT LOOKS NOW it cuts filled copper of others: 5V 898 ... mm`: may it? `kc steer 'spare 5V=8'` makes that copper 8 times as dear for others, and lays anew what lies in it.
+- `NO ROOM FOR ALL round 143,99: /SD_D1 /SD_D2 /VCCIO_FLASH`: they have wanted the same place for rounds. `kc steer 'first SD_D1'`: it goes as it likes best, the others give way.
+  `'leave VCCIO_FLASH'`: it is laid only if there is room in the end. Often the better answer is a part that moves or a pin that is swapped: `finish`, change that, `--from N`.
+- `NO WAY AT ALL: /OFF_U (from 197,129)`: more time does not help. Look there: `kc look`. `leave` it, or `finish` and make room.
+- `kc steer 'keep 80,50,95,60:B.Cu'`: nothing new in that box if there is any other way. For good, and strictly: a rule area on the board, or `--keep-off`.
+- `kc steer finish`: goes on to clearing up at once. The plan is whole, only with less search behind it.
+
+Several words go into one call, each in quotes. They are heard between two rounds, seconds on most boards. Once it says `bettering what is laid` only `finish` counts.
+The plan tells what was said (`STEERED while it searched`). `--from` does not take words over: name them again as options.
 
 ## Parts with fine pitch first: `kc fanout`
 

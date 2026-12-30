@@ -18,8 +18,11 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
-DEMOS = p.parse_args().source + '/demos'
+p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
+chosen = p.parse_args()
+DEMOS = chosen.source + '/demos'
 TMP = tempfile.mkdtemp(prefix='kr-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
 os.makedirs(ENV['KICAD_CONFIG_HOME'])
@@ -303,6 +306,42 @@ print(done, len(ratsnest(api)), sorted(now.values()) != sorted(was.values()))"""
     board.kc('stop', '--discard')
 
 
+def steering():
+    """Two nets that want the only gap for one line, one that likes to cross a place and one that likes to cross a supply: words to the search decide"""
+    fence = [(layer, (30, a), (30, b), None) for layer, a, b in (('F.Cu', 5.7, 24.5), ('F.Cu', 25.5, 49.3), ('B.Cu', 5.7, 49.3))]
+    board = Small('steer', {'A': ((22, 22), (38, 22)), 'B': ((22, 28), (38, 28)), 'C': ((8, 15), (25, 15)), 'S': ((8, 36), (25, 36)), '5V': ((15, 34), (18, 38))}, fence)
+    board.kc('start', '--convert')
+    board.py("\nwith pcb.edit('supply') as e: e.zone('5V', 'F.Cu', [(13, 32), (20, 32), (20, 40), (13, 40)])")
+    check('no search: nothing to steer', 'no search is at work' in board.kc('steer', 'finish')[1])
+    for n, (first, other) in enumerate(('AB', 'BA'), 1):
+        began = time.time()
+        with subprocess.Popen([f'{ROOT}/skills/kicad/scripts/kc', '-p', board.pro, 'route', 'A', 'B', 'C', 'S', '--planes', 'none', '--seconds', '150'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=ENV, cwd=TMP) as job:
+            for _ in range(200):
+                code, wrong = board.kc('steer', 'first NOSUCH')
+                if 'no net' in wrong:
+                    break
+                time.sleep(0.2)
+            check('a word about a net that is not there is refused', code and "no net 'NOSUCH'" in wrong, wrong)
+            time.sleep(20)
+            code, heard = board.kc('steer', f'first {first}', 'keep 14,13,19,17', 'spare 5V=20')
+            time.sleep(3)
+            board.kc('steer', 'finish')
+            out = job.communicate(timeout=100)[0]
+        check(f'two fight for one gap: the search tells of it, and {first} gets it on a word', not code and 'has heard it' in heard and re.search(r'NO ROOM FOR ALL round \d+,\d+: A B', out)
+              and re.search(rf'^open: {other} ', out, re.M) and not re.search(rf'^open: {first} ', out, re.M), heard + out)
+        check('  the plan tells what was said, and the search ends when told to', f'STEERED while it searched: first {first}; keep 14,13,19,17; spare 5V=20; finish' in out and time.time() - began < 90, out)
+        ways = json.loads(board.py("""
+import json
+from kipy.board_types import Via, unwrap
+from kipy.proto.common.commands import editor_commands_pb2 as ec
+with open(sys.argv[1], 'rb') as f:
+    items = [unwrap(x) for x in ec.ApplyEdits.FromString(f.read()).as_read[1].items]
+print(json.dumps([(x.net.name, x.start.x / 1e6, x.start.y / 1e6, x.end.x / 1e6, x.end.y / 1e6) for x in items if not isinstance(x, Via)]))""", re.search(r'^(/\S+)/plan\.png$', out, re.M)[1] + '/edits.pb').split('\n')[-1])
+        into = lambda net, x0, y0, x1, y1: [w for w in ways if w[0] == net and any(x0 < w[1] + (w[3] - w[1]) * k / 50 < x1 and y0 < w[2] + (w[4] - w[2]) * k / 50 < y1 for k in range(51))]
+        check('  nothing in the place that was to be kept free, nor through the supply that was to be spared', not into('C', 14, 13, 19, 17) and not into('S', 13, 32, 20, 40), str(ways))
+    board.kc('stop', '--discard')
+
+
 def servers():
     return subprocess.run(['pgrep', '-f', f'api-server --socket {PLANS}'], capture_output=True, text=True).stdout.split()
 
@@ -326,11 +365,7 @@ def bundles():
     bus.kc('stop', '--discard')
 
 
-def main():
-    bundles()
-    pockets()
-    going_on()
-    pushing()
+def demos():
     pic = Project('pic_programmer')
     pic.kc('start')
     said = pic.py(NAMES)
@@ -706,7 +741,8 @@ with pcb.edit('Begun') as e:
 
 
 try:
-    main()
+    for part in chosen.part or (*SMALL, 'demos'):
+        globals()[part]()
 finally:
     for project in glob.glob(f'{TMP}/*/*.kicad_pro'):
         subprocess.run([f'{ROOT}/skills/kicad/scripts/kc', '-p', project, 'stop', '--discard'], env=ENV, capture_output=True)
