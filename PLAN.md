@@ -65,8 +65,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
   a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
 - [ ] Review: see-through pictures of the copper, tile by tile, for the reader; narrow necks of filled areas on boards without a PROJECT.power.toml
 - [ ] The properties panel keeps what is being typed when the other editor's file changes on disk
-- [ ] BGA of 784 balls, 12 layers (vme-wren): all but some of its 608 lines are laid in ten minutes, if the via fits between the balls. Not tried: its DDR4 bus with
-      `--match`, `--swap` at that size
+- [ ] BGA of 784 balls, 12 layers (vme-wren): all but some of its 608 lines are laid in ten minutes, if the via fits between the balls. Going on from such a plan lays more of
+      it. Several legs within one search were tried, too: worse at the same time. Not tried: its DDR4 bus with `--match`, `--swap` at that size
 - [ ] The API's gaps (`docs/api-wishlist.md`)
 - [ ] Transactions, instead of "the person wins" (still there for schematics, to be removed): an agent's edit is one moment for the
       person. 1. (done) A whole edit in one request, all or nothing, refused if the person

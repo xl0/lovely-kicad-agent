@@ -166,7 +166,8 @@
     Equal pieces: KiCad takes any number at one place and no check tells. The router writes necks and last bits to pads once, where a line ends there, and
     nothing its input has; `boardio.once` does the same for what is read and laid, `BoardEdit._each_once` for edits.
     `--from N`: what plan N laid goes in as `laid` lines, so does what the first search laid where it has to be done again for the room of others' vias: with
-    `laid` and without `gentle` the router lays what is new past the rest if it can, and negotiates only for what is left.
+    `laid` and without `gentle` the router lays what is new past the rest if it can, and negotiates only for what is left, at the highest price from the start (at the
+    low one of a new search all moves, and more was open in the end than before).
     Last lines: KiCad's own router (`RouteConnection`, shove) is asked for each; what it pushed that is not of the plan takes all of it back.
     `mended`: pads that lost their fill, which our grid is too coarse to see, get a via before anything is judged.
     `--spare NET`: the filled copper of the net as it is, as `dear` lines in the snapshot; the router adds that to the price of a cell for all other nets.

@@ -5,6 +5,7 @@
 
 parked: a pad outside the outline, as of a part beside the board, is told as open and spoils nothing else.
 laid: a line that lies already stays as it is, also with a hop on an inner layer.
+going on: five more lines among forty that lie there: most of those stay as they are, and all are laid.
 paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
 swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
 bundle: lines side by side in a given order, where the shortest way of one would close in its neighbour.
@@ -13,6 +14,7 @@ twice: what a net has, thin pieces too that its own width does not reach, is not
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -111,6 +113,22 @@ def laid_already():
     check('  one that lacks a piece is told, and as open if there is no time for it', not code and {w[1] for w in result if w[0] == 'open'} == {'1', '2'} and ['unfit', '1'] in result, result)
 
 
+def going_on():
+    for seed in (1, 2, 3):
+        spots = [(1 + 1.6 * i, 1 + 1.6 * j) for i in range(14) for j in range(14)]
+        random.Random(seed).shuffle(spots)
+        text = lambda n: [*head(24, 2), *(f'net {i} 0 N{i}' for i in range(1, n + 1)), *(pad(i, k, *spots[2 * i + k]) for i in range(1, n + 1) for k in (1, 2))]
+
+        def laid(result):
+            return {n: {tuple(w[2:]) for w in result if w[0] == 'laid' and w[1] == n} for n in {w[1] for w in result if w[0] == 'laid'}}
+        first = run(text(40), 'seconds=4', 'tidy=1')[2]
+        code, _, result, _ = run([*text(45), *(' '.join(w) for w in first if w[0] == 'laid')], 'seconds=4', 'tidy=0', 'polish=0')
+        was, now = laid(first), laid(result)
+        stay = sum(was[n] == now.get(n) for n in was)
+        still = sorted(w[1] for w in result if w[0] == 'open')
+        check('five lines more among forty: most of these stay as they lie, and none is open', not code and len(was) == 40 and stay >= 26 and not still, f'{stay} of {len(was)} stay, open {still}')
+
+
 def side_by_side():
     # From two rows of balls round a corner to the far side of a row of pins, so that the outermost at one end is the innermost at the other.
     # Ball 2 stands in the second row: its shortest way takes the gap that its neighbour needs
@@ -193,6 +211,7 @@ parked()
 off_the_paste()
 swapped()
 laid_already()
+going_on()
 side_by_side()
 detours()
 nothing_twice()

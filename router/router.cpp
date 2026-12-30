@@ -1398,6 +1398,7 @@ int main( int argc, char** argv )
     }
     if( talk && !laid.empty() ) cerr << kept << " nets stay as they were, " << fresh.size() << " to lay\n";
     const bool gentle = P["gentle"] > 0;   // no negotiation: what finds no room at once makes some in the tidy pass, by few others giving way
+    if( kept && !gentle ) pres = P["most"];   // at the first rounds' low prices all that lies there would move, and nothing be left of it
     // Where others lie already, past them if there is a way: across them it would take all these up again
     layAll( fresh, kept || gentle ? 0 : pres, kept || gentle, true, gentle ? 1e9 : 4 * P["apart"] );
     if( kept && !gentle ) { erase_if( fresh, []( int i ) { return !nets[i].open; } ); layAll( fresh, pres, false, true, 4 * P["apart"] ); }
