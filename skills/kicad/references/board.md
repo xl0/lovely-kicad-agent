@@ -6,7 +6,9 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.move('C5', to=(120, 80), angle=90)        # or by=(dx, dy), or near='U2.1': the closest free place (below)
         e.move(['C5', 'C6'], by=(1, 0))             # several together: overlaps are judged when the block ends, with all of them moved
         e.move('J1', to='U2.7', pad='3', angle=0)   # pad='3': it is that pad that goes there (or by); angle alone: turns about it
-        e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=
+        e.part('Fiducial:Fiducial_1mm_Mask2mm', 'FID1', (105, 85))   # one that has no symbol, for `kc sync` to leave alone: also mounting holes, logos; angle=, side='back'
+        e.text('C5', by=(0, -1.5), angle=0)         # its reference, or field='value'; to=, visible=. `angle` of a part's texts counts from
+                                                    # the part: 0 reads along it, -90 level beside a part that stands at 90
         e.text('R*', field='value', visible=False)  # many at once: 'R*' or a list; size= mm; only what differs is changed
         e.text('R*', field='texts', size=0.8, thickness=0.12)  # those drawn in the footprints; thickness= for reference and value too
         e.text('rev*', words='rev B', size=1.5)     # a text of its own, by its words, its place (x, y) or as read: also to=, by=, angle=, remove=True

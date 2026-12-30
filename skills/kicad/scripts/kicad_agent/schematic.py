@@ -15,7 +15,7 @@ from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType, Page
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
-                                  SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetPin, SheetSymbol)
+                                  SchematicLine, SchematicPin, SchematicSymbolInstance, SchematicText, SheetInstance, SheetPin, SheetSymbol)
 
 from .session import SOCKETS, Busy, Document, Edit, Problem, describe, held
 
@@ -994,6 +994,15 @@ class SchematicEdit(Edit):
         self._footprint_known(footprint)
         self.changes.append(told if variant else '; design variant '.join([told, *part.variants()]))
         return part
+
+    def note(self, text, at, size=1.27, angle=0):
+        """A free text on the block's sheet, `size` mm high, `angle` 0 or 90. To change one: `e.text`."""
+        t = SchematicText()
+        t.value, t.position = text, vec(at)
+        t.text.attributes.size, t.text.attributes.angle = vec((size, size)), angle
+        x, y = mm(t.position)
+        self.changes.append(f'+ text {text!r} at {x:g},{y:g}')
+        return self.create(t, say=False)
 
     def text(self, ref, field='value', to=None, by=None, angle=None, visible=None, words=None, size=None, remove=False):
         """Texts. `ref`: parts, by reference, 'R*' or a list: the text of their `field` ('reference', 'value', 'LCSC'...). Or texts of their

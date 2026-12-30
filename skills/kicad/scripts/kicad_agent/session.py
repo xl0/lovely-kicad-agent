@@ -1127,8 +1127,12 @@ class Edit:
                               'Use one of them')
 
     def create(self, item, scope=None, say=True):
-        """Adds an item. Says so in the report unless `say` is False: the calls that make items for a purpose say that themselves."""
+        """Adds an item, or each of a list. Says so in the report unless `say` is False: the calls that make items for a purpose say that themselves."""
         self._check()
+        if isinstance(item, (list, tuple)):
+            return [self.create(i, scope, say) for i in item]
+        if not hasattr(item, 'proto'):
+            raise Problem(f'`create` takes items of kipy (Track, BoardText, SchematicLine ...), not {type(item).__name__}')
         if say:
             self.changes.append(f'+ {describe(item)}')
         self.created.append((scope or self.document.api, item))

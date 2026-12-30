@@ -135,6 +135,12 @@ def direct(pour):
     return f2.value([f2.z_diff(c, c0) for c, c0 in f2.levels(sec, 3)])
 
 
+def odd_names():
+    nets = {'/USB_DP', '/USB_DM', '/D_DP', '/D_DN', '/D_DM', '/CAN1_H', '/CAN1_L', '/GATE_H', '/GATE_L', '/CAN/X_H', '/CAN/X_L'}
+    found = {n for n, (_, positive) in impedance.odd_pairs(nets).items() if positive}
+    check('pairs by other names than KiCad knows: USB and CAN, no gates', found == {'/USB_DP', '/CAN1_H'}, str(found))
+
+
 def pair_gap():
     # a pair 0.292 mm wide, 0.1 mm apart, on 1.51 mm: the gap is finer than the cells a sixth of the width gave (independent FEM
     # extrapolated: 95.84 Ω; it read 94.48 ±0.93 on three grids)
@@ -1217,7 +1223,7 @@ def power_board():
     check('copper that is not laid yet', any(f['kind'] == 'open' and 'no copper joins' in f['text'] for f in r[3]['faults']) and r[3]['paths']['logic']['state'] == 'fails', r[1].splitlines()[1])
 
 
-PARTS = {'solver': lambda: (solver(), pair_gap()), 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
+PARTS = {'solver': lambda: (solver(), pair_gap(), odd_names()), 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
          'review-z': review_z, 'review-drop-slots': review_drop_slots, 'review-drop-necks': review_drop_necks,
          'review-drop-tracks': review_drop_tracks, 'review-drop-relief': review_drop_relief, 'use': use, 'demo': demo,
          'review2-z': review2_z, 'review2-drop': review2_drop, 'calc': calc, 'power-file': power_file, 'power': power_board}

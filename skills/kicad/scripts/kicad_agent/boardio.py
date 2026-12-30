@@ -241,7 +241,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
 
     # Classes of the router: net groups, and what the job tells apart in them by class and name
     asked = sorted({x for p in pairs for x in p[:2]})
-    of = {n: c.name.split(',') for n, c in board.get_netclass_for_nets(nets).items()} if pairs else {}
+    of = {n: c.constituents or c.name.split(',') for n, c in board.get_netclass_for_nets(nets).items()} if pairs else {}
     fits = lambda name, what: what in of.get(name, ()) or fnmatch.fnmatchcase(name, what) or fnmatch.fnmatchcase(name.split('/')[-1], what)
     kinds = {}
     for name in sorted(number):

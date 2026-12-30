@@ -268,6 +268,9 @@ def violations(document, markers, everything=False):
             for q in p.pads:
                 label[q.id] = f'pad {q} [{short(q.net)}]'
                 points[q.id] = [q.at]
+            for x in (*p.item.definition.items, p.item.reference_field.text, p.item.value_field.text):
+                if isinstance(i := getattr(getattr(x, 'id', None), 'value', None), str):  # that of a field may be a number
+                    label.setdefault(i, f'{"text" if isinstance(getattr(x, "value", None), str) else "drawing"} of {p.ref}')
         for i in document.api.get_items():
             if isinstance(i, (Track, ArcTrack)):
                 label[i.id.value] = f'track [{i.net.name}] {layer_name(i.layer)}'

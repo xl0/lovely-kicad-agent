@@ -79,14 +79,11 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] `kc steer`: a small picture of the place that is fought for; whether an agent really uses it well on a dense board
-- [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only. `--apart` of `kc route` may miss nets with several
-      classes: KiCad calls those `Effective for net: X`, `boardio.snapshot` splits the name
+- [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
 - [ ] PROJECT.power.toml: `kc route` could lay by it, too (width and vias side by side for each branch, order); `kr` should read it instead of asking for volts and amps again
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only; early word whether a run gets better than the last plan
 - [ ] `kc place --where REF`: free places by length of its lines; measure a placement before it is routed (each group moved alone over the board)
-- [ ] Small: `e.note` on sheets; `e.create` with a list says what is wrong; angle of `e.text` in board.md; `kc drc` names the part of silkscreen findings; a part without a
-      symbol; `kp impedance` knows _DM/_DP and _H/_L as pairs; tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models;
-      `kc export assembly` (F.Fab, unfitted crossed out); rows of labels on silkscreen
+- [ ] Small: tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models; rows of labels on silkscreen
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
       (worked around in `apply.py`; a fix with its test is ready, for the next version)

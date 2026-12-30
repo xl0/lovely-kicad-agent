@@ -134,7 +134,7 @@ After an edit `kc look` at it: it can be right and unreadable. `kc undo` refuses
     kc erc                   # after schematic edits
     kc overlaps --mine       # texts on a sheet that sit on each other or on a line, of what you made or changed; without --mine: all
     kc drc --parity          # when the board is done, and whether board and schematic agree
-    kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME. `glb`: for Blender and the like
+    kc export gerbers pos bom pdf step -o DIR    # of design variants the one shown, which it names; or --variant NAME. `glb`: for Blender and the like; `assembly`: a PDF a side for who fits the parts
 
 `erc` and `drc` end with exit code 1 if there are errors. Report errors that were there before you, don't fix them unasked.
 They only report: markers and exclusions in the person's editor stay as they are. When they want to see the findings there: `--show`, which

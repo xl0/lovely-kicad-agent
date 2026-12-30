@@ -18,9 +18,9 @@ from .schematic import mm, natural, sheet_key
 from .session import DEFAULT, Problem
 
 FAB = ('F.Paste', 'B.Paste', 'F.SilkS', 'B.SilkS', 'F.Mask', 'B.Mask', 'Edge.Cuts')
-OF_BOARD = ('gerbers', 'pos', 'step', 'glb')
+OF_BOARD = ('gerbers', 'pos', 'step', 'glb', 'assembly')
 FIELDS = ('Reference', 'Value', 'Footprint', '${QUANTITY}')
-KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'glb', 'netlist')
+KINDS = ('pdf', 'gerbers', 'pos', 'bom', 'step', 'glb', 'assembly', 'netlist')
 
 
 def pick_variant(session, kinds, asked):
@@ -158,6 +158,20 @@ def export(session, kinds, out, fields=FIELDS, variant=None):
                                   *(['--variant', variant] if variant != DEFAULT else [])], f'{out}/{name}.glb')
             made.append(f'{out}/{name}.glb')
             told += [f'NOT IN THE GLB, as their 3D models were not found, or could not be read: {names(sorted(set(bare), key=natural), 12)}'] * bool(bare)
+        elif kind == 'assembly':  # for the person who fits the parts: outlines and pads, the names in them, what is not fitted crossed out
+            for side, letter in (('front', 'F'), ('back', 'B')):
+                parts = [p for p in session.pcb.parts() if p.side == side]
+                if not parts:
+                    continue
+                file = f'{out}/{name}-assembly-{side}.pdf'
+                on_copy(session.pcb, ['export', 'pdf', '--mode-single', '--layers', f'{letter}.Fab,Edge.Cuts', *(['--mirror'] if side == 'back' else []), '--sketch-pads-on-fab-layers',
+                                      '--crossout-DNP-footprints-on-fab-layers', '--exclude-value', '--black-and-white', '--scale', '0', '--drill-shape-opt', '0',
+                                      *(['--variant', variant] if variant != DEFAULT else [])], file)
+                made.append(file)
+                fab = lambda x: layer_name(getattr(x, 'layer', 0)) == f'{letter}.Fab' and isinstance(getattr(x, 'value', None), str)
+                if nameless := [p.ref for p in parts if not any(fab(x) and ('${REFERENCE}' in x.value or x.value == p.ref) for x in p.item.definition.items)
+                                and not (p.item.reference_field.visible and layer_name(p.item.reference_field.layer) == f'{letter}.Fab')]:
+                    told.append(f'without a name on the drawing of the {side}, as their footprints have none on {letter}.Fab: {names(sorted(nameless, key=natural), 12)}')
         elif kind == 'gerbers':
             told += session.pcb.fill_first()
             d = f'{out}/gerbers{suffix}'

@@ -14,6 +14,7 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
         e.turn('R3', 90)                       # counter-clockwise, from how it is; e.mirror('R3', 'x'): upside down, 'y': left to right
         e.text('R3', 'value', by=(0, 2.54))    # from where it is; or to=. 'reference', a field; angle=0 or 90 to read, visible=
         e.text(['R3', 'R4'], 'value', visible=False)   # many at once, or 'R*'; size= mm; only what differs is changed
+        e.note('0.1 % for the ADC', (60, 30))   # a new free text; size= mm, angle=90
         e.text('Power*', words='Supply', by=(0, -2.54))  # a free text, by its words, its place (x, y) or as read: also size=, angle=, remove=True
         e.autoplace('R3')                      # KiCad places all its texts beside it; it sees only the part: look
     with sch.edit('No C9', sheet=2) as e:      # not in one block with a move

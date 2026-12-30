@@ -654,7 +654,7 @@ class BoardEdit(Edit):
         self._placed, self._named = set(), set()  # ids of the parts that it puts somewhere, also where they are; of the pads that it names
         self._every = document.parts()  # some have no reference, or one twice
         self._parts = {p.ref: p for p in self._every}
-        self._flips = []
+        self._flips, self._to_back = [], []  # to_back: new ones of `part`, which are made on the front
         self._left = {}  # part's id: (reference, its pads as they were, take along what hangs there)
         self._tracks = document.api.get_tracks()
         calllog.note(tracks=len(self._tracks))
@@ -765,6 +765,32 @@ class BoardEdit(Edit):
                 room.add(i)
         self._around = room, state
         return room
+
+    def part(self, lib, ref, at, angle=0, side='front', value=None):
+        """Puts a footprint of the library ('Fiducial:Fiducial_1mm_Mask2mm') on the board that no symbol stands for: fiducials, mounting holes, logos. It is marked
+        "not in schematic", so that `kc sync` leaves it alone; its pads have no net. What has a symbol comes by `kc sync`."""
+        if ref in {p.ref for p in self._every}:
+            raise Problem(f'there is a {ref} already')
+        try:
+            made = self.document.session.client.get_library_footprint(lib, self.document.api._doc)
+        except ApiError as e:
+            raise Problem(f'{lib}: {e}') from None
+        i = FootprintInstance()
+        i.proto.id.value = str(uuid.uuid4())
+        i.proto.definition.CopyFrom(made.proto)
+        i.proto.attributes.CopyFrom(made.proto.attributes)
+        i.proto.reference_field.CopyFrom(made.proto.reference_field)
+        i.proto.value_field.CopyFrom(made.proto.value_field)
+        i.definition.items = made.items
+        i.position, i.layer, i.orientation = vec(self._point(at)), self.document.layer('F.Cu'), Angle.from_degrees((180 - angle) % 360 if side == 'back' else angle)  # flipping mirrors it
+        i.reference_field.text.value, i.attributes.not_in_schematic = ref, True
+        if value is not None:
+            i.value_field.text.value = value
+        self.changes.append(f'+ {ref} ({lib}) at {mm(i.position)[0]:g},{mm(i.position)[1]:g} {angle:g}° {side}')
+        self.create(i, say=False)
+        if side == 'back':
+            self._to_back.append(i)
+        return i
 
     def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False, pad=None, of=None):
         """Moves a part: `to` a point, `by` (dx, dy), or to the free place `near`est a point; turns it to `angle`.
@@ -1712,6 +1738,8 @@ class BoardEdit(Edit):
         self._too_near()
         if self._clean:
             self._refuse()
+        if self._to_back:
+            self.then(self.document.api.flip_command([i.id for i in self._to_back]), self._to_back)
         for part in self._flips:
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
 

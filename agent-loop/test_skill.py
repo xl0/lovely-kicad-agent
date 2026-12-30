@@ -528,6 +528,11 @@ with pcb.edit('Turned') as e: e.text((102, 60), angle=90)
 with pcb.edit('Gone') as e: e.text('rev B', remove=True)
 print('left', [t.value for t in pcb.api.get_text() if t.value.startswith('rev')])
 with pcb.edit('Thinner') as e: e.text('C*', field='texts', size=0.8, thickness=0.1)
+with pcb.edit('Marks') as e:
+    e.part('Resistor_SMD:R_0603_1608Metric', 'FID1', (100, 48))
+    e.part('Capacitor_SMD:C_0603_1608Metric', 'U99', (122, 75), side='back')
+print('marks', [(p.side, p.angle, len(p.pads), p.item.attributes.not_in_schematic) for p in map(pcb.part, ('FID1', 'U99'))])
+pcb.api.remove_items([pcb.part(r).item for r in ('FID1', 'U99')])
 with sch.edit('Values away') as e: e.text('R*', 'value', visible=False)
 with sch.edit('Again') as e: e.text('R*', 'value', visible=False)
 print('sheet', all(not p.item.value_field.visible for p in sch.parts() if p.ref.startswith('R')))
@@ -535,6 +540,12 @@ words = sch.api.get_text()[0].value
 with sch.edit('A free text') as e: e.text(words, words='other words', size=2, by=(2.54, 0))
 with sch.edit('Gone') as e: e.text('other words', remove=True)
 print('sheet texts', 'other words' in [t.value for t in sch.api.get_text()])
+with sch.edit('A note', sheet=1) as e: e.note('Checked in the lab', (60, 30), angle=90)
+print('note', [(t.position.x, t.text.attributes.angle) for t in sch.api.get_text() if t.value == 'Checked in the lab'])
+try:
+    with sch.edit('Nonsense') as e: e.create(['a word'])
+except Exception as x: print(x)
+with sch.edit('No note') as e: e.text('Checked in the lab', remove=True)
 '''
 # the library's footprint of a part gets a 3D model whose file is not there
 MODEL_GONE = '''
@@ -2018,6 +2029,9 @@ def headless(out):
         run.says('which, and the origin of the placement file, are said', r, 'drill files: Excellon, millimetres', 'position file: millimetres, from the drill/place origin (',
                  'the pdf is of the schematic', 'The parts also have LCSC', "--fields 'Reference,Value,Footprint,LCSC,${QUANTITY}'")
         run.kc('export', 'bom', '--fields', 'Reference,Value,Footprint,LCSC', '-o', f'{out}/hand')
+        r = run.kc('export', 'assembly', '-o', f'{out}/hand')
+        words = subprocess.run(['pdftotext', f'{out}/hand/pic_programmer-assembly-front.pdf', '-'], capture_output=True, text=True).stdout.split()
+        run.check('an assembly drawing with the names of the parts, for each side that has parts', {'R7', 'C3', 'U4'} <= {*words} and '-assembly-back.pdf' in r and 'back, as their footprints have none on B.Fab: JP1' in r, (r, words[:40]))
         run.kc('export', 'glb', '-o', f'{out}/hand')
         with open(f'{out}/hand/pic_programmer.glb', 'rb') as f:
             head = f.read(20)
@@ -2076,6 +2090,9 @@ def headless(out):
         run.says('a text of its own is found by words and place, changed and removed', r, "text 'rev B' at 102,60", "- text 'rev B' at 102,60", 'left []')
         run.says('the texts drawn in footprints are sized and thinned', r, 'in the footprint of C1')
         run.says('on a sheet too', r, 'sheet True', "text 'other words' at", "- text 'other words'", 'sheet texts False')
+        run.says('footprints that no symbol stands for, on either side', r, "marks [('front', 0.0, 2, True), ('back', 0.0, 2, True)]")
+        run.says('a new free text on a sheet', r, "+ text 'Checked in the lab' at 60,30", 'note [(60000000, 90.0)]')
+        run.says('what is no item is refused with a word on what is', r, '`create` takes items of kipy', 'not str')
         r = run.kc('py', stdin=LOOSE_COPPER)
         run.says('copper that leads nowhere is named, then removed, and no more than it', r, 'would go: 1 via, 4 tracks of /DATA-RB7', 'still there True',
                  '-: 1 via, 4 tracks of /DATA-RB7', 'as before True')

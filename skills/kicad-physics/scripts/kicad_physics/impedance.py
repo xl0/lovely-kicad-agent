@@ -32,8 +32,24 @@ class Problem(Exception):
     pass
 
 
+ODD = {}  # pairs named as KiCad doesn't know them, USB_DP and USB_DM, CAN_H and CAN_L: {net: (partner, is the positive one)}, as `targets` finds them on the board
+
+
+def odd_pairs(nets):
+    """Only where both are there, and _H, _L only of a CAN: gates have such names, too"""
+    out = {}
+    for n in nets:
+        m = re.match(r'(.*D)P$', n) if n[:-1] + 'N' not in nets else None
+        other = m[1] + 'M' if m else n[:-1] + 'L' if re.search(r'CAN[^/]*H$', n) else None
+        if other in nets:
+            out |= {n: (other, True), other: (n, False)}
+    return out
+
+
 def pair_of(name):
     """(partner, is the positive one) by KiCad's naming of differential pairs, or None"""
+    if name in ODD:
+        return ODD[name]
     m = re.match(r'(.*?)(_P|_N|P|N|\+|-)$', name)
     if not m:
         return None
@@ -51,6 +67,8 @@ def targets(d, wanted, nets_pattern):
     name (to confirm): 90ohm, or for a pair a usual value alone, as USB_90. notes: skipped (class: nets of a differential target
     that are no pair), unmatched (targets and net patterns that match nothing), left (routed pairs not checked), se_pairs (nets of a pair given a single-ended target)."""
     routed = {t['net'] for t in d['tracks']}
+    ODD.clear()
+    ODD.update(odd_pairs(routed))
     profiles = {p['profile_name']: p for p in d['profiles']}
     paired = lambda net: (p := pair_of(net)) and p[0] in routed
     pairs_in = {d['nets'][n]['class'] for n in routed if n in d['nets'] and paired(n)}
