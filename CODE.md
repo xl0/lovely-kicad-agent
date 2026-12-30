@@ -173,6 +173,8 @@
     `--keep-off` puts real rule areas on the copy, so that router, KiCad's pairs and meanders and the rule check all go by them; the plan's edits have none.
     `fanout.py` (`kc fanout`): `plan` with other work on the copy. Pins go by numbers of their own, all at once to a ring round the part on another layer; the
     piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.
+    `current.py`: PROJECT.power.toml for `kc route`, read by `powerfile.py` of the kicad-physics skill beside this one (nothing is said without either): supplies
+    of an ampere or more are spared, new lines too thin for their amps told, the plan's board left as `after.kicad_pcb` for `kp power --board`.
     `steer.py`: `kc steer`: words into a file in the plan's directory that `hear` in `router.cpp` reads between two rounds; and what the router asks back (`now:`, `fight:`,
     `noway:`, `cuts:` in its log), as `kc route`'s progress tells it.
     `widen.py` (`kc widen`): `plan` with other work on the copy. `Room`'s things and `Rules` say what has to stay free, in a grid of 1 mm cells of its own (`Lines`), as `Room` looks through
@@ -225,7 +227,7 @@
     A part without a courtyard takes the room of its body (`placeio.bodies`), which KiCad's check does not see. Plans have a
     directory of their own (`place.ROOT`). `placer.cpp`: annealing on straight lines (`State`), then with each net laid on a coarse raster
     (`Laid`); parts that belong alike to like chips share one place in the chip's frame (`Units`), so copies are exact by construction.
-- `skills/kicad-physics/`: `kp impedance`, `kp drop`, `kp calc` (sums before layout, `calc.py`; its `narrow` is `kp drop --dt`),
+- `skills/kicad-physics/`: `kp impedance`, `kp drop`, `kp power`, `kp calc` (sums before layout, `calc.py`; its `narrow` is `kp drop --dt`),
   reading the board through `kc py scripts/kicad_physics/dump.py` (one JSON:
   stackup, nets, tracks, vias, pads with shapes and pin types, zones, Edge.Cuts lines). numpy, scipy, pyamg only; `uv.lock` there.
   - `field2d.py`: 2D quasi-static finite volumes on graded grids; values on 2-3 grids, Richardson. `board.py` cuts across tracks
@@ -237,6 +239,14 @@
   - `drop.py`: sparse square cells, only where copper is; links from the copper crossing each face; cells holding a gap narrower
     than themselves are refined, else solved joined and cut (bounds); 4h, 2h, h, then h moved (½, ¼) cell, for the value and
     its error. Direct solve up to 1.5 M unknowns; beyond, and past two minutes, it stops unless `--long` (seeded pyamg).
+    `Cells` are the copper of a net on one size of cells, `joined` its contacts and one factorisation for any number of currents; `refined` the
+    search for cells that are fine enough, for `kp drop` (`one`) and `kp power` (`power.Net.at`) alike.
+  - `kp power`: `PROJECT.power.toml` beside the project, never written by a program. `powerfile.py` (standard library only, as `sums.py` and `supplies.py`; for
+    `kc route` too) reads it, binds its names to the pads (`bind`: currents into and out of each net; `broken`, `questions`) and gives first widths (`needs`).
+    `supplies.py`: what the netlist says: nets that look like supplies, the draft, protection diodes, chips that only pass current on.
+    `power.py`: a process for each net (`net_job`): all paths and cases as right-hand sides of one matrix; heat and vias are judged there, by `calc.narrow` and
+    `calc.pulse`; drops are added up over a path's nets at the end. A via's worth is the rank-one question what its current would do without it (`alone`).
+    `--board X.kicad_pcb` (all commands): a copy in a KiCad of its own.
 - `skills/kicad-review/`: `kr`, a review for what ERC and DRC can't see; stdlib only, runs with the kicad skill's Python. `read.py` runs in `kc py` and gives
   the whole open design as one JSON (1 s; 20 to 40 s for 1500 parts); everything else works on that.
   - `design.py`: nets that are ground or a supply and their volts (from the name, only if it says one thing); a supply in pieces joined by

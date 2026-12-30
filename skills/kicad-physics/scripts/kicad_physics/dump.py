@@ -9,6 +9,7 @@
 #            drill: of a plated hole, else 0)
 #   zones    [{net, layer, outline, holes, narrow}]: filled copper; narrow: its thermal spokes' width, the narrowest copper it
 #            surely has (its minimum width is only a floor)
+#   parts    {ref: {value, footprint, about (its description), dnp}}
 #   edges    [polyline]: the lines of Edge.Cuts (the board's outline and cut-outs), footprints' included
 import json
 import os
@@ -65,6 +66,8 @@ pad_list = [{'ref': refs.get(p.id.value, ''), 'num': p.number, 'net': p.net.name
              'drill': p.proto.pad_stack.drill.diameter.x_nm / MM if p.proto.type == 1 else 0,    # PT_PTH
              'shapes': {names[l]: [P(n.point) for n in s[i].outline.nodes if n.has_point] for l, s in shapes.items() if s[i]}}
             for i, p in enumerate(pads)]
+parts = {f.reference_field.text.value: {'value': f.value_field.text.value, 'footprint': str(f.definition.id).split(':')[-1], 'about': f.description_field.text.value,
+                                        'dnp': f.attributes.do_not_populate} for f in b.get_footprints()}
 zones = []
 for z in b.get_zones():
     if z.is_rule_area():
@@ -86,4 +89,4 @@ json.dump({'board': b.name, 'project': pro, 'stackup': stack, 'profiles': profil
            # KiCad merges a net's classes into one "Effective for net: ...": the names of those it is made of
            'nets': {n: {'class': '+'.join(x for x in c.proto.constituents if x != 'Default') or 'Default', 'profile': c.proto.board.tuning_profile or None}
                     for n, c in classes.items()},
-           'sizes': sizes, 'tracks': tracks, 'vias': vias, 'pads': pad_list, 'zones': zones, 'edges': edges}, open(sys.argv[1], 'w'))
+           'sizes': sizes, 'tracks': tracks, 'vias': vias, 'pads': pad_list, 'zones': zones, 'parts': parts, 'edges': edges}, open(sys.argv[1], 'w'))

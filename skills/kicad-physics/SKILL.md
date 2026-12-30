@@ -4,11 +4,11 @@ description: >-
   Check the copper of a KiCad board by its physics: do the tracks have the impedance they should (pairs and single-ended
   lines), do they run over a plane all along, is there a return via where they change layers, how much do neighbours
   couple in; and how much voltage a supply net loses between its source and its loads, how dense the current runs, where
-  it is too narrow. Also the sums before layout: track width or vias for a current, width and gap for an impedance on a
+  it is too narrow; and the whole board at once against a file of sources, loads and amps beside the project, ground included. Also the sums before layout: track width or vias for a current, width and gap for an impedance on a
   stackup, spacing for a voltage, from which length impedance matters. Use when the person asks about impedance,
   differential pairs (USB, Ethernet, MIPI, HDMI, PCIe), fast clocks, return paths, crosstalk, voltage drop, IR drop,
   current density, how wide a track must be, how many vias, what clearance a voltage needs, or whether a supply trace or
-  plane is wide enough. Reads only; needs the kicad skill beside it.
+  plane is wide enough, or whether the power paths of a board hold. Reads only; needs the kicad skill beside it.
 ---
 
 # Board physics
@@ -102,6 +102,29 @@ the stackup. It leaves a folder (`-o`, default in `$TMPDIR/kicad-physics`): `dro
 **"Can +5V carry 3 A?"** `kp drop +5V --source J101 --load U3=3 --dt 20` adds where tracks, necks in fills and vias are too
 narrow for that temperature rise, and the width they want. Ask for the rise (10 to 20 K is usual). "Short necks" are cooled
 by the copper at their ends: no fault of their own. `make it X mm` is the width to take; for a neck, `X mm will do`.
+
+## The whole board: `kp power`
+
+    kp power --draft > PROJECT.power.toml      # once: likely supplies, their sources, the parts on them, every ampere "?"
+    kp power                                   # all paths there and back, in every case; `kp power motor 12V`: only these
+    kp power -p PROJECT --board PLAN/after.kicad_pcb        # a plan of `kc route` before it is applied, against the project's file
+
+`PROJECT.power.toml`, beside the project, says what carries current: `way` (net, part, net ...), source, loads with amps (continuous, and peak with
+its time), cases. Checked for each path: drop, heat, vias, single vias, and the same for its way back through ground, without being asked; the
+ground of protection diodes; and that the names in the file still fit the board.
+
+- **Begin it as soon as the schematic stands**, before the layout: widths and vias follow from it. Check every source the draft chose, against the
+  schematic. Never overwrite a file that is there: add lines, keep the person's comments.
+- **Run it after each step of the layout** that touches supplies or ground, on a plan's copy before `--apply`, and before the board is ordered.
+- **Amps come from the person.** Never invent one, nor take a fuse's or regulator's rating for it. What you find in a data sheet, propose with its
+  page and let them confirm; the rest stays `"?"`, and you ask, a list at a time. Ask too: which currents flow at the same time (cases), how long peaks last.
+- The answer: `FAIL` worst first, each with place, number, limit and mend; `BROKEN` lines, which no longer fit the board and are not
+  checked: mend those first; `QUESTION for the person`: pass them on; then what holds. "Open" is not "holds". Pass on `ASSUMED`: the limits nobody gave are in it.
+  It ends with 1 if something fails or is broken.
+- A mend is a proposal, as above. `kp drop` shows one net closer.
+
+[references/power.md](references/power.md): an example of the file with everything in it, the three commonest mistakes, each limit and its source. Read it before
+you write the file.
 
 ## Sums: `kp calc`
 

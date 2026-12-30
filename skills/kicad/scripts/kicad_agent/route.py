@@ -43,7 +43,7 @@ from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlign
 
 from .board import crossing, layer_name, on_layers, within as in_zone  # noqa: E402
 from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, as_laid, bare_places, distance, flat, inside, lay, once as each_once, ratsnest, refill, simple, snapshot  # noqa: E402
-from . import advice, bundle, steer as steering  # noqa: E402
+from . import advice, bundle, current, steer as steering  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
 from .pairs import lay_all, like_pairs, match, net_lengths  # noqa: E402
@@ -486,6 +486,7 @@ def plan(s, a, work=None):
     if work is lay_open and a.inside and not a.area:
         raise Problem('--inside goes with --area')
     matching([*a.nets, *a.may_move, *(a.single if work is lay_open else ())], {n.name for n in s.pcb.api.get_nets() if n.name})  # before anything is copied
+    a.power = f'{s.project}.power.toml'
     name, t0 = os.path.basename(s.project), time.time()
     with progress.told(a.command, 'copying the open board'), new_plan(s.project) as (number, d):
         copy = f'{d}/{name}'
@@ -602,6 +603,11 @@ def lay_open(c, a, d):
     for t in a.spare:
         name, equals, times = t.rpartition('=')
         costly |= dict.fromkeys(matching([name if equals else t], every), dearer(times) if equals else SPARED)
+    loaded, unfit_ = current.carried(a.power, parts.values())
+    told += unfit_
+    if of_file := sorted({n for _, n in supplies if n not in costly and n in loaded and max(loaded[n]['cont'], loaded[n]['peak']) >= current.LEAST}):
+        costly |= dict.fromkeys(of_file, SPARED)
+        told.append(f'spared, as by {os.path.basename(a.power)} they carry current: {some([f"{short(n)} ({current.amps(loaded[n])})" for n in of_file], 8)}')
     if bare_ := sorted(n for n in costly if n not in {x for _, x in supplies} and not GROUND.search(n)):
         raise Problem(f'--spare {some(bare_)}: no filled copper of it on the board')
     widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(a.width, '--width') for n in matching([pattern], every)]
@@ -1215,7 +1221,10 @@ def lay_open(c, a, d):
                      f'--cost {next(reversed(of_power))}.Cu=3 opens one to tracks, which cut it; --planes none opens all')
     if dear:
         lines.append('tracks avoid ' + ', '.join(f'{x}.Cu ({why})' for x, why in dear.items()) + f': {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
-    lines += advice.cuts(supplies, tracks, costly, SPARED)
+    lines += advice.cuts(supplies, tracks, costly, SPARED) + current.too_thin(loaded, tracks, poured)
+    if loaded and new:
+        api.save_as(f'{d}/after.kicad_pcb')
+        lines.append(f'whether what carries current still holds: kp power -p {shlex.quote(a.power.removesuffix(".power.toml"))}.kicad_pro --board {d}/after.kicad_pcb')
     lines += advice.slots(whole_planes, advice.fills(api, own_planes[0]), tracks)
     thin_between = {k: mm for k, mm in laminates(api).items() if mm <= THIN}
     if over := [x for x in upon(tracks, after.values(), thin_between, poured) if x[0] >= LONG_OVER]:

@@ -5,6 +5,8 @@
   review-z     cases of an independent review of kp impedance, with its expected values (open-region FEM of its own)
   review-drop  likewise for kp drop (finite differences of its own, closed forms)
   use          what the command says to nonsense, to missing things, to doubtful input
+  power-file   the reader of PROJECT.power.toml, what it says of names that no longer fit, first widths, the draft; without numpy
+  power        kp power on an invented motor board: chains, return, cases, peaks, lone vias, diodes, against sums by hand
   calc         kp calc and kp drop --dt against worked examples, tables and measurements of others (references/calc.md)
   demo         both commands through kc on a copy of KiCad's cm5_minima (only with --demo, or --part demo)
 
@@ -25,7 +27,7 @@ from scipy.special import ellipk
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKILL = os.path.join(ROOT, 'skills', 'kicad-physics')
 sys.path.insert(0, os.path.join(SKILL, 'scripts'))
-from kicad_physics import board as kboard, calc as kcalc, drop, field2d as f2, impedance, report  # noqa: E402
+from kicad_physics import board as kboard, calc as kcalc, drop, field2d as f2, impedance, power, powerfile, report, sums, supplies  # noqa: E402
 
 failed = []
 JOBS = int(os.environ.get('KP_JOBS', 2))
@@ -351,6 +353,9 @@ def drops():
               f"±{100 * r['err']['TP2'] / exact:.3f} % (a pad as a point reads 6-9 % high, and more on finer meshes)")
     got = r['sense']['P2.1'] - r['sense']['P1.1']
     check('strip, probes 30 mm apart', abs(got / (rs * 15) - 1) < 1e-4, f'{100 * (got / (rs * 15) - 1):+.4f} %')
+    d['pads'] += [dpad('TP2', 49, 0, 0.6), dpad('TP2', 45, 0, 0.6)]     # a part with a pad within its pad, and another
+    r = drop.solve(d, 'N', ['TP1'], [('TP2', ['TP2'], 1.0)], cell=0.1)
+    check('a pad that lies in another of its part', r['split']['TP2'][0] == 'TP2.1' and r['split']['TP2'][1] > r['drop']['TP2'], str(r['split']))
 
 
 def drops_shapes():
@@ -423,6 +428,18 @@ def demo():
         said = open(os.path.join(tmp, 'drop', 'drop.md')).read()
         check('its numbers in drop.json and drop.md are those of the words', f"{n['loads'][0]['drop_mV']:.2f}" == f'{mv:.2f}' and f'| J701 | 2.5 | {mv:.2f} |' in said
               and abs(n['picture']['drop_mV'][1] - mv) < 0.5 and n['vias'][0]['amps'] >= n['vias'][-1]['amps'] > 0 and 'ASSUMED' in said, str(n['picture']))
+        # the draft of the same board, with the amps of that one path filled in: on its net what kp drop says; read from a copy of the file
+        t = time.time()
+        draft = subprocess.run([kp, 'power', '-p', project, '--draft'], env=env, capture_output=True, text=True).stdout
+        path = os.path.join(tmp, 'cm5', 'CM5_MINIMA_3.power.toml')
+        open(path, 'w').write(draft)
+        run = lambda *more: subprocess.run([kp, 'power', '-o', os.path.join(tmp, 'power'), *more], env=env, capture_output=True, text=True)
+        out = run('-p', project)
+        check('kp power on its own draft: valid, nothing broken, every ampere asked for', 'BROKEN' not in out.stdout and 'QUESTION for the person: M2_3V3: how many amps do' in out.stdout, out.stdout[:300] + out.stderr[-300:])
+        open(path, 'w').write(draft.replace('J701 = "?"', 'J701 = 2.5'))
+        out = run('M2_3V3', '-p', project, '--board', project.replace('.kicad_pro', '.kicad_pcb'))
+        there = json.load(open(os.path.join(tmp, 'power', 'power.json')))['drops'] if 'kp power' in out.stdout else []
+        check('its M2_3V3, from the .kicad_pcb', there and abs(there[0]['nets']['M2_3V3'] - mv) < 0.5 and there[0]['nets']['GND'] > 0, f"{there[0]['nets'] if there else out.stderr[-500:]}, {time.time() - t:.0f} s")
     finally:
         subprocess.run([kc, '-p', os.path.join(tmp, 'cm5'), 'stop', '--discard'], env=env, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)
@@ -965,15 +982,250 @@ def calc():
         check(f'kp calc {args}: says', all(x in out for x in words) and len(out.splitlines()) <= 7, out.splitlines()[0][:140])
 
 
+# ---- kp power: an invented motor board; what is expected are sums by hand (squares of copper x sheet resistance), never the command's own ----
+
+MOTOR = """
+[limits]
+rise = 10
+[path.logic]                 # flows in every case
+way = ["VBAT", "F1", "VB"]
+source = "J1"
+loads = { U2 = "2 A, 5 A for 10 ms" }
+volts = 12
+[path.drive]
+case = "drive"
+way = ["VBAT", "F1", "VB", "Q1", "PH"]
+back = ["LS", "R1", "GND"]
+source = "J1"
+loads = { J2 = "1 A" }
+returns = { J2 = "Q2" }
+volts = 12
+[path.brake]
+case = "brake"
+way = ["PH", "Q1", "VB"]
+back = ["GND", "R1", "LS"]
+source = "J2"
+loads = { U2 = "3 A" }
+returns = { J2 = "Q2" }
+volts = 12
+"""
+
+
+def motor():
+    """Strips of copper 2 mm wide between pads as wide, so that a current goes through whole squares; {net: squares between its pads}
+      VBAT: J1.1 23 F1.1    VB: F1.2 23 Q1.D 23 U2.1    PH: Q1.S 23 J2.1    LS: Q2.S 23 R1.1    GND: R1.2 23 U2.2 23 J1.2, all on F.Cu"""
+    pads, zones = [], []
+
+    def strip(net, y, *ends, layer='F.Cu'):
+        zones.append({'net': net, 'layer': layer, 'outline': rect(0, y - 1, 48 * (len(ends) - 1) + 2, y + 1), 'holes': []})
+        pads.extend(pad(end, net, 1 + 48 * k, y, 2, layer) for k, end in enumerate(ends))
+    strip('VBAT', 0, 'J1.1', 'F1.1')
+    strip('VB', 10, 'F1.2', 'Q1.3', 'U2.1')
+    strip('PH', 20, 'Q1.2', 'J2.1')
+    strip('LS', 30, 'Q2.2', 'R1.1')
+    strip('GND', 40, 'R1.2', 'U2.2', 'J1.2')
+    pads += [pad('Q1.1', 'GATE', 60, 60, 1), pad('Q2.3', 'PH2', 70, 60, 1)]
+    return dump([('cu', 'F.Cu', T), ('d', 1.5, 4.3), ('cu', 'B.Cu', T)], [], zones, pads) | {'parts': {p['ref']: {'value': '', 'footprint': '', 'about': '', 'dnp': False} for p in pads}}
+
+
+def pad(end, net, x, y, s, layer='F.Cu', kind=5, name='', drill=0):
+    ref, num = end.split('.')
+    p = dpad(ref, x, y, s, layer, drill) | {'num': num, 'net': net}
+    return p | {'pin': [kind, name or {'Q1': 'GSD', 'Q2': 'GSD'}.get(ref, '   ')[int(num) - 1].strip()]}
+
+
+def powered(text, d, **more):
+    """kp power's answer for a file of this text, and its folder"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'x.power.toml')
+        open(path, 'w').write(text)
+        a = power.check(d, powerfile.read(path), tmp, jobs=JOBS, **more)
+        power.written(a, path, tmp)
+        return a, power.text(a, path, tmp), sorted(os.listdir(tmp)), json.load(open(os.path.join(tmp, 'power.json')))
+
+
+def power_file():
+    skill = os.path.join(SKILL, 'scripts')
+    r = subprocess.run([sys.executable, '-S', '-c', f"import sys; sys.path.insert(0, {skill!r}); from kicad_physics import powerfile, supplies; print('numpy' in sys.modules)"], capture_output=True, text=True)
+    check('the reader needs the standard library only', r.stdout.strip() == 'False', r.stdout + r.stderr[-300:])
+    d = motor()
+
+    def bound(text, pads=None):
+        with tempfile.NamedTemporaryFile('w', suffix='.power.toml') as f:
+            f.write(text)
+            f.flush()
+            return powerfile.bind(powerfile.read(f.name), pads or d['pads'])
+
+    def refuses(name, text, words):
+        try:
+            bound(text)
+            check(name, False, 'taken')
+        except powerfile.Problem as e:
+            check(name, words in str(e), str(e))
+    one = lambda more: '[path.a]\nway = "VB"\nsource = "F1"\nloads = { U2 = 1 }\n' + more
+    refuses('a misspelt word', one('soruce = "J1"'), 'source?')
+    refuses('a bare ?', '[path.a]\nway = "VB"\nsource = ?', 'quotes')
+    refuses('a peak without its time', '[path.a]\nway = "VB"\nsource = "F1"\nloads = { U2 = "1 A, 3 A" }', 'how long')
+    refuses('a way that ends at a part', '[path.a]\nway = ["VB", "F1"]\nsource = "F1"\nloads = { U2 = 1 }', 'the part between each two')
+    refuses('two parts as one load', '[path.a]\nway = "VB"\nsource = "F1"\nloads = { "U2,U3" = 1 }', 'pads of one part')
+
+    with open(os.path.join(SKILL, 'references', 'power.md')) as f:
+        example = f.read().split('```toml\n')[1].split('```')[0]
+    b = bound(example)
+    check('the example of references/power.md is a valid file', len(b.broken) == 5 and b.cases == ['drive', 'brake'], str(b.broken[:1]))
+    b = bound(MOTOR)
+    flows = {x.path.name: {net: {d['pads'][c[0]]['ref']: a.peak for c, a in ends.items()} for net, ends in x.nets.items()} for x in b.drawn}
+    check('a chain through fuse, MOSFET and shunt, there and back', not b.broken and not b.questions and flows['drive'] ==
+          {'VBAT': {'J1': 1, 'F1': -1}, 'VB': {'F1': 1, 'Q1': -1}, 'PH': {'Q1': 1, 'J2': -1}, 'LS': {'Q2': 1, 'R1': -1}, 'GND': {'R1': 1, 'J1': -1}}, str(flows['drive']))
+
+    def told(name, words, change=None, text=MOTOR, what='broken'):
+        pads = [dict(p) for p in d['pads']]
+        for p in pads:
+            (change or (lambda p: None))(p)
+        got = getattr(bound(text, pads), what)
+        check(name, any(words in why for _, why in got), str(got))
+    told('a net renamed', 'VB is gone; F1 and Q1 are on VMOT now', lambda p: p['net'] == 'VB' and p.update(net='VMOT'))
+    told('a pad that went to another net', 'U2.1 is on EN, the file says VB', lambda p: (p['ref'], p['num']) == ('U2', '1') and p.update(net='EN'), one('').replace('U2 =', '"U2.1" ='))
+    told('a part that is gone', 'no part F1', lambda p: p['ref'] == 'F1' and p.update(ref='F2'))
+    told('a MOSFET whose gate and drain have changed places', 'by its gate only', lambda p: p['ref'] == 'Q1' and p['num'] in '13' and p.update(net={'1': 'VB', '3': 'GATE'}[p['num']]))
+    told('amps that are open', 'how many amps does U2 draw', text=one('').replace('= 1 ', '= "?" '), what='questions')
+    told('a source without a ground pad', 'F1 is on no ground net', text=one(''), what='questions')
+    told('a load without one', 'where does the current of J2 go on', text=MOTOR.replace('returns = { J2 = "Q2" }', ''), what='questions')
+
+    n = powerfile.needs(b, d['pads'], copper=(T, T / 2))
+    w = max(sums.area_2152(3, 10) / T, sums.width_brooks(3, 10, T))
+    check('needs: the case with the most', n['VBAT']['cont'] == 3 and n['VBAT']['peak'] == 6 and n['PH']['cont'] == 3 and abs(n['VBAT']['width'][0] - w) < 1e-9 and
+          n['VBAT']['vias'] == int(np.ceil(3 / sums.amps_2152(sums.barrel(0.3, 0.025), 10))), str({k: v for k, v in n['VBAT'].items() if k != 'ends'}))
+    ends = {e['part']: e for e in n['VB']['ends']}
+    check('needs: a branch has its own amps and width', ends['Q1']['cont'] == 3 and ends['U2']['cont'] == 5 and ends['Q1']['width'][0] < ends['U2']['width'][0], str(ends['Q1']))
+    # Onderdonk's own form: I = A sqrt(log10(1 + dT / (234 + Ta)) / (33 t)), A in circular mils
+    circ = 1 / (np.pi / 4 * sums.MIL2)
+    own = sums.pulse_density(100, 0.01)
+    check("a short pulse, against Onderdonk's constants of 1928", abs(own / (circ * np.sqrt(np.log10(1 + 100 / 259) / 0.33)) - 1) < 0.03, f'{own:.0f} A/mm² for 10 ms and 100 K')
+    check('and back', abs(sums.pulse_heat(own, 0.01) - 100) < 1e-6, '')
+
+    # a linear regulator taken for a load: the current comes back from what it feeds
+    d3 = motor()
+    d3['pads'] = [pad('J1.1', '+5V', 0, 0, 1), pad('J1.2', 'GND', 0, 3, 1), pad('U1.1', '+5V', 5, 0, 1, kind=8, name='VIN'), pad('U1.2', 'GND', 5, 3, 1, kind=8, name='GND'),
+                  pad('U1.3', '+3V3', 9, 0, 1, kind=9, name='VOUT'), pad('U2.1', '+3V3', 15, 0, 1, kind=8, name='VDD'), pad('U2.2', 'GND', 15, 3, 1, kind=8, name='VSS')]
+    d3.update(zones=[], tracks=[], nets={p['net']: {'class': 'Default', 'profile': None} for p in d3['pads']}, parts={p['ref']: {'value': '', 'about': 'LDO', 'footprint': '', 'dnp': False} for p in d3['pads']})
+    names = supplies.Netlist(d3)
+    b = bound('[path.a]\nway = "+5V"\nsource = "J1"\nloads = { U1 = 1 }\n', d3['pads'])
+    asked = list(names.misread(b.drawn[0].path))
+    b = bound(names.draft(), d3['pads'])
+    check('a linear regulator is a part of the way', len(asked) == 1 and '"+5V", "U1", "+3V3"' in asked[0] and [x.path.way for x in b.drawn] == [('+5V', ('U1',), '+3V3')] and not list(names.misread(b.drawn[0].path)), str(asked))
+
+    # the draft of a buck behind a fuse
+    d2 = motor()
+    d2['pads'] = [pad('J1.1', 'VIN', 0, 0, 1), pad('J1.2', 'GND', 0, 3, 1), pad('F1.1', 'VIN', 5, 0, 1), pad('F1.2', 'VIN_F', 9, 0, 1), pad('U1.1', 'VIN_F', 15, 0, 1, kind=8, name='VIN_1'),
+                  pad('U1.2', 'SW', 18, 0, 1, kind=9, name='SW_2'), pad('U1.3', 'GND', 15, 3, 1, kind=8, name='GND_3'), pad('L1.1', 'SW', 22, 0, 1), pad('L1.2', '+5V', 26, 0, 1),
+                  pad('U3.1', '+5V', 33, 0, 1, kind=8, name='VDD'), pad('U3.2', 'GND', 33, 3, 1, kind=8, name='VSS'), pad('C1.1', '+5V', 30, 0, 1), pad('C1.2', 'GND', 30, 3, 1),
+                  pad('Q9.1', '+3V3', 40, 0, 1), pad('U4.1', '+3V3', 44, 0, 1, kind=8, name='VDD')]
+    d2.update(zones=[], tracks=[], nets={p['net']: {'class': 'Default', 'profile': None} for p in d2['pads']}, parts={p['ref']: {'value': '', 'about': '', 'footprint': '', 'dnp': False} for p in d2['pads']})
+    names = supplies.Netlist(d2)
+    draft = names.draft()
+    b = bound(draft, d2['pads'])
+    ways = {x.path.name: (x.path.way, x.path.source.part, [e.part for e, _ in x.path.loads]) for x in b.drawn}
+    check('the draft: a fuse and a buck converter found, and no amps', ways == {'VIN_F': (('VIN', ('F1',), 'VIN_F'), 'J1', ['U1']), '5V': (('SW', ('L1',), '+5V'), 'U1', ['U3'])}
+          and all(a == (None, None, 0) for p in b.drawn for _, a in p.path.loads) and any('which part feeds +3V3' in q for _, q in b.questions) and not b.broken, str(ways))
+
+
+def power_board():
+    d = motor()
+    rs = drop.RHO_20 * (1 + drop.ALPHA * 5) / T
+    a, words, files, j = powered(MOTOR, d)
+    got = {(x['path'], x['case']): x for x in j['drops']}
+    # logic at 5 A: VBAT 23 squares and VB 46 with what the case adds, GND 23. drive adds 1 A to VBAT, to the first half of VB and to GND.
+    # brake: 3 A come in at Q1 and go on to U2, 3 A come back from U2 to R1: against the logic's, on another part of GND
+    # through U2's own pad nothing is lost: the strips are cut there into halves of 23 squares
+    near = lambda name, mv, squares: check(name, abs(mv / (rs * squares * 1000) - 1) < 0.006, f'{mv:.2f} mV, by hand {rs * squares * 1000:.2f}')
+    near('logic with the motor driving', got['logic', 'drive']['mV'], 6 * 23 + 6 * 23 + 5 * 23 + 6 * 23)
+    near('logic while braking', got['logic', 'brake']['mV'], 5 * 23 + 5 * 23 + 8 * 23 + 5 * 23)
+    near('the motor, through fuse, MOSFET and shunt and back', got['drive', 'drive']['mV'], 6 * 23 + 6 * 23 + 23 + 23 + 23 + 6 * 23)
+    near('braking', got['brake', 'brake']['mV'], 3 * 23 + 8 * 23 + 3 * 23 + 3 * 23)
+    # 3 % of 12 V are 360 mV; 2 mm carry 2.9 A at +10 K: 5 A in VB while braking are too much, by hand
+    want = max(sums.area_2152(5, 10) / T, sums.width_brooks(5, 10, T))
+    hot = [f for f in j['faults'] if f['kind'] == 'track' and f['net'] == 'VB']
+    check('its hot track, with the case and the width', hot and hot[0]['case'] == 'brake' and f'2.00 mm carries 5.00 A, make it {want:.2f} mm' in hot[0]['text'] and
+          {p['path'] for p in hot[0]['paths']} == {'logic', 'brake'}, hot[0]['text'] if hot else words)
+    check('a picture of what fails, none of what holds', 'VB-brake-current.png' in files and not any(f.startswith('VBAT') and 'drop' in f for f in files), str(files))
+    a, words, files, j = powered(MOTOR.replace('volts = 12', 'volts = 6'), d)
+    f = [f for f in j['faults'] if f['kind'] == 'drop' and f['paths'][0]['path'] == 'logic']
+    check('a drop over its limit, by its worst case', len(f) == 1 and f[0]['case'] == 'drive' and 'limit 180 mV (3 %)' in f[0]['text'], f[0]['text'] if f else words)
+    lines = powered(MOTOR.replace('U2 = "3 A"', 'U2 = "?"').replace('volts = 12\n[path.drive]', 'volts = 6\n[path.drive]') + '[path.gone]\nway = "VX"\nsource = "J1"\nloads = { U2 = 1 }\n', d)[1].splitlines()
+    order = [l.split()[0] for l in lines[1:] if l.split()[0] in ('FAIL', 'BROKEN', 'QUESTION', 'ASSUMED')]
+    check('first what fails, then what is broken, then questions', order == sorted(order, key=['FAIL', 'BROKEN', 'QUESTION', 'ASSUMED'].index) and set(order) == {'FAIL', 'BROKEN', 'QUESTION', 'ASSUMED'}
+          and any('Open' in l and 'brake' in l for l in lines), ' '.join(order))
+
+    # ground by a via: 1.4 A of U3 through one, two far apart in parallel, and with a second path beside
+    def lone(vias, amps='1.4', more='', loads=1, width=None):
+        x = motor()
+        x['zones'] = [{'net': '+12V', 'layer': 'F.Cu', 'outline': rect(0, -1, 50, 1), 'holes': []}, {'net': 'GND', 'layer': 'B.Cu', 'outline': rect(0, 5, 50, 25), 'holes': []},
+                      {'net': 'GND', 'layer': 'F.Cu', 'outline': rect(0, 13, 4, 17), 'holes': []}, {'net': 'GND', 'layer': 'F.Cu', 'outline': rect(42, 11, 50, 19), 'holes': []}]
+        x['tracks'] = []
+        if width:
+            x['zones'][0]['outline'] = rect(0, -1, 5, 1)
+            x['zones'].append({'net': '+12V', 'layer': 'F.Cu', 'outline': rect(45, -1, 50, 1), 'holes': []})
+            x['tracks'] = [{'net': '+12V', 'layer': 'F.Cu', 'w': width, 'a': [4, 0], 'b': [46, 0]}]
+        x['pads'] = [pad('J1.1', '+12V', 1, 0, 2), pad('J1.2', 'GND', 2, 15, 2), pad('U3.1', '+12V', 49, 0, 2), pad('U3.2', 'GND', 48, 15, 2)]
+        x['vias'] = [{'net': 'GND', 'at': list(at), 'd': 0.6, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu']} for at in [(0.5, 13.5), (0.5, 16.5), (3.5, 13.5), (3.5, 16.5), *vias]]
+        x['parts'] = {r: {'value': '', 'about': '', 'footprint': '', 'dnp': False} for r in ('J1', 'U3')}
+        x['nets'] = {n: {'class': 'Default', 'profile': None} for n in ('+12V', 'GND')}
+        return powered(f'[path.12V]\nway = "+12V"\nsource = "J1"\nloads = {{ U3 = {amps} }}\n{more}', x)
+    faults = lambda r: [(f['kind'], f['net']) for f in r[3]['faults']]
+    r = lone([(44, 15)])
+    check('1.4 A of ground through one via: told without being asked, with its place', faults(r) == [('alone', 'GND')] and '1.4 A at (44.00, 15.00) by U3.2: 1 more beside it' in r[1], r[1].splitlines()[1])
+    r = lone([(44, 14), (44, 16)])
+    check('through two: holds', faults(r) == [] and 'Holds; the drop there and back: 12V' in r[1], r[1].splitlines()[0])
+    check('a limit of its own', faults(lone([(44, 15)], more='alone = 2')) == [], '')
+    r = lone([(44, 15)], amps='9')
+    may = sums.amps_2152(sums.barrel(0.3, 0.025), 10)
+    f = next((f for f in r[3]['faults'] if f['net'] == 'GND' and f['kind'] == 'via'), {'text': ''})
+    check('9 A through one via: how many more', f'9 A through one via at (44.00, 15.00) by U3.2, limit {may:.2g} A' in f['text'] and f"{int(np.ceil(9 / may)) - 1} more vias beside it" in f['text'], f['text'])
+    r = lone([(44, 14), (44, 16)], width=0.3)
+    want = max(sums.area_2152(1.4, 10) / T, sums.width_brooks(1.4, 10, T))
+    check('1.4 A in a track of 0.3 mm', ('track', '+12V') in faults(r) and f'0.30 mm carries 1.40 A, make it {want:.2f} mm' in r[1], r[1].splitlines()[1])
+    r = lone([(44, 14), (44, 16)], width=0.3, amps='"0.5 A, 20 A for 10 ms"', more='drop = "9000 mV"')
+    heat = sums.pulse_heat(20 / (0.3 * T), 0.01)
+    f = next((f for f in r[3]['faults'] if f['kind'] == 'pulse'), {'text': ''})
+    check('a peak, by what it does to copper in its time', '20.00 A for 10 ms' in f['text'] and abs(float(f['text'].split('+')[1].split(' K')[0]) / heat - 1) < 0.05, f"{f['text']}; by hand {heat:.0f} K")
+
+    # a diode at the plug: its ground by one via or two
+    def diode(vias, surge=''):
+        x = motor()
+        x['zones'] = [{'net': 'GND', 'layer': 'B.Cu', 'outline': rect(0, 0, 40, 20), 'holes': []}, {'net': 'GND', 'layer': 'F.Cu', 'outline': rect(18, 13, 24, 17), 'holes': []}]
+        x['tracks'] = [{'net': 'LINE', 'layer': 'F.Cu', 'w': 0.5, 'a': [2, 5], 'b': [21, 5]}, {'net': 'LINE', 'layer': 'F.Cu', 'w': 0.5, 'a': [21, 5], 'b': [21, 9]}]
+        x['pads'] = [pad('J5.1', 'LINE', 2, 5, 1), pad('J5.2', 'GND', 2, 10, 2, drill=1.0), pad('D1.1', 'LINE', 21, 9, 1.5), pad('D1.2', 'GND', 21, 15, 1.5)]
+        x['vias'] = [{'net': 'GND', 'at': list(at), 'd': 0.6, 'drill': 0.3, 'layers': ['F.Cu', 'B.Cu']} for at in vias]
+        x['parts'] = {'J5': {'value': '', 'about': '', 'footprint': '', 'dnp': False}, 'D1': {'value': 'SMBJ24A', 'about': '', 'footprint': '', 'dnp': False}}
+        x['nets'] = {n: {'class': 'Default', 'profile': None} for n in ('LINE', 'GND')}
+        return powered(f'[protect]\n{surge}\n', x)
+    r = diode([(23, 15)])
+    check('a diode whose ground hangs on one via, found by itself: told, as its line is no supply', r[3]['diodes'] == {'D1': 'holds'} and 'hangs on one via (enough if it is right at the pad, two are better): D1 (23.00, 15.00)' in r[1], r[1].splitlines()[1])
+    r = diode([(23, 15)], 'D1 = "?"')
+    check('and a fault if the file names it', r[3]['diodes'] == {'D1': 'fails'} and 'the way to ground hangs on one via at (23.00, 15.00)' in r[1], r[1].splitlines()[1])
+    r = diode([(23, 14), (23, 16)])
+    check('on two', r[3]['diodes'] == {'D1': 'holds'} and next(p for p in r[3]['protection'] if p['way'] == 'back')['vias'] == 2, r[1].splitlines()[0])
+    r = diode([(23, 14), (23, 16)], 'D1 = "400 A 10/1000"')
+    seconds = 1e-3 / (2 * np.log(2))
+    heat = sums.pulse_heat(400 / (0.5 * T), seconds)
+    check('a surge too large for its line', any(f['kind'] == 'pulse' and f['net'] == 'LINE' for f in r[3]['faults']) and heat > 100, f'by hand +{heat:.0f} K')
+
+    x = motor()
+    x['zones'] = [z for z in x['zones'] if z['net'] != 'GND'] + [{'net': 'GND', 'layer': 'F.Cu', 'outline': rect(0, 39, 60, 41), 'holes': []}]
+    r = powered(MOTOR, x)
+    check('copper that is not laid yet', any(f['kind'] == 'open' and 'no copper joins' in f['text'] for f in r[3]['faults']) and r[3]['paths']['logic']['state'] == 'fails', r[1].splitlines()[1])
+
+
 PARTS = {'solver': lambda: (solver(), pair_gap()), 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
          'review-z': review_z, 'review-drop-slots': review_drop_slots, 'review-drop-necks': review_drop_necks,
          'review-drop-tracks': review_drop_tracks, 'review-drop-relief': review_drop_relief, 'use': use, 'demo': demo,
-         'review2-z': review2_z, 'review2-drop': review2_drop, 'calc': calc}
+         'review2-z': review2_z, 'review2-drop': review2_drop, 'calc': calc, 'power-file': power_file, 'power': power_board}
 
 # The parts as they run side by side, the longest first (agent-loop/all.sh reads this list)
 SIDE_BY_SIDE = ['review-drop-relief:0', 'review-drop-relief:1', 'review-drop-necks:2', 'review-drop-necks:1', 'review-drop-necks:0',
                 'review2-z', 'review2-drop', 'review-drop-slots', 'drop-via', 'drop-shapes', 'review-drop-tracks', 'drop-strip',
-                'review-z', 'calc', 'use', 'board', 'solver']
+                'review-z', 'calc', 'power', 'power-file', 'use', 'board', 'solver']
 
 if __name__ == '__main__':
     t0 = time.time()

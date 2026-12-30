@@ -81,9 +81,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] `kc steer`: a small picture of the place that is fought for; whether an agent really uses it well on a dense board
 - [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only. `--apart` of `kc route` may miss nets with several
       classes: KiCad calls those `Effective for net: X`, `boardio.snapshot` splits the name
-- [ ] `kp power`: what carries current, in a file of the project (sources, loads, amps continuous and peak, cases, limits, parts that a supply goes on through).
-      Checks all paths and their way back through ground, names supplies that aren't in it, protection parts on a single via. Then `kc route` reads it: width, vias
-      side by side, order and price, and checks its own plan before it is offered. DRC tells none of it, and the first dense board had several such faults
+- [ ] PROJECT.power.toml: `kc route` could lay by it, too (width and vias side by side for each branch, order); `kr` should read it instead of asking for volts and amps again
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only; early word whether a run gets better than the last plan
 - [ ] `kc place --where REF`: free places by length of its lines; measure a placement before it is routed (each group moved alone over the board)
 - [ ] Small: `e.note` on sheets; `e.create` with a list says what is wrong; angle of `e.text` in board.md; `kc drc` names the part of silkscreen findings; a part without a

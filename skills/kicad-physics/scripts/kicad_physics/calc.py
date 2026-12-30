@@ -12,12 +12,10 @@ from scipy.optimize import brentq
 
 from . import field2d as f2
 from .board import MASK_ER, Board
-from .drop import ALPHA, DRILL, RHO_20
+from .drop import DRILL
+from .sums import ALPHA, MIL, MIL2, RHO_20, amps_2152, amps_brooks, area_2152, barrel, own_heat, pulse_density, pulse_heat, width_brooks
 
-MIL = 0.0254
-MIL2 = MIL * MIL
 RHO_25 = RHO_20 * (1 + ALPHA * 5)     # ohm mm
-LORENZ = 2.45e-8                      # V²/K²
 W_MIN, W_MAX, GAP_MAX = 0.075, 5.0, 1.4    # mm: widths and gaps looked through (Board.section takes no track farther than 0.75 mm off)
 GAPS = (0.1, 0.15, 0.2)               # mm, for a pair whose gap nobody said
 SOURCE = ('two published fits to IPC-2152\'s charts, the standard itself not read; FR4 may run hotter than their polyimide, by 30 % in one '
@@ -31,36 +29,12 @@ class Problem(Exception):
 
 # ---- current ----
 
-def area_2152(amps, dt):
-    """mm² of copper: a fit to IPC-2152's universal chart (all copper weights, no plane, still air): the cautious one"""
-    return (117.555 * dt ** -0.913 + 1.15) * amps ** (0.84 * dt ** -0.108 + 1.159) * MIL2
-
-
-def amps_2152(area, dt):
-    return (area / MIL2 / (117.555 * dt ** -0.913 + 1.15)) ** (1 / (0.84 * dt ** -0.108 + 1.159))
-
-
-def width_brooks(amps, dt, cu):
-    """mm: Brooks and Adam's fit to IPC-2152's own charts of outer tracks, dT = 215.3 I² W^-1.15 Th^-1 (mils)"""
-    return (215.3 * amps ** 2 / dt / (cu / MIL)) ** (1 / 1.15) * MIL
-
-
-def amps_brooks(width, dt, cu):
-    return math.sqrt(dt * (width / MIL) ** 1.15 * (cu / MIL) / 215.3)
-
-
 def amps_2221(area, dt, inner):
     return (0.024 if inner else 0.048) * dt ** 0.44 * (area / MIL2) ** 0.725
 
 
 def area_2221(amps, dt, inner):
     return (amps / ((0.024 if inner else 0.048) * dt ** 0.44)) ** (1 / 0.725) * MIL2
-
-
-def own_heat(volts, t0=298.0):
-    """K, at most, by which copper with this drop along it gets hotter than its ends, however shaped, if heat leaves only through
-    the ends (Kohlrausch, with Wiedemann-Franz: Tm² - T0² = U² / 4L)"""
-    return math.sqrt(t0 * t0 + volts * volts / (4 * LORENZ)) - t0
 
 
 def checked(a, limits):
@@ -118,11 +92,6 @@ def beyond(width, cu):
 
 
 # ---- vias ----
-
-def barrel(drill, plating):
-    """mm² of copper; drill: the finished hole, the plating round it"""
-    return math.pi * (drill + plating) * plating
-
 
 def via_nh(length, d, s):
     """Loop inductance, nH, of a via of outer diameter d with one return via s away (centres), over the `length` between the
@@ -441,32 +410,28 @@ def neck_heat(volts, feed):
     return x
 
 
-def narrow(r, d, net, dt, total=np.inf):
-    """Where the net's copper is narrower than its current (`total`: all loads together) wants at a rise of dt: {'narrow', 'short':
-    [{layer, at, w, amps, want: (lo, hi), length, heat, feed, enough}] worst first, 'tightest': the same of the piece nearest to its
-    limit (without the last four), 'vias': [(amps, at, allowed, heat)], 'nvias'}. A conductor is what a cut across the current meets on
-    that layer; `length`: how far the copper goes on being too narrow; `feed`: rise of the hotter of the ends, by the chart;
-    `heat`: neck_heat above that; `enough`: the width that keeps the sum under dt, or None (its ends
-    are too hot, or it is not one neck). short: over by the chart, but feed + heat
-    is under dt, or its own part next to nothing."""
+def crowded(r, d, net, may, total=np.inf):
+    """(layers, near, spots): the conductors of a solved net against the amperes that `may(mm²)` allows them. near: [{layer, at, w, amps, load: part of
+    what it may}] of the squares nearest to their limit or over it; spots: the places over it, neighbouring squares together, also with L,
+    squares, even (one neck), drop (V along it), length"""
     thick = {s['layer']: s['t'] for s in d['stackup'] if s['kind'] == 'copper'}
     b = Board(dict(d, **{k: [x for x in d[k] if x['net'] == net] for k in ('tracks', 'zones', 'pads')}))
     layers = [_Layer(r, li, thick, b) for li in range(len(r['layers']))]
     spots, near = [], []
     for L in layers:
         L.label, L.heat = np.zeros(len(L.rep), int), {}
-        s = np.nonzero(L.size[L.rep] > amps_2152(2 * REACH * L.t, dt) / (2 * REACH * L.t) / 2)[0]     # too thin for even the widest
+        s = np.nonzero(L.size[L.rep] > may(2 * REACH * L.t) / (2 * REACH * L.t) / 2)[0]     # too thin for even the widest
         if not len(s):
             continue
         mean, rough = L.across(s)
-        load = mean * rough * L.t / amps_2152(rough * L.t, dt)
+        load = mean * rough * L.t / may(rough * L.t)
         for n, k in enumerate(np.argsort(-load, kind='stable')):
             if load[k] < 0.75 * max(1 - 2 * L.h / rough[k], 0.3) and n >= 10:    # surely enough, whatever the edges' cells hide
                 break
             w, at = L.width(s[k])
             if w:
                 amps = min(total, mean[k] * w * L.t)
-                near.append({'layer': L.name, 'at': at, 'w': w, 'amps': amps, 'load': amps / amps_2152(w * L.t, dt), 'square': s[k]})
+                near.append({'layer': L.name, 'at': at, 'w': w, 'amps': amps, 'load': amps / may(w * L.t), 'square': s[k]})
         over = {x['square']: x for x in near if x['layer'] == L.name and x['load'] > 1}
         if not over:
             continue
@@ -487,6 +452,32 @@ def narrow(r, d, net, dt, total=np.inf):
             even = np.percentile([over[k]['w'] for k in q], 90) < 1.6 * worst['w']      # one neck, not a neck and a track
             spots.append(dict(worst, L=L, squares=q, even=even, drop=np.ptp(v) + one, length=length))
             L.heat[g] = neck_heat(spots[-1]['drop'], 0)
+    return layers, near, spots
+
+
+def pulse(r, d, net, dt, seconds, total=np.inf):
+    """Where a pulse of so many seconds heats the net's copper by more than dt: [{layer, at, w, amps, heat, want}] worst first. No
+    heat leaves it (Onderdonk), but what leaves through the ends of a neck, or in a pulse so long that the chart has less"""
+    most = pulse_density(dt, seconds)
+    spots = crowded(r, d, net, lambda area: area * most, total)[2]
+    for s in spots:
+        area = s['w'] * s['L'].t
+        chart = rise_2152(s['amps'], area) if s['amps'] <= 30 else 100
+        s['heat'] = min(pulse_heat(s['amps'] / area, seconds), neck_heat(s['drop'], 0), chart if chart < 100 else math.inf)
+        s['want'] = s['amps'] / most / s['L'].t
+    return sorted((s for s in spots if s['heat'] > dt), key=lambda s: -s['heat'])
+
+
+def narrow(r, d, net, dt, total=np.inf):
+    """Where the net's copper is narrower than its current (`total`: all loads together) wants at a rise of dt: {'narrow', 'short':
+    [{layer, at, w, amps, want: (lo, hi), length, heat, feed, enough}] worst first, 'tightest': the same of the piece nearest to its
+    limit (without the last four), 'vias': [(amps, at, allowed, heat)], 'nvias'}. A conductor is what a cut across the current meets on
+    that layer; `length`: how far the copper goes on being too narrow; `feed`: rise of the hotter of the ends, by the chart;
+    `heat`: neck_heat above that; `enough`: the width that keeps the sum under dt, or None (its ends
+    are too hot, or it is not one neck). short: over by the chart, but feed + heat
+    is under dt, or its own part next to nothing."""
+    thick = {s['layer']: s['t'] for s in d['stackup'] if s['kind'] == 'copper'}
+    layers, near, spots = crowded(r, d, net, lambda area: amps_2152(area, dt), total)
     joins = {}                                                              # layers a via's or pad's hole joins, with the current
     for amps, at, la, lb in r['vias']:
         for name in (la, lb):
@@ -549,19 +540,27 @@ def narrow(r, d, net, dt, total=np.inf):
             'vias': sorted(vias, key=lambda x: -x[0] / x[2]), 'nvias': len(joins)}
 
 
+def place(s):
+    return f"{s['layer']} ({s['at'][0]:.2f}, {s['at'][1]:.2f}): {s['w']:.2f} mm carries {s['amps']:.2f} A"
+
+
+def mend(s, dt):
+    """One of narrow's places in words, with the width it wants"""
+    lo, hi = s['want']
+    parts = f"{s['length']:.1f} mm long: the copper at its ends +{s['feed']:.1f} K, its own heat up to {s['heat']:.1f} K more"
+    if s['enough'] and s['enough'] < hi:
+        return f"{place(s)}, a neck {parts}; as short as it is, {math.ceil(s['enough'] * 20) / 20:.2f} mm will do (a long track: {hi:.2f})"
+    if s['heat'] < dt:
+        return f"{place(s)}, make it {hi:.2f} mm ({lo:.2f} by the other fit), {parts}: what feeds it is at its limit too"
+    return f"{place(s)}, make it {hi:.2f} mm ({lo:.2f} by the other fit); {s['length']:.0f} mm of its way are too narrow"
+
+
 def narrow_text(r, d, net, dt, total):
     f = narrow(r, d, net, dt, total)
-    place = lambda s: f"{s['layer']} ({s['at'][0]:.2f}, {s['at'][1]:.2f}): {s['w']:.2f} mm carries {s['amps']:.2f} A"
     parts = lambda s: f"{s['length']:.1f} mm long: the copper at its ends +{s['feed']:.1f} K, its own heat up to {s['heat']:.1f} K more"
     out = [f'Width for +{dt:g} K, each conductor alone, no plane near:']
     for s in f['narrow'][:6]:
-        lo, hi = s['want']
-        if s['enough'] and s['enough'] < hi:
-            out.append(f"  too narrow: {place(s)}, a neck {parts(s)}; as short as it is, {math.ceil(s['enough'] * 20) / 20:.2f} mm will do (a long track: {hi:.2f})")
-        elif s['heat'] < dt:
-            out.append(f"  too narrow: {place(s)}, make it {hi:.2f} mm ({lo:.2f} by the other fit), {parts(s)}: what feeds it is at its limit too")
-        else:
-            out.append(f"  too narrow: {place(s)}, make it {hi:.2f} mm ({lo:.2f} by the other fit); {s['length']:.0f} mm of its way are too narrow")
+        out.append(f'  too narrow: {mend(s, dt)}')
     if len(f['narrow']) > 6:
         out.append(f"  and {len(f['narrow']) - 6} more")
     if f['short']:

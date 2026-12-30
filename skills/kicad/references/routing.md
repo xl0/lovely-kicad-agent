@@ -65,10 +65,12 @@ What a board of 700 parts taught; each step kept saves a round:
    chip shows there in a minute, and in the router after twenty.
 2. Pins that may be exchanged (a controller's, an FPGA's): now, not when lines stay open.
 3. Places that must stay free: rule areas on the board. `--keep-off` is forgotten by the next run.
-4. Wide supplies first and alone, vias at their usual price. `kp drop` for each of them, and for the way back through ground, before the plan is applied.
+4. Wide supplies first and alone, vias at their usual price. What each carries stands in `PROJECT.power.toml` (kicad-physics skill, `kp power`): begin that file
+   with the schematic. `kc route` then spares the filled copper of these supplies by itself, tells a line too thin for its amps with the width to ask for, and names the
+   `kp power` call that judges the plan, with the way back through ground, before it is applied. Without the file it knows of no current.
 5. Short analogue and sense lines, with nothing beside them.
 6. All signals together, the supplies spared: `--spare`.
-7. Ground vias and stitching last, then `kp drop` once more: signals have cut into planes meanwhile.
+7. Ground vias and stitching last, then `kp power` once more: signals have cut into planes meanwhile.
 
 ## A large board: go on, don't begin anew
 
@@ -176,6 +178,7 @@ for 8000 tracks, two minutes for 25 000.
   whether it may move, before you open a plane or give more time. A board's main chip has most lines of any kind: `it is on 80 of the 100 nets` says so.
 - `within 2.5 mm of where these begin, end or got stuck lie ...: --may-move A B C`: whose tracks may close these pins in, nearest first. The next run, with these.
 - `taken up, as they lay on something else`: a part was put on tracks. With their nets in `--may-move` the pieces under it go and the nets are joined round it.
+- `TOO THIN FOR ITS CURRENT`: by heat alone (10 K), for the whole current of the net; a branch may do with less. `kp power` on the plan has the last word.
 - `WIDE LINES THAT HOP over thin ones`: a supply that goes down and up again to step over signals. Vias are dearer for wide nets already, so there was no other
   way with the rest as it lies: lay it first and alone, the thin ones after it. `--cost via=1` for signals tempts it, too.
 - `CUTS INTO THE PLANE of GND`: how much track lies in a plane you have opened, the longest slot and where, and whether the plane falls into pieces. Show the person.

@@ -6,11 +6,12 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 
-from . import calc, drop, impedance, picture, report
+from . import calc, drop, impedance, picture, power, powerfile, report, supplies
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KC = os.environ.get('KICAD_KC') or os.path.join(HERE, '..', '..', '..', 'kicad', 'scripts', 'kc')
@@ -29,7 +30,7 @@ c.add_argument('--rise', type=float, help='rise time in ns, if the person knows 
 c.add_argument('--fab-stackup', action='store_true', help="the person said the board's stackup is the fab's")
 c.add_argument('--all', action='store_true', help='every problem, and the impedance of every checked net')
 c.add_argument('-o', '--out', metavar='FOLDER', help='for impedance.png and impedance.md; default in $TMPDIR/kicad-physics')
-c.add_argument('--board', help=argparse.SUPPRESS)        # a dump.py file instead of the open board: for tests
+c.add_argument('--board', metavar='FILE', help='this .kicad_pcb instead of the open board')        # or a dump.py file, for tests
 c.add_argument('--jobs', type=int, help=argparse.SUPPRESS)
 c.add_argument('--long', action='store_true', help='go on even if it takes more than two minutes')
 c = commands.add_parser('drop', help='DC voltage drop and current density on one net, from a source to loads the person names',
@@ -49,7 +50,20 @@ c.add_argument('--long', action='store_true', help='go on with finer cells even 
 c.add_argument('--title', help='of the pictures; default: net, current, source and loads')
 c.add_argument('--dt', type=float, metavar='K', help='where are its tracks, necks and vias too narrow for this temperature rise?')
 c.add_argument('-o', '--out', metavar='FOLDER', help='for drop.png, density.png, drop.md and drop.json (all numbers); default in $TMPDIR/kicad-physics')
-c.add_argument('--board', help=argparse.SUPPRESS)
+c.add_argument('--board', metavar='FILE', help='this .kicad_pcb instead of the open board')
+c = commands.add_parser('power', help='every supply path and its way back against PROJECT.power.toml: does it hold?',
+                        description='the whole board against PROJECT.power.toml, beside the project: sources, loads and amps as the person said, '
+                                    'cases, limits. Drop there and back, heat, vias, protection diodes; worst first. Ends with 1 if something fails')
+c.add_argument('only', nargs='*', metavar='PATH', help='only these paths of the file (or protection diodes), with what the others put through the same nets')
+c.add_argument('--draft', action='store_true', help='print a first file from the netlist: likely supplies, sources, loads, every ampere "?"')
+c.add_argument('--file', metavar='FILE', help='instead of PROJECT.power.toml beside the project')
+c.add_argument('--temp', type=float, help='°C of the copper; default 25 (assumed)')
+c.add_argument('--plating', type=float, help='mm of copper in the vias; default 0.025 (assumed)')
+c.add_argument('--all', action='store_true', help='every fault and question')
+c.add_argument('-o', '--out', metavar='FOLDER', help='for power.md, power.json and the pictures; default in $TMPDIR/kicad-physics')
+c.add_argument('--long', action='store_true', help='finer cells, though a net takes more than a minute')
+c.add_argument('--jobs', type=int, help='nets at a time; default as many as CPUs and memory allow')
+c.add_argument('--board', metavar='FILE', help="this .kicad_pcb instead of the open board, such as the copy in the folder of a `kc route` plan")
 calc.arguments(commands)
 for c in commands.choices.values():  # before the command or after it
     c.add_argument('-p', '--project', default=argparse.SUPPRESS, help="as kc's: any file of the project or its directory")
@@ -70,7 +84,7 @@ def checked(a):
             bad.append(f'--tol {a.tol:g}: a percentage above 0 and below 100')
         if a.rise is not None and not a.rise > 0:
             bad.append(f'--rise {a.rise:g}: nanoseconds, above 0')
-    else:
+    elif a.command == 'drop':
         # pads may be listed with commas, as those of a load are
         a.source, a.sense = ([x.strip() for v in given for x in v.split(',') if x.strip()] for given in (a.source, a.sense))
         if not a.source:
@@ -81,14 +95,15 @@ def checked(a):
                 bad.append(f"--load {spec}: PAD=AMPS with amperes above 0, as J701=2.5")
         if a.dt is not None and not 2 <= a.dt <= 100:
             bad.append(f'--dt {a.dt:g}: K between 2 and 100, where the fits to IPC-2152 hold')
-        if a.temp is not None and not -60 <= a.temp <= 200:
-            bad.append(f'--temp {a.temp:g}: °C between -60 and 200')
-        if a.plating is not None and not 0.001 <= a.plating <= 0.2:
-            bad.append(f'--plating {a.plating:g}: mm between 0.001 and 0.2')
         if a.cell is not None and not 0.001 <= a.cell <= 1:
             bad.append(f'--cell {a.cell:g}: mm between 0.001 and 1')
         if a.drill is not None and not 0.05 <= a.drill <= 1:
             bad.append(f'--drill {a.drill:g}: mm between 0.05 and 1')
+    if a.command != 'impedance':
+        if a.temp is not None and not -60 <= a.temp <= 200:
+            bad.append(f'--temp {a.temp:g}: °C between -60 and 200')
+        if a.plating is not None and not 0.001 <= a.plating <= 0.2:
+            bad.append(f'--plating {a.plating:g}: mm between 0.001 and 0.2')
     if bad:
         sys.exit('\n'.join(f'kp {a.command}: {b}' for b in bad))
 
@@ -117,6 +132,8 @@ def main():
     d = read(a, work)
     if a.command == 'drop':
         return drop_command(a, d, work)
+    if a.command == 'power':
+        return power_command(a, d, work)
     try:
         r = impedance.check(d, a.target, a.nets, a.tol, a.jobs, a.rise, a.long)
     except impedance.Problem as e:
@@ -140,23 +157,68 @@ def folder(a, work, name):
 
 
 def read(a, work):
-    """The board as dump.py has it: the open one, or a file (--board)"""
+    """The board as dump.py has it: the open one, or a file (--board): what dump.py wrote, or a .kicad_pcb, whose copy goes into a KiCad of its own"""
     path = a.board
-    if not path:
+    own = path and path.endswith('.kicad_pcb')
+    if own and not os.path.exists(path):
+        sys.exit(f'kp {a.command}: no {path}')
+    if not path or own:
         path = os.path.join(work, f'board-{os.getpid()}.json')
-        r = subprocess.run([KC] + (['-p', a.project] if a.project else []) + ['py', os.path.join(HERE, 'dump.py'), path],
-                           capture_output=True, text=True)
+        kc = lambda project, *words: subprocess.run([KC, *(['-p', project] if project else []), *words], capture_output=True, text=True)
+        read = ['py', os.path.join(HERE, 'dump.py'), path]
+        if own:
+            with tempfile.TemporaryDirectory(prefix='kp-') as copy:
+                stem = os.path.abspath(a.board).removesuffix('.kicad_pcb')
+                for end in ('.kicad_pcb', '.kicad_pro', '.kicad_dru'):
+                    if os.path.exists(stem + end):
+                        shutil.copy(stem + end, copy)
+                there = os.path.join(copy, os.path.basename(a.board))
+                if not os.path.exists(stem + '.kicad_pro'):    # KiCad's own defaults, then
+                    open(there[:-len('.kicad_pcb')] + '.kicad_pro', 'w').write('{}')
+                r = kc(there, 'start')
+                try:
+                    r = r if r.returncode else kc(there, *read)
+                finally:
+                    kc(there, 'stop', '--discard')
+        else:
+            r = kc(a.project, *read)
         if r.returncode:
             sys.exit(f'kc could not read the board:\n{r.stderr.strip() or r.stdout.strip()}')
     try:
         d = json.load(open(path))
     except (OSError, ValueError) as e:
         sys.exit(f'kp {a.command}: --board {path}: {e}')
-    if not a.board:
+    if path != a.board:
         os.remove(path)
+    if own:
+        d['project'] = stem + '.kicad_pro'
     if taken(a, os.getcwd()):
         print(f"Project: {d['project']} (the only one open in KiCad: none in this folder or above it; -p names another)", flush=True)
     return d
+
+
+def power_command(a, d, work):
+    if a.draft:
+        return print(supplies.Netlist(d).draft())
+    path = a.file
+    if not path and a.board and a.project:                 # the copy of a plan has no such file beside it: the project's
+        there = glob.glob(os.path.join(glob.escape(a.project), '*.kicad_pro')) if os.path.isdir(a.project) else [os.path.splitext(a.project)[0]]
+        if len(there) != 1:
+            sys.exit(f'kp power: {len(there)} projects in {a.project}: name one, or --file')
+        path = powerfile.path_of(os.path.abspath(there[0]))
+    path = path or powerfile.path_of(d['project'])
+    try:
+        known = powerfile.read(path)
+        out = folder(a, work, d['board'].rsplit('.', 1)[0])
+        for old in glob.glob(os.path.join(glob.escape(out), '*.png')) if not a.out else ():
+            os.remove(old)
+        r = power.check(d, known, out, a.only, a.long, a.jobs, a.temp, a.plating)
+    except powerfile.Problem as e:
+        sys.exit(f'kp power: {e}')
+    power.written(r, path, out)
+    print(power.text(r, path, out, a.all))
+    if r['faults'] or r['broken']:
+        sys.exit(1)
 
 
 def drop_command(a, d, work):
