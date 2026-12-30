@@ -216,7 +216,7 @@
     (25 mm where no plane spans), and a 2× window measures what is left.
     `impedance.py` decides what is checked and solves in a Pool; mends too, in the pool's forked processes (`BOARD`), each
     checked at the net's own sections. `report.py` words it; `picture.py` draws a PDF page by hand (no matplotlib) and has it made a PNG. An answer
-    leaves a folder: the PNG, a page in Markdown, for `drop` all numbers as JSON (`drop.numbers`).
+    leaves a folder: PNGs (for `drop` one of the volts, one of the current), a page in Markdown, for `drop` all numbers as JSON (`drop.numbers`).
   - `drop.py`: sparse square cells, only where copper is; links from the copper crossing each face; cells holding a gap narrower
     than themselves are refined, else solved joined and cut (bounds); 4h, 2h, h, then h moved (½, ¼) cell, for the value and
     its error. Direct solve up to 1.5 M unknowns; beyond, and past two minutes, it stops unless `--long` (seeded pyamg).

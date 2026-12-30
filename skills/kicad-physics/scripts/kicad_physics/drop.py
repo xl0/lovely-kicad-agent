@@ -631,14 +631,15 @@ def numbers(r, d, net, source, loads, marks, given):
                 picture=dict(layers=shown['layers'], drop_mV=[0, shown['drop_mV']], density=list(shown['density']), x_mm=list(shown['x']), y_mm=list(shown['y'])))
 
 
-def page(n, title, rings, text, board):
-    """drop.md: the picture, the numbers in tables, and what was assumed"""
+def page(n, title, rings, text, board, tall):
+    """drop.md: the pictures, side by side if they are `tall` enough for that, the numbers in tables, and what was assumed"""
     row = lambda *cells: '| ' + ' | '.join(str(c) for c in cells) + ' |'
     at = lambda p: f'{p[0]:.2f}, {p[1]:.2f}'
     v = volts_of(n['net'])
     p = n['picture']
+    maps = '![Voltage drop by layer](drop.png)', '![Current density by layer](density.png)'
     known = [l for l in text.splitlines() if l.startswith(('NOT RESOLVED', 'Coarser', 'ASSUMED'))]
-    out = [f'# {title}', '', f'{board}, net {n["net"]}, direct current.', '', '![Drop above, current density below, by layer](drop.png)', '',
+    out = [f'# {title}', '', f'{board}, net {n["net"]}, direct current.', '', *([row('Voltage below the source', 'Current density'), row('---', '---'), row(*maps)] if tall else [maps[0], '', maps[1]]), '',
            f'{rings} x {p["x_mm"][0]:.1f} to {p["x_mm"][1]:.1f} mm, y {p["y_mm"][0]:.1f} to {p["y_mm"][1]:.1f} mm, y down as in KiCad. '
            'Layers with under 5 % of the most current density are left out.', '',
            '## Drop from the source', '', row('Load', 'A', 'mV', '±', *(['%'] if v else [])), row('---', *['--:'] * (4 if v else 3))]

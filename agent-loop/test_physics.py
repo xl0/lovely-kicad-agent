@@ -417,7 +417,7 @@ def demo():
                               '-o', os.path.join(tmp, 'drop')], env=env, capture_output=True, text=True)
         print(out.stdout)
         mv = float(out.stdout.split('J701 (2.5 A): ')[1].split(' mV')[0]) if 'J701 (2.5 A): ' in out.stdout else None
-        check('cm5_minima drop end to end', mv is not None and 28.0 < mv < 29.5 and sorted(os.listdir(os.path.join(tmp, 'drop'))) == ['drop.json', 'drop.md', 'drop.png'],
+        check('cm5_minima drop end to end', mv is not None and 28.0 < mv < 29.5 and sorted(os.listdir(os.path.join(tmp, 'drop'))) == ['density.png', 'drop.json', 'drop.md', 'drop.png'],
               f'{mv} mV, {time.time() - t:.0f} s' + ('' if out.returncode == 0 else out.stderr[-500:]))
         n = json.load(open(os.path.join(tmp, 'drop', 'drop.json')))
         said = open(os.path.join(tmp, 'drop', 'drop.md')).read()
@@ -640,6 +640,9 @@ def use():
     check('kp drop -h tells --cell, --drill, --long', all(x in helped for x in ('--cell', '--drill', '--long')), '')
     code, out = run('drop', 'N', '--source', 'TP1', '--load', 'TP2=1', '--drill', '0.001')
     from kicad_physics import picture
+    ways = {shape: picture.arranged(*shape) for shape in ((1, 100, 100), (2, 100, 300), (2, 600, 60), (5, 100, 100), (6, 600, 60))}
+    check('maps arranged by their shape: tall ones beside each other, long ones below, all on the page', [w[0] for w in ways.values()] == [1, 2, 1, 3, 1]
+          and all(k * s * w <= 960 and -(-n // k) * s * h <= 760 for (n, w, h), (k, s) in ways.items()), str(ways))
     steps = [picture.round_steps(v) for v in (0.13, 1, 28.6, 33.6, 99, 1234)]
     check('the numbers at a colour bar: round, four to nine, up to the top', all(4 <= len(s) <= 9 and s[0] == 0 and s[-1] <= v * 1.001 and v - s[-1] <= s[1] for s, v in zip(steps, (0.13, 1, 28.6, 33.6, 99, 1234))), str(steps))
     check('kp drop --drill 0.001', code == 1 and 'between 0.05 and 1' in out and len(out.splitlines()) == 1, out[:100])

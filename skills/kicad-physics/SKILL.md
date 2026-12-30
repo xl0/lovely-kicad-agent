@@ -96,8 +96,8 @@ nothing a fab drills (0.00001 mm: some microvia footprints) are taken as 0.1 mm,
 (`--drill MM`).
 
 The answer names what it assumed: copper at 25 °C (`--temp`), 25 µm plating in the vias (`--plating`), the copper thickness of
-the stackup. It leaves a folder (`-o`, default in `$TMPDIR/kicad-physics`): `drop.png`, a map a layer with colour bars, drop above and density below, only of layers that carry current;
-`drop.md`, the same as a page with tables and what was assumed; `drop.json`, all numbers. For a report take the picture (`--title "..."`) and say the assumptions in the text. [references/drop.md](references/drop.md): the model, how exact, what it can't see.
+the stackup. It leaves a folder (`-o`, default in `$TMPDIR/kicad-physics`): `drop.png` and `density.png`, a map a layer with a colour bar, only of layers that carry current;
+`drop.md`, the same as a page with tables and what was assumed; `drop.json`, all numbers. For a report take the one it needs (`--title "..."`) and say the assumptions in the text. [references/drop.md](references/drop.md): the model, how exact, what it can't see.
 
 **"Can +5V carry 3 A?"** `kp drop +5V --source J101 --load U3=3 --dt 20` adds where tracks, necks in fills and vias are too
 narrow for that temperature rise, and the width they want. Ask for the rise (10 to 20 K is usual). "Short necks" are cooled

@@ -46,9 +46,9 @@ c.add_argument('--cell', type=float, metavar='MM', help='the finest cells, if it
                '(then less exact; the error says how much)')
 c.add_argument('--drill', type=float, metavar='MM', help="the vias' drill where KiCad gives none a fab drills; default 0.1 (assumed)")
 c.add_argument('--long', action='store_true', help='go on with finer cells even if it takes more than two minutes')
-c.add_argument('--title', help='of the picture; default: net, current, source and loads')
+c.add_argument('--title', help='of the pictures; default: net, current, source and loads')
 c.add_argument('--dt', type=float, metavar='K', help='where are its tracks, necks and vias too narrow for this temperature rise?')
-c.add_argument('-o', '--out', metavar='FOLDER', help='for drop.png, drop.md and drop.json (all numbers); default in $TMPDIR/kicad-physics')
+c.add_argument('-o', '--out', metavar='FOLDER', help='for drop.png, density.png, drop.md and drop.json (all numbers); default in $TMPDIR/kicad-physics')
 c.add_argument('--board', help=argparse.SUPPRESS)
 calc.arguments(commands)
 for c in commands.choices.values():  # before the command or after it
@@ -185,13 +185,17 @@ def drop_command(a, d, work):
     title = a.title or f"{impedance.short(net)}: {n['amps']:g} A from {', '.join(a.source)} to {', '.join(x['load'] for x in n['loads'])}"
     dens = sum(m['what'] == 'density' for m in n['marks'])
     rings = f"Rings: {('1', '1 and 2', '1 to 3')[dens - 1]}, the most current density" + (f'; {len(marks)}, the via with the most current' if n['vias'] else '') + '. Grey: no copper of the net.'
-    picture.draw_drop(r, [title, f"most drop {worst['drop_mV']:.3g} ± {max(worst['error_mV'], 0.005):.2g} mV at {worst['load']}, loss {n['loss_mW']:.3g} mW"],
-                      [l.replace('the ± below says how far off it may be', 'the ± says how far off it may be') for l in text.splitlines() if l.startswith(('NOT RESOLVED', 'Coarser'))] + [rings], marks, os.path.join(out, 'drop.png'))
+    unsure = [l.replace('the ± below says how far off it may be', 'the ± says how far off it may be') for l in text.splitlines() if l.startswith(('NOT RESOLVED', 'Coarser'))]
+    size = picture.draw_drop(r, 'drop', [title, f"Voltage below the source, at most {worst['drop_mV']:.3g} ± {max(worst['error_mV'], 0.005):.2g} mV at {worst['load']}"],
+                      unsure + ['Grey: no copper of the net.'], [], os.path.join(out, 'drop.png'))
+    most = n['density'][0]
+    picture.draw_drop(r, 'density', [title, f"Current density; most on {most['layer']}, 99 % of it below {most['p99']:.3g} A/mm². Loss {n['loss_mW']:.3g} mW"],
+                      unsure + [rings], marks, os.path.join(out, 'density.png'))
     with open(os.path.join(out, 'drop.json'), 'w') as f:
         json.dump(n, f, indent=1, ensure_ascii=False)
     with open(os.path.join(out, 'drop.md'), 'w') as f:
-        f.write(drop.page(n, title, rings, text, d['board']))
-    print(text + f'\nPicture, the same as a page, and all numbers: {out}/drop.png, drop.md, drop.json')
+        f.write(drop.page(n, title, rings, text, d['board'], size[0] < 1.3 * size[1]))
+    print(text + f'\nPictures, the same as a page, and all numbers: {out}/drop.png, density.png, drop.md, drop.json')
 
 
 def source_doubts(d, net, names):

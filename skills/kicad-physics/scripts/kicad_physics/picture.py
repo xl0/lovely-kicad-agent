@@ -153,18 +153,26 @@ def ranges(r):
                 x=(x0 + j0 * h, x0 + j1 * h), y=(y0 + i0 * h, y0 + i1 * h)), layers, (i0, i1, j0, j1)
 
 
-def draw_drop(r, title, below, marks, png):
-    """For each layer that carries a share of the current: the drop (mV below the source) over the current density (A/mm², log), cut to where its
-    copper is, three layers to a row, a colour bar at the end of each row, numbered marks. title: the first line large; below: small lines under the
-    maps. marks: [(number, (x, y))]"""
+def arranged(n, wide, high):
+    """(how many of n maps to a row, points per cell) so that a page of 960 x 760 points at most is filled best; no map over 600 points long"""
+    def scale(cols):
+        rows = -(-n // cols)
+        return min((960 - 20 * cols) / cols / wide, (760 - 30 * rows) / rows / high, 600 / max(wide, high))
+    return max(((cols, scale(cols)) for cols in range(1, n + 1)), key=lambda x: (round(x[1], 6), -x[0]))
+
+
+def draw_drop(r, what, title, below, marks, png):
+    """what: 'drop' (mV below the source) or 'density' (A/mm², log), a map for each layer that carries a share of the current, cut to where its
+    copper is, arranged by its shape, a colour bar at the end of each row, numbered marks. title: the first line large; below: small lines under the
+    maps. Returns the picture's width and height. marks: [(number, (x, y))]"""
     cells, lay, V, Jm, (x0, y0, h, W, H) = r['maps']
     ok = np.isfinite(V)
     shown, layers, (i0, i1, j0, j1) = ranges(r)
     vmax, (jmin, jmax) = shown['drop_mV'], shown['density']
-    bin_ = max(1, int(np.ceil(max(i1 - i0, j1 - j0) / 360)))          # cells per pixel
+    cols, scale = arranged(len(layers), j1 - j0, i1 - i0)             # points per cell
+    bin_ = max(1, int(np.ceil(0.8 / scale)))                          # cells per pixel: no more pixels than are seen
     ph, pw = int(np.ceil((i1 - i0) / bin_)), int(np.ceil((j1 - j0) / bin_))
-    scale = 300 / max(ph, pw)                                         # points per pixel: a panel's long side 300 pt
-    cols = min(3, len(layers))
+    scale *= bin_                                                     # points per pixel
     PW, PH = pw * scale, ph * scale
     BAR, HEAD = 78, 15                                                # points: a colour bar with its numbers; the title
     CELL = max(PH, 90) + 30                                           # of a row: a bar needs some height for its numbers
@@ -174,7 +182,7 @@ def draw_drop(r, title, below, marks, png):
     notes = [s for line in below for s in wrapped(line, TEXT)]
     rows = -(-len(layers) // cols)
     top = 16 + sum(size + 4 for _, size in head)
-    Hp = int(top + rows * 2 * CELL + len(notes) * (TEXT + 3) + 24)
+    Hp = int(top + rows * CELL + len(notes) * (TEXT + 3) + 24)
     c, images = [], []
     put = lambda s: c.append(s.encode() if isinstance(s, str) else s)
     say = lambda x, y, s, size=TEXT: put(b'0 0 0 rg BT /F1 %d Tf %.2f %.2f Td (%s) Tj ET' % (size, x, y, _text(s)))
@@ -200,31 +208,31 @@ def draw_drop(r, title, below, marks, png):
         ii, jj = np.divmod(cells[m], W)
         pix = ((ii - i0) // bin_) * pw + (jj - j0) // bin_
         cnt = np.bincount(pix, minlength=ph * pw)
-        vv = np.bincount(pix, -V[m] * 1000, ph * pw) / np.maximum(cnt, 1)
-        jv = np.zeros(ph * pw)
-        np.maximum.at(jv, pix, Jm[m])
-        empty = cnt == 0
-        for row, (what, img) in enumerate((('drop below the source', vv / vmax), ('current density (log)', place(np.maximum(jv, jmin))))):
-            img = np.where(empty, np.nan, img).reshape(ph, pw)
-            images.append((pw, ph, shade(img).tobytes()))
-            X0 = 20 + (n_ % cols) * (PW + 20)
-            Y0 = Hp - top - ((n_ // cols) * 2 + row) * CELL - PH - 14
-            put(f'q {PW:.2f} 0 0 {PH:.2f} {X0:.2f} {Y0:.2f} cm /Im{len(images) - 1} Do Q')
-            say(X0, Y0 + PH + 4, f"{r['layers'][li]}: {what}" if PW > 130 else r['layers'][li])
-            if n_ % cols == cols - 1 or n_ == len(layers) - 1:
-                tall = max(PH, 90)
-                bar(X0 + PW + 14, Y0 + PH - tall, tall, *((unit, linear) if row == 0 else ('A/mm²', log)))
-            rings = [(str(n), X0 + ((x - x0) / h - j0) / bin_ * scale, Y0 + PH - ((y - y0) / h - i0) / bin_ * scale) for n, (x, y) in marks]
-            rings = [(n, X, Y) for n, X, Y in rings if X0 <= X <= X0 + PW and Y0 <= Y <= Y0 + PH]
-            boxes = [(X - 6, Y - 6, X + 6, Y + 6) for _, X, Y in rings]
-            for n, X, Y in rings:   # its number on the side where no other ring or number is
-                w = 3 + 5 * len(n)
-                sides = [(X + 7, Y - 5), (X - 7 - w, Y - 5), (X - w / 2, Y + 7), (X - w / 2, Y - 17)]
-                over = lambda p: sum(p[0] < b[2] and b[0] < p[0] + w and p[1] < b[3] and b[1] < p[1] + 10 for b in boxes)
-                x, y = min(sides, key=over)
-                boxes.append((x, y, x + w, y + 10))
-                put(f'0 0 0 RG 1.2 w {circle(X, Y, 6)} S 1 1 1 rg {x:.2f} {y:.2f} {w:.2f} 10 re f')
-                say(x + 1.5, y + 2, n)
+        if what == 'drop':
+            img = np.bincount(pix, -V[m] * 1000, ph * pw) / np.maximum(cnt, 1) / vmax
+        else:
+            jv = np.zeros(ph * pw)
+            np.maximum.at(jv, pix, Jm[m])
+            img = place(np.maximum(jv, jmin))
+        images.append((pw, ph, shade(np.where(cnt == 0, np.nan, img).reshape(ph, pw)).tobytes()))
+        X0 = 20 + (n_ % cols) * (PW + 20)
+        Y0 = Hp - top - (n_ // cols) * CELL - PH - 14
+        put(f'q {PW:.2f} 0 0 {PH:.2f} {X0:.2f} {Y0:.2f} cm /Im{len(images) - 1} Do Q')
+        say(X0, Y0 + PH + 4, r['layers'][li])
+        if n_ % cols == cols - 1 or n_ == len(layers) - 1:
+            tall = max(PH, 90)
+            bar(X0 + PW + 14, Y0 + PH - tall, tall, *((unit, linear) if what == 'drop' else ('A/mm²', log)))
+        rings = [(str(n), X0 + ((x - x0) / h - j0) / bin_ * scale, Y0 + PH - ((y - y0) / h - i0) / bin_ * scale) for n, (x, y) in marks]
+        rings = [(n, X, Y) for n, X, Y in rings if X0 <= X <= X0 + PW and Y0 <= Y <= Y0 + PH]
+        boxes = [(X - 6, Y - 6, X + 6, Y + 6) for _, X, Y in rings]
+        for n, X, Y in rings:   # its number on the side where no other ring or number is
+            w = 3 + 5 * len(n)
+            sides = [(X + 7, Y - 5), (X - 7 - w, Y - 5), (X - w / 2, Y + 7), (X - w / 2, Y - 17)]
+            over = lambda p: sum(p[0] < b[2] and b[0] < p[0] + w and p[1] < b[3] and b[1] < p[1] + 10 for b in boxes)
+            x, y = min(sides, key=over)
+            boxes.append((x, y, x + w, y + 10))
+            put(f'0 0 0 RG 1.2 w {circle(X, Y, 6)} S 1 1 1 rg {x:.2f} {y:.2f} {w:.2f} 10 re f')
+            say(x + 1.5, y + 2, n)
     y = Hp - 8
     for line, size in head:
         y -= size + 4
@@ -234,3 +242,4 @@ def draw_drop(r, title, below, marks, png):
         y -= TEXT + 3
         say(20, y, line)
     written(png, Wp, Hp, b'\n'.join(c), images)
+    return Wp, Hp
