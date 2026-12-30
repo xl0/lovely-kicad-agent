@@ -101,6 +101,20 @@ pcb.refill()
 with pcb.edit('Stitched') as e: e.stitch('GND', pitch=10)
 new = [v for v in pcb.api.get_vias() if v.id.value not in had]
 at = [(v.position.x / 1e6, v.position.y / 1e6) for v in new]
+V = '/pic_sockets/VCC_PIC'
+in_new = lambda e: [e.via((x, 130), net=V) for x in (155, 160)]
+area = [(150, 125), (165, 125), (165, 135), (150, 135)]
+try:
+    with pcb.edit('A zone and its vias at once') as e: e.zone(V, ['F.Cu', 'B.Cu'], area, priority=5); in_new(e)
+except Exception as x: print('refused:', x)
+with pcb.edit('The zone') as e: e.zone(V, ['F.Cu', 'B.Cu'], area, priority=5)
+with pcb.edit('then its vias') as e: in_new(e)
+theirs = [v for v in pcb.api.get_vias() if v.net.name == V and 150 < v.position.x / 1e6 < 165 and v.position.y / 1e6 > 125]
+z = next(i for i in pcb.api.get_zones() if not i.is_rule_area() and i.net.name == V)
+spokes = z.proto.copper_settings.connection.thermal_spokes
+print('in two', len(theirs), spokes.gap.value_nm, spokes.width.value_nm)
+with pcb.edit('Away') as e:
+    for i in (*theirs, z): e.delete(i)
 print('far from pads and others', len(new) > 10 and all(math.dist(p, q.at) > 0.8 for p in at for x in pcb.parts() for q in x.pads) and all(math.dist(p, q) > 9 for p in at for q in at if p != q))
 with pcb.edit('Off again') as e:
     for v in new: e.delete(v)
@@ -1966,7 +1980,8 @@ def headless(out):
         run.check('three that place parts at once give each its own number', len(refs) == len(set(refs)) == 6, refs)
         run.kc('py', stdin=f"with sch.edit('Out', sheet=1) as e: e.remove({refs!r})")
         r = run.kc('py', stdin=SMALL_ONES)
-        run.says('stacked pin numbers, places as seen from a chip, vias between two fills', r, "pads ['7'] ['1', '2'] ['A1', 'A2', 'A3', 'B7'] ['1,2', '3']", 'of True', 'far from pads and others True')
+        run.says('stacked pin numbers, places as seen from a chip, vias between two fills', r, "pads ['7'] ['1', '2'] ['A1', 'A2', 'A3', 'B7'] ['1,2', '3']", 'of True', 'far from pads and others True',
+                 'refused: nothing done: via /pic_sockets/VCC_PIC at 155,130', 'whose net KiCad would give', 'in two 2 500000 500000')
         run.kc('export', 'pdf', '-o', f'{out}/framed')
         run.check('the pdf has the frame with the title block', 'Title:' in subprocess.run(['pdftotext', f'{out}/framed/pic_programmer.pdf', '-'], capture_output=True, text=True).stdout)
         r = run.kc('py', stdin=BAD_FOOTPRINT)

@@ -30,7 +30,9 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.flip('C6')                                # to the other side; after its other edits
         e.turn_over()                               # the whole board over, about the middle of its outline: parts, copper, zones, drawings (not with others in the block)
         e.zone('GND', 'B.Cu', [(100, 80), (140, 80), (140, 110), (100, 110)])   # layers: one name or a list; clearance=, min_width=, priority=
-                                                                    # solid=True: joins its pads with all of their edge, not by spokes: pins that carry amperes
+                                                                    # solid=True: joins its pads with all of their edge, not by spokes: pins that carry amperes;
+                                                                    # thermal=(0.5, 0.5): gap and width of the spokes. Vias that only this zone joins to its net: in the
+                                                                    # next block, once it is filled; in the same one they are refused where another net's fill still lies
         e.zone('GND', ['F.Cu', 'B.Cu'], 'outline', inset=0.5)       # points='outline': the board's outline (rectangle or closed loop of lines), drawn in
         e.zone(None, ['F.Cu', 'B.Cu'], [(100, 80), (110, 80), (110, 90), (100, 90)], keepout='copper vias')    # a keep-out: no net; also tracks, pads, footprints
         e.outline((100, 80), (140, 110))            # Edge.Cuts: two corners a rectangle, more a closed loop; layer=, width=. One there already: refused,
@@ -183,7 +185,7 @@ judges the copy, too.
 ## Reading
 
     pcb.parts()                  # Footprint: ref, at, angle, side, lib, pads, text_at, box()
-    pcb.pad('U1.3').at
+    pcb.pad('U1.3').at           # on the board. KiCad's own `.item.position` and the angle in its padstack are as seen from the part, unturned
     pcb.routing('/SCL')          # pads, groups (pads that copper joins), length, widths, layers, vias, zones, items
     pcb.outline()
 

@@ -1346,9 +1346,10 @@ class BoardEdit(Edit):
             self.changes.append(f'  {sum(map(len, apart.values()))} between planes of two nets, which a capacitor joins there, not a via: ' + '; '.join(
                 f'{nets}: {len(where)} ({", ".join(where[:2])}{" ..." if len(where) > 2 else ""})' for nets, where in pairs[:5]) + (' ...' if len(pairs) > 5 else ''))
 
-    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None, inset=0.5, solid=False):
+    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None, inset=0.5, solid=False, thermal=(0.5, 0.5)):
         """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
         `solid=True`: it joins its pads with all of their edge, not by thermal spokes: for pins that carry amperes, which are then harder to solder by hand.
+        `thermal=(gap, width)` of these spokes, mm; KiCad's own to begin with.
         Filled with the rest of the block's edits. `keepout='copper tracks vias'` (also `pads`, `footprints`) makes it a keep-out area instead:
         it has no net (`None`) and no fill. `points='outline'`: the board's outline (a new one of this block, if it has one), drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
         layers = [layers] if isinstance(layers, str) else layers
@@ -1371,6 +1372,8 @@ class BoardEdit(Edit):
                 setattr(zone.proto.rule_area_settings, f'keepout_{k}', True)
         else:
             zone.net = net = self._net([], net)
+            spokes = zone.proto.copper_settings.connection.thermal_spokes  # left out they are 0: KiCad cuts such pads off, or not, by chance
+            spokes.gap.value_nm, spokes.width.value_nm = (round(v * 1e6) for v in thermal)
         for attribute, value in (('clearance', clearance), ('min_thickness', min_width)):
             if value is not None:
                 setattr(zone, attribute, round(value * 1e6))
@@ -1705,11 +1708,30 @@ class BoardEdit(Edit):
                                 f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
         self._judged()
         self._each_once()
+        self._on_old_fill()
         self._too_near()
         if self._clean:
             self._refuse()
         for part in self._flips:
             self.then(self.document.api.flip_command([part.item.id]), [part.item], told=functools.partial(self._flipped, part))
+
+    def _on_old_fill(self):
+        """Refuses a via or track that only a zone of this block joins to its net, on the fill of another as it is still: KiCad gives it that one's net, before it fills"""
+        from .room import Area, New, sides
+        zones = [(z, [Area(sides(flat(p.outline))) for p in z.proto.outline.polygons]) for _, z in (*self.new.values(), *self.created) if isinstance(z, Zone) and not z.is_rule_area() and z.net]
+        room, lost = self._room() if zones else None, []
+        for i in [i for _, i in (*self.new.values(), *self.created) if isinstance(i, (Track, Via))] if zones else ():
+            if not i.net or not any(z.net.name == i.net.name and any(a.has(mm(i.position if isinstance(i, Via) else i.start)) for a in areas) for z, areas in zones):
+                continue
+            new = New(i, room.copper)
+            ends = [mm(i.position)] if isinstance(i, Via) else [mm(i.start), mm(i.end)]
+            on = lambda net, areas: any(net and n != net and a.has(p) for l in new.layers for n, _, a in areas.get(l, ()) for p in ends)
+            touches = any(t.item is not i and t.net == i.net.name for p in ends for t in room.near((p[0] - 0.01, p[1] - 0.01, p[0] + 0.01, p[1] + 0.01)))
+            if not touches and on(i.net.name, room.fills()):
+                lost.append(i)
+        if lost:
+            raise Problem(f'nothing done: {", ".join(drawn(i) for i in lost[:6])}{" ..." if len(lost) > 6 else ""}: only a zone of this block joins {"it" if len(lost) == 1 else "them"} to {lost[0].net.name}, and the copper of another net lies there '
+                          'still, whose net KiCad would give. The zone in a block of its own first, then these; or a track to a pad of the net with them')
 
     def _each_once(self):
         """Leaves out new tracks and vias that lie there already"""

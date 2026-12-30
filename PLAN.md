@@ -63,7 +63,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
   a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
-- [ ] Review: capacitors far from their pin or from the next ground via along the copper, supplies on a single via, dead tracks;
+- [ ] Review: capacitors far from their pin or from the next ground via along the copper, supplies on a single via, power pads that only a
+  thin track joins, dead tracks;
   see-through pictures of the copper, tile by tile, for the reader
 - [ ] The properties panel keeps what is being typed when the other editor's file changes on disk
 - [ ] Try `kc fanout` and `kc route --swap` on a BGA of 1000 balls
