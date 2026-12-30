@@ -282,6 +282,14 @@
     snapshot or short); `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs but for its data
     sheet pages.
   - `KICAD_PARTS_DB`, `KICAD_PARTS_CACHE`, `KICAD_KC`. Test without KiCad or the real data: `agent-loop/test_parts.py`.
+- `skills/kicad-render/`: `kv`, pictures of the open board or of a `.glb`, rendered in Blender (Cycles). Standard library only, no venv; Blender by `$KICAD_RENDER_BLENDER` or the PATH, never fetched.
+  - `facts.py` (in `kc py`): what the GLB lacks (finish, not populated, places of parts) and a key of the board's text, its variant, the 3D models' files and the KiCad: `kc export glb` runs only when that
+    is another (kept in `$TMPDIR/kicad-render/`). A given `.glb` is held against the `.kicad_pcb` near it: older is told.
+  - `glb.py` joins the faces that a stock KiCad writes one by one. `looks.py` (colours to materials) and `views.py` (camera) are plain numbers; `scene.py` runs in Blender.
+  - Parts without a 3D model are told by reference (`tell`), never replaced, nor their paths corrected: that is the author's work (user, 30 Dec).
+  - Parts have no names of materials in a GLB: the colours of KiCad's library are a table (`LIBRARY`), other metals are guessed by colour and told by reference.
+  - The solder mask is painted opaque from a picture of the copper under it, rendered first (`copper_map`). Its colour in the GLB is sRGB numbers taken for linear, a fifth darker if from the stackup.
+  - Board and shadow are two pictures, laid over each other. What was tried and why it is so: `references/look.md`. Test: `agent-loop/test_render.py`.
 - `skills/freecad/`: the FreeCAD skill. `scripts/fc` (standard library only) talks to `addon/AgentBridge`, a FreeCAD add-on that
   `fc install` links into the user Mod directory FreeCAD itself names (26.3: `~/.local/share/FreeCAD/v26-3/Mod`).
   - `agent_bridge.py`: Unix socket `$TMPDIR/freecad-agent/<pid>.sock`; requests reach the GUI thread by a queued Qt signal.

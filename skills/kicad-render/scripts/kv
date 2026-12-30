@@ -1,0 +1,5 @@
+#!/bin/sh
+# kv: pictures of a KiCad board, rendered in Blender. Python's standard library only; the board comes from the kicad skill's `kc`, beside
+# this skill, or is a .glb.
+here=$(dirname "$(readlink -f "$0")")
+PYTHONPATH="$here" exec "${KICAD_RENDER_PYTHON:-python3}" -P -m kicad_render "$@"

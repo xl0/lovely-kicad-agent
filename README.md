@@ -44,6 +44,11 @@ There are two parts:
    shorted? How far does an input overshoot when a long cable is cut off? The condition and the tolerances stand in the netlist, and each circuit is run until finer
    steps change nothing. Optional.
 
+7. **One for pictures**, in [`skills/kicad-render`](skills/kicad-render/SKILL.md): the board as a product shot for a README, a data sheet or a client, rendered in Blender from
+   the board as it is open: at an angle, from above, from below, close-ups around parts. You say the colour, the background, the angle. Needs Blender 5 and a graphics card. Optional.
+
+   ![Three switching converters on a black board with gold pads, rendered](docs/images/render.jpg)
+
 A further skill, [`skills/kicad-parts`](skills/kicad-parts/SKILL.md), finds parts that JLCPCB can buy and assemble and
 checks a design's order numbers against what it says. Optional. It uses a community snapshot of JLCPCB's parts list that you
 download yourself on first use.
@@ -124,6 +129,9 @@ ln -s "$PWD/skills/kicad-physics" ~/.claude/skills/kicad-physics
 uv sync --locked --project skills/kicad-spice
 ln -s "$PWD/skills/kicad-spice" ~/.claude/skills/kicad-spice
 
+# optional: pictures; needs Blender 5, in the PATH or named by KICAD_RENDER_BLENDER
+ln -s "$PWD/skills/kicad-render" ~/.claude/skills/kicad-render
+
 # optional: FreeCAD 26.3, unpacked from its AppImage into dist/freecad, with the add-on inside. Start dist/freecad/AppRun
 /path/to/FreeCAD_26.3-Linux-x86_64.AppImage --appimage-extract && mv squashfs-root dist/freecad
 ln -s ../../../../skills/freecad/addon/AgentBridge dist/freecad/usr/Mod/
@@ -190,6 +198,7 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 | [`skills/kicad/`](skills/kicad) | the skill: instructions, references, `kc` |
 | [`skills/kicad-physics/`](skills/kicad-physics) | the second one: impedance, crosstalk, voltage drop, a calculator, `kp` |
 | [`skills/kicad-spice/`](skills/kicad-spice) | questions to a circuit: simulation with ngspice, `ks` |
+| [`skills/kicad-render/`](skills/kicad-render) | pictures of a board, rendered in Blender, `kv` |
 | [`skills/freecad/`](skills/freecad) | the third: FreeCAD models and cases around boards, `fc` |
 | [`skills/kicad-review/`](skills/kicad-review) | a design review before ordering, `kr` |
 | [`build/`](build/README.md) | builds KiCad in a container |

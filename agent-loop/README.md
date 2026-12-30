@@ -254,6 +254,13 @@ code models comes from `build/ngspice.sh`.
 real database into a test: its data has no licence. `kb check --design FILE.json` (what `read.py` writes) checks a design
 without KiCad.
 
+## test_render.py: the pictures skill
+
+    python3 agent-loop/test_render.py                # finding Blender, colours to materials, the camera, old and split GLBs, the command line
+    KICAD_RENDER_BLENDER=... python3 agent-loop/test_render.py --blender        # and two tiny pictures on the graphics card, 12 s
+
+Whether a picture is good no test tells: after a change to `scene.py` render a small board, a large one and one with missing 3D models, and look at each, large.
+
 ## freecad/
 
 The tests of `skills/freecad`, with FreeCAD in containers on the build host: `freecad/README.md`.

@@ -5,7 +5,7 @@
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
 # Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files, physics, spice, parts, review, place, route, sheets.
+# live, files, physics, spice, parts, render, review, place, route, sheets.
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # RUN='COMMAND': only this one, on that host in a container as the parts have (paths as in `parts` below), its words in LOGS/run/it.log.
@@ -102,6 +102,8 @@ parts = {
     'spice': [('known', '/r/skills/kicad-spice/.venv/bin/python agent-loop/test_spice.py')],
     # kicad-parts: on invented parts, without KiCad
     'parts': [('known', '$python agent-loop/test_parts.py')],
+    # kicad-render: all but the pictures, without Blender or KiCad
+    'render': [('known', '$python agent-loop/test_render.py')],
     # kicad-review: what its script decides, and what it says of the demos
     'review': [('known', '$python agent-loop/test_review.py')]
               + [('-and-'.join(n.split('/')[0].replace(' ', '-') for n in ns), f'$python agent-loop/test_review.py --keep "$logs" --demo {shlex.join(ns)}')
@@ -172,6 +174,7 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
     $python "$copy" "$source" "$files"
   suite physics "$main/skills/kicad-physics/.venv/bin/python" agent-loop/test_physics.py --demo --jobs 4
   suite parts $python agent-loop/test_parts.py
+  suite render $python agent-loop/test_render.py
   suite spice "$main/skills/kicad-spice/.venv/bin/python" agent-loop/test_spice.py
   suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python
   suite place $python agent-loop/placement/test_place.py
