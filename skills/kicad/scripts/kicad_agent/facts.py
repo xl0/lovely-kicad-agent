@@ -13,7 +13,7 @@ from .board import layer_name
 from .boardio import flat
 from .pointing import editors
 from .room import inside, sides
-from .schematic import mm, natural, sheet_key
+from .schematic import mm, natural, pads_of, sheet_key
 from .session import Problem, describe as describe_item
 
 NETS, GROUPS = 10, 6  # of the unconnected ones, so many are told, and of each so many of what is cut off
@@ -26,7 +26,7 @@ def names(items, limit=40):
 
 def part_lines(session, ref):
     """A part in the schematic and on the board, with its pins and their nets."""
-    lines, pins = [], {}
+    lines, pins, unseen = [], {}, set()
     try:
         units = [p for p in session.sch.parts(power=ref.startswith('#')) if p.ref == ref]
     except Problem:  # a board without a schematic
@@ -50,7 +50,10 @@ def part_lines(session, ref):
         session.sch.nets(fresh=True)
         for p in units:
             for q in p.pins:
-                pins[q.number] = (q.name, q.net)
+                for n in pads_of(q.number):
+                    pins[n] = (q.name, q.net)
+                    if q.hidden:
+                        unseen.add(n)
     else:
         lines.append(f'part {ref} {board.value} (not in the schematic)')
     if board:
@@ -62,7 +65,7 @@ def part_lines(session, ref):
             pins.setdefault(p.number, (name, p.net))
     elif units and has_board(session):
         lines.append(f'  board: not there yet ({units[0].footprint or "no footprint set"})')
-    lines.append('  pins: ' + '  '.join(f'{n}{"=" + name if name and name != n else ""} {short(net)}'
+    lines.append('  pins: ' + '  '.join(f'{n}{"=" + name if name and name != n else ""}{" (hidden)" if n in unseen else ""} {short(net)}'
                                         for n, (name, net) in sorted(pins.items(), key=lambda i: natural(i[0])) if n))
     return lines
 
@@ -80,7 +83,7 @@ def net_lines(session, name):
     lines, pins, full = [], [], None
     try:
         full = session.sch.net(name)
-        pins = [str(p) for p in session.sch.net_pins().get(full, [])]
+        pins = [f'{p.part.ref}.{n}' for p in session.sch.net_pins().get(full, []) for n in pads_of(p.number)]
     except Problem:
         pass
     if not has_board(session):
@@ -131,7 +134,7 @@ def symbol_lines(session, name):
                                                 f'footprints like {" ".join(p.footprint_filters)}' if p.footprint_filters else '',
                                                 f'{p.unit_count} units' if p.unit_count > 1 else ''])))
     lines += [f'  pin {q.number}{"=" + q.name if q.name not in ("", "~", q.number) else ""} '
-              f'({ElectricalPinType.Name(q.electrical_type)[4:].lower()}) at {mm(q.position)[0]:g},{mm(q.position)[1]:g}' +
+              f'({ElectricalPinType.Name(q.electrical_type)[4:].lower()}{"" if q.visible else ", hidden"}) at {mm(q.position)[0]:g},{mm(q.position)[1]:g}' +
               (f', unit {unit or "any"}' if p.unit_count > 1 else '')
               for unit, q in sorted(((c.unit, c.item) for c in s.items if isinstance(c.item, SchematicPin)), key=lambda i: natural(i[1].number))]
     return lines

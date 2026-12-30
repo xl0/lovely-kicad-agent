@@ -27,6 +27,8 @@ side by side, what moves in green, on the back violet, with its reference. What 
 It takes `--seconds` (60) for the search, up to `--routing` (30) for the router, and that several times over with rule checks between: one to four minutes, on boards of
 more than a thousand parts over ten. More of both helps on full boards. For a few parts it cuts the piece of the board out that their lines can need (`looked at x ..`): half a
 minute, one and a half on the largest boards. Name parts by groups, each at its place, rather than all at once.
+`--area` round a chip: leave out what belongs elsewhere, or it fights for the room at the pins. Crystals with their capacitors come first there, then the first capacitor of each
+supply. `THEIR PIN LIES OUTSIDE --area`: these can't get where they belong; place them apart. Any `FAR FROM ITS PIN` of a crystal: a larger area, or fewer parts.
 One part, and only the question where near a pin it fits: `pcb.room_for('C12', near='U3.4')`, a second, nothing routed ([board.md](board.md)).
 Stopped (a signal, or the shell that started it is gone) it leaves nothing running; with `&` or `nohup` it goes on without the shell.
 Locked parts, parts in a group and what `--fix` names stay, and lights that lie on the board, unless you name them in full. The same holds for a part whose body hangs over the board's edge.
@@ -62,6 +64,13 @@ Chips of one footprint with the same parts round them are units: `unit: C1 R1 ro
 to each chip, turned with it, so tracks can be laid once and copied ("The same group again" in [board.md](board.md)). Two or three kinds of unit
 are tried too, by the side where the lines leave, and taken only if that routes better. Where a copy meets something it is placed on its own, and named.
 The same holds for equal sheets, as the channels of a mixer: each becomes the same block.
+
+`kc place` knows pins, not loops: a power stage (half bridge, its capacitor, gate resistors, shunt) and all else whose loops matter you lay out yourself, as a cell in the frame of
+its chip, from the data sheet's layout example. Then `kc look`, `kc route` for its lines, and `e.repeat` for the next ones:
+
+    cell = {'C1': (3.2, -1.0, 90), 'C2': (3.2, 1.0, 90), 'R4': (-2.5, 0, 0)}    # mm from U3's origin, U3 unturned (`kc describe U3`: where its pads lie)
+    with pcb.edit('Cell of U3') as e:
+        for ref, (x, y, angle) in cell.items(): e.move(ref, to=(x, y), angle=angle, of='U3')
 Chips that are to be alike need the same netlist round them: the same values and footprints at the same pins.
 
 ## Fixed points, free angles

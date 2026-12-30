@@ -36,6 +36,8 @@
 //                                  there is room; more lines are other orders or fewer nets, to choose from. Nothing else is laid then: `aside NET`: no place
 //   swap NET FIRST LAST            the net may choose: pads whose obs have a number from FIRST to LAST as their net are places for it to end, if it has terms
 //                                  there. One net each. Each such pad has a number of its own, which is no net to lay
+//   dear PIECE NET LAYER COST N X Y ...     filled copper of NET that others had better leave whole: a mm of their track in it costs COST mm, a via as much as
+//                                  1 mm there. More lines of a PIECE are holes in it
 //   guide NET LAYER WIDTH N X Y ...         stay within WIDTH of this line, on LAYER (-1: any); more lines of a net add up
 //
 // Options of note: gentle=1: what is `laid` stays, and what is open finds room by few others giving way. loose=MM: with that, a change stands that is
@@ -104,6 +106,8 @@ double now() { return chrono::duration<double>( chrono::steady_clock::now() - be
 double stopAt = 1e30;   // no search goes on after that
 
 double STEP, X0, Y0; int NX, NY, NXY, NL;
+struct Dear { int piece, net, layer; double cost; Poly p; }; vector<Dear> dear; vector<array<double, 2>> dearOf = { { 0, 0 } };   // [k]: its net, and what a mm costs more there
+vector<vector<uint8_t>> dearAt;   // by layer and cell: which, 0: none. Empty if there is nothing dear
 vector<double> layerCost; vector<char> layerPref, layerRoutable; vector<string> layerName;
 enum { TT, TV, VT, VV };
 vector<Class> classes; int C;   // the first C have maps, the others tell what these are like in places
@@ -115,6 +119,9 @@ bool anew = false;     // a net with zones looks for a better place for its vias
 map<string, double> P = { { "via", 4 }, { "iters", 300 }, { "pres", 0.1 }, { "grow", 1.5 }, { "hist", 2 }, { "bend", 0.15 }, { "against", 1.25 },
     { "margin", 0.001 }, { "polish", 1 }, { "tidy", 10 }, { "ripped", 10 }, { "loose", 0 }, { "far", 0 }, { "gentle", 0 }, { "seed", 1 }, { "guide", 4 }, { "greed", 1.0 }, { "most", 4 }, { "threads", 0 }, { "apart", 20 }, { "seconds", 600 }, { "quiet", 0 }, { "neat", 4 }, { "calm", 4 }, { "paste", 0.1 }, { "better", 0.15 } };
 
+// What the way through a cell costs more, as it cuts copper of another net that is to stay whole: for each mm, or on all layers for a via
+inline double dearness( int net, int l, uint32_t q ) { const int k = dearAt[l][q]; return k && dearOf[k][0] != net ? dearOf[k][1] : 0; }
+inline double dearVia( int net, uint32_t q ) { double c = 0; for( auto& m : dearAt ) if( const int k = m[q]; k && dearOf[k][0] != net ) c += dearOf[k][1]; return c; }
 inline double cx( int x ) { return X0 + x * STEP; }
 inline double cy( int y ) { return Y0 + y * STEP; }
 double segDist2( double px, double py, double ax, double ay, double bx, double by )
@@ -597,7 +604,7 @@ int route( Net& n, double pres, bool hard )
                     Cell w = X + Y * NX, t = w + l * NXY;
                     int o = own[l][w]; if( !n.may( o ) || n.passes( own[l][p], o ) ) continue;
                     int k = oc[l][w]; if( k && hard ) continue;
-                    double len = ( d & 1 ? 1.41421 : 1 ) * STEP, cost = len * layerCost[l];
+                    double len = ( d & 1 ? 1.41421 : 1 ) * STEP, cost = len * ( layerCost[l] + ( dearAt.empty() ? 0 : dearness( n.id, l, w ) ) );
                     if( layerPref[l] == 'h' && ( d == 2 || d == 6 ) ) cost *= against;
                     if( layerPref[l] == 'v' && ( d == 0 || d == 4 ) ) cost *= against;
                     if( guided && !guideMap[t] ) cost *= guideCost;
@@ -609,13 +616,13 @@ int route( Net& n, double pres, bool hard )
             int o = ownV[p];
             if( ( o == 0 || o == n.id ) && !( hard && ocV[p] ) )
             {
-                if( tooNear[p] != myVias )
+                if( const double cut = dearAt.empty() ? 0 : dearVia( n.id, p ); tooNear[p] != myVias )
                     for( int L = 0; L < NL; L++ )
                         if( L != l )
                         {
                             Cell t = p + L * NXY;
                             if( !layerRoutable[L] && N[t].goal != goalId ) continue;
-                            double cost = viaCost;
+                            double cost = viaCost + cut;
                             if( !hard ) cost = cost * ( 1 + history[NL][p] ) + ocV[p] * pres * 10;
                             if( tolls ) cost += tolls[p];
                             float ng = g + cost;
@@ -892,6 +899,7 @@ int main( int argc, char** argv )
         else if( w == "soft" ) { int id, g; s >> id >> g; soft[id] = g; }
         else if( w == "bundle" ) { s >> bundleGap; int id; Lane k; vector<Lane> all; while( s >> id >> k.a.first >> k.a.second >> k.b.first >> k.b.second ) { k.net = netIndex.at( id ); all.push_back( k ); } bundle.push_back( all ); }
         else if( w == "swap" ) { int id; s >> id; Net& n = nets[netIndex.at( id )]; s >> n.first >> n.last; }
+        else if( w == "dear" ) { Dear d; s >> d.piece >> d.net >> d.layer >> d.cost; d.p = poly(); dear.push_back( d ); }
         else if( w == "guide" ) { int id; Net::Guide g; s >> id >> g.layer >> g.w; g.line = poly(); nets[netIndex.at( id )].guides.push_back( g ); }
         else { cerr << "unknown line in the snapshot: " << line.substr( 0, 80 ) << "\n"; return 2; }
     }
@@ -1145,6 +1153,17 @@ int main( int argc, char** argv )
             erase_if( p->cells, [&]( Cell q ) { return gap[q]; } );
         }
     }
+    if( !dear.empty() )
+    {
+        dearAt.assign( NL, vector<uint8_t>( NXY, 0 ) ); map<pair<int, double>, int> known; int last = INT32_MIN;
+        for( auto& d : dear )
+        {
+            auto [f, isNew] = known.insert( { { d.net, d.cost }, (int) dearOf.size() } ); if( isNew ) dearOf.push_back( { (double) d.net, d.cost - 1 } );
+            if( dearOf.size() > 255 ) { cerr << "too many kinds of dear copper\n"; return 2; }
+            const uint8_t k = d.piece == last ? 0 : f->second; last = d.piece;   // a hole after its piece
+            cellsNear( d.p, 0, [&]( Cell q ) { dearAt[d.layer][q] = k; } );
+        }
+    }
     if( talk ) cerr << NX << " x " << NY << " x " << NL << ", " << nets.size() << " nets, " << total << " connections, " << dead << " pads without access, " << now() << " s to set up\n";
 
     // Reading takes its time on large boards, whatever is asked for. From here on the clock counts
@@ -1353,8 +1372,8 @@ int main( int argc, char** argv )
             for( auto& p : nets[i].paths ) for( size_t k = 1; k < p.states.size(); k++ )
             {
                 Cell a = p.states[k], b = p.states[k - 1];
-                if( a / NXY != b / NXY ) c += P["via"] + ( toll[nets[i].cls].empty() ? 0 : toll[nets[i].cls][a % NXY] );
-                else c += ( ( a % NXY % NX != b % NXY % NX && a % NXY / NX != b % NXY / NX ) ? 1.41421 : 1 ) * STEP * layerCost[a / NXY];
+                if( a / NXY != b / NXY ) c += P["via"] + ( toll[nets[i].cls].empty() ? 0 : toll[nets[i].cls][a % NXY] ) + ( dearAt.empty() ? 0 : dearVia( nets[i].id, a % NXY ) );
+                else c += ( ( a % NXY % NX != b % NXY % NX && a % NXY / NX != b % NXY / NX ) ? 1.41421 : 1 ) * STEP * ( layerCost[a / NXY] + ( dearAt.empty() ? 0 : dearness( nets[i].id, a / NXY, a % NXY ) ) );
                 if( k + 1 < p.states.size() && a / NXY == b / NXY && (int64_t) p.states[k + 1] - a != (int64_t) a - b ) c += P["bend"];
             }
             return c;

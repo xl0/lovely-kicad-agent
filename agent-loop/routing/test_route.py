@@ -160,6 +160,19 @@ class Dense(Project):
         self.errors = errors(self.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
 
 
+NAMES = '''
+import os, tempfile
+from kicad_agent import route
+every = {'/A/D[1]', '/A/D1', 'Net-(U1A--)'}
+print([sorted(route.matching([p], every)) for p in ('D[1]', 'Net-(U1A--)', 'D*')])
+root, real = tempfile.mkdtemp(), os.path.getmtime
+os.makedirs(root + '/x-1/7')
+def gone(p):  # another command takes the folder away between the two looks at it
+    if p.endswith('/7/'): raise FileNotFoundError(p)
+    return real(p)
+os.path.getmtime = gone
+print(os.path.isdir(route.plans('/x/y', root)))
+'''
 MANY_AT_ONCE = '''
 import subprocess, tempfile
 one = "import sys, time; from kicad_agent.route import new_plan; m = new_plan('/x/y.kicad_pro', sys.argv[1]); print(m.__enter__()[0], flush=True); time.sleep(3)"
@@ -171,17 +184,19 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 
 class Small(Project):
     """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer;
-    planes: {layer: net} of zones over all of the board; chip: nets whose first pad belongs to one part, U1"""
-    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}, chip=()):
+    planes: {layer: net} of zones over all of the board; chip: nets whose first pad belongs to one part, U1; plug: whose second does to another, U2"""
+    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}, chip=(), plug=()):
         self.dir, self.errors = f'{TMP}/{name}', collections.Counter()
         self.pro = f'{self.dir}/{name}.kicad_pro'
         os.makedirs(self.dir)
         number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3]), *planes.values()]))}
         parts = [f'(footprint "x:P" (layer "{side}") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) '
-                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at) if k or n not in chip]
-        if chip:
-            parts.append(f'(footprint "x:U" (layer "{side}") (at 0 0) (property "Reference" "U1" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) ' + ' '.join(
-                f'(pad "{k + 1}" smd rect (at {pads[n][0][0]} {pads[n][0][1]}) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}"))' for k, n in enumerate(chip)) + ')')
+                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at) if not (k == 0 and n in chip or k == 1 and n in plug)]
+        for u, (of, nets) in enumerate(((0, chip), (1, plug)), 1):
+            if not nets:
+                continue
+            parts.append(f'(footprint "x:U" (layer "{side}") (at 0 0) (property "Reference" "U{u}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) ' + ' '.join(
+                f'(pad "{k + 1}" smd rect (at {pads[n][of][0]} {pads[n][of][1]}) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}"))' for k, n in enumerate(nets)) + ')')
         corner = [(5, 5), (60, 5), (60, 50), (5, 50)]
         lines = [f'(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.2) (layer "{layer}") (net {number.get(n, 0)}))' for layer, (a, b), (c, d), n in tracks]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
@@ -239,6 +254,8 @@ def main():
     bundles()
     pic = Project('pic_programmer')
     pic.kc('start')
+    said = pic.py(NAMES)
+    check('a net name with brackets in it is found as it stands; a plan folder that goes meanwhile is no error', said.split('\n') == ["[['/A/D[1]'], ['Net-(U1A--)'], ['/A/D1', '/A/D[1]']]", 'True'], said)
     files = pic.files()
     code, out, *_ = pic.route('--all')
     check('nothing open: says so, no plan', not code and 'nothing to lay' in out and pic.kc('route', '--plans')[1].strip() == 'no plans', out)
@@ -552,6 +569,23 @@ with pcb.edit('Begun') as e:
     code, out, plan, _ = custom.route('SEL_*', 'USB0_DP', '--single', 'USB0_DP')
     check('  not of nets that --single names', not code and 'look like' not in out, out)
     custom.kc('stop', '--discard')
+    nets = 'RX0_P', 'RX0_N', 'RX1_P', 'RX1_N'
+    lanes = Small('lanes', {n: ((15, 12 + 2 * k), (45, 12 + 2 * k)) for k, n in enumerate(nets)}, [], chip=nets, plug=nets)
+    lanes.kc('start', '--convert')
+    code, out, plan, _ = lanes.route('--bundle', 'RX*')
+    check('--bundle takes nets that KiCad knows as pairs, as who names them wants it, and says so', not code and plan and not plan['open'] and 'laid as single lines of the bundle' in out, out)
+    code, out, plan, _ = lanes.route('RX*', '--pairs', checked=False)
+    check('  after --pairs no bundle of these is proposed', not code and '--bundle' not in out, out)
+    lanes.kc('stop', '--discard')
+    poured = Small('poured', {'S': ((15, 20), (45, 20)), '5V': ((15, 30), (45, 30)), 'GND': ((15, 35), (45, 35))}, [], planes={'F.Cu': '5V'})
+    poured.kc('start', '--convert')
+    code, out, plan, _ = poured.route('S', '--planes', 'none')
+    check('a track across the copper of a supply: told, and what spares it', not code and re.search(r'CUTS FILLED COPPER OF SUPPLIES.*5V \d+ mm \(F\.Cu', out) and '--spare 5V' in out, out)
+    code, out, plan, _ = poured.route('S', '--planes', 'none', '--spare', '5V')
+    check('  --spare: laid on the other side, the copper whole', not code and plan and not plan['open'] and 'CUTS FILLED' not in out, out)
+    code, out = poured.kc('route', 'S', '--spare', 'S')
+    check('  --spare of a net without filled copper: refused', code and 'no filled copper' in out, out)
+    poured.kc('stop', '--discard')
     around_ = Small('around', dict(A=((20, 20), (40, 20)), B=((20, 30), (40, 30))), [])
     around_.kc('start', '--convert')
     code, out, plan, _ = around_.route('A', 'B', '--keep-off', '28,15,32,25')

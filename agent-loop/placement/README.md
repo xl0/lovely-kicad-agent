@@ -37,7 +37,8 @@ One seed of the router says little: on StickHub the same placement gives 0 or 2 
    Small parts at pins of one chip whose lines cross pay for it (`knots`): they come to lie in the order of the pins. From nothing, crossings of such lines in a try, on average
    without -> with: One-Air-Max 66 -> 7, coldfire 2.4 -> 0, feather 3.4 -> 0.9; routed about the same.
 3. What still lies on something goes to the nearest free place (`settle`): units as a whole first, then the large parts, then the others.
-4. What is still too far from its pin gets the best free place round the pin (`tighten`). If there is none, others have to go (`shove`): all that lie on something or are too far
+4. What is still too far from its pin gets the best free place round the pin (`tighten`). If there is none for a crystal, its capacitors or the first capacitor of a supply
+   (`Role.grave`), it takes one where only less grave parts are, keeps it, and they are settled anew (`claim`). For the others some have to go (`shove`): all that lie on something or are too far
    from their pins look, in random order and again and again, for a better place near; who finds none takes now and then the least bad other one, and so its neighbours look
    too. If more lie on something after that than before, it is taken back. When mending, only what was asked for with `--near` or `--at` has to be near.
 

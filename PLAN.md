@@ -73,7 +73,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       changed one of its items meanwhile. 2. (done) The agent is told what the person changed between its edits. No lock (user, 25 Dec):
       single requests leave nothing to lock. 3. Long work, as routing, on a copy, applied by 1. Design in `docs/transactions.md`
 - [ ] Routing by an agent: our own router (`router/`), with pairs that make way, nets of one length, buses side by side (`--bundle`)
-      and lines that choose their pad on an FPGA (`--swap`). To do: meanders as
+      and lines that choose their pad on an FPGA (`--swap`). To do: speed, which pays where threads don't: half of the time each round lays the nets with
+      zones anew from nothing, instead of only what was cut; meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside

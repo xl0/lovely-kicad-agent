@@ -21,6 +21,10 @@ an older build.
 An agent that runs in a sandbox needs access to `$TMPDIR/kicad` and the same `TMPDIR` as the KiCad. "Locked" with a KiCad of the same user running
 on this machine usually means that the two have different ones: the socket is where the KiCad's `TMPDIR` says.
 
+A KiCad **with a window** hangs at the start if it can't write its settings and its data folder (`~/.config/kicad`, `~/.local/share/kicad`), as in a sandbox where these are
+read-only. Start it, and the agent's `kc`, with folders of their own: `KICAD_CONFIG_HOME` and `KICAD_DOCUMENTS_HOME`, in the project's `.local/` for example. Without a window
+`kc` sees to that itself.
+
 ## Libraries
 
 `kc start` without a window uses the person's library tables. If their KiCad never made any, it gives its own KiCad the stock

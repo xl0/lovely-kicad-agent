@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|straps|sensors|plans|person|boards|steps|window|hold|copper|shorted|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|crystal|straps|sensors|plans|person|boards|steps|window|hold|copper|shorted|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -230,7 +230,7 @@ def paste():
     d = tempfile.mkdtemp(dir=TMP)
     edges = [(0, 0), (20, 0), (20, 20), (0, 20), (0, 0)]
     for drill in (False, True):
-        lines = ['placement 6', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+        lines = ['placement 7', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -1 1 -1 1 1 -1 1', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1',
                  'part 1 0 1 16 10 0 C1 1 1', 'yard 1 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', 'pad 1 1 1 -0.6 0 0.3 0.4 0 0 1', 'pad 1 0 1 0.6 0 0.3 0.4 0 0 1',
                  'copper 1 3 0.3 11.5 10 11.5 10', *(['drill 11.5 10 0.15'] if drill else []), 'term 4 1 0 0 0 0']
@@ -252,31 +252,52 @@ def paste():
 
 
 def slot():
-    """The placer alone: at the pin is room for one part. A capacitor that should be within 3 mm of it gets that, not the resistor that is drawn there more"""
+    """The placer alone: at the pin is room for one part. A capacitor that should be within 3 mm of it gets that, not the resistor that is drawn there more; where
+    both should be, the one that counts more"""
     d = tempfile.mkdtemp(dir=TMP)
     edges = [(0, 0), (40, 0), (40, 20), (0, 20), (0, 0)]
     full = [(2, 2, 24, 9.2), (2, 10.8, 24, 18), (13.8, 9.2, 24, 10.8), (2, 9.2, 8.6, 10.8)]  # no parts there: only a slot east of the chip is left, and the rest of the board
-    for limit in (0, 3):
-        lines = ['placement 6', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
+    for limit, grave in ((0, 1), (3, 1), (3, 4)):
+        lines = ['placement 7', 'layer 0 F 1', 'layer 1 B 1', *(f'edge {a[0]} {a[1]} {b[0]} {b[1]}' for a, b in zip(edges, edges[1:])),
                  'net 1 0 0.2 0.2 0.6 0.3 0.25 A', 'part 0 0 0 10 10 0 U1 0 0', 'yard 0 0 4 -1 -0.7 1 -0.7 1 0.7 -1 0.7', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1']
         for i, name in ((1, 'C1'), (2, 'R1')):
             lines += [f'part {i} 0 1 {28 + 4 * i} 10 0 {name} {i} {i}', f'yard {i} 0 4 -1 -0.5 1 -0.5 1 0.5 -1 0.5', f'pad {i} 1 1 -0.6 0 0.3 0.4 0 0 1', f'pad {i} 0 1 0.6 0 0.3 0.4 0 0 1']
-        lines += [f'keep -1 p 3 4 {a} {b} {c} {b} {c} {e} {a} {e}' for a, b, c, e in full] + [f'term 1 1 0 0 0 {limit}', 'term 4 2 0 0 0 0']
+        lines += [f'keep -1 p 3 4 {a} {b} {c} {b} {c} {e} {a} {e}' for a, b, c, e in full] + [f'term 1 1 0 0 0 {grave} {limit}', f'term 4 2 0 0 0 1 {3 if grave > 1 else 0}']
         with open(f'{d}/board', 'w') as f:
             f.write('\n'.join(lines) + '\n')
         done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=1', 'threads=1'], capture_output=True, text=True)
         far = {w[5]: math.dist(map(float, w[2:4]), (10.7, 10)) for w in map(str.split, open(f'{d}/out')) if w[0] == 'part'}
         if limit:
-            check('what has to be near its pin gets the room there, and the other goes elsewhere', far['C1'] < 3 < far['R1'], f'{far}\n{done.stderr}')
+            check('of two that have to be near a pin the graver one gets the room' if grave > 1 else 'what has to be near its pin gets the room there, and the other goes elsewhere', far['C1'] < 3 < far['R1'], f'{far}\n{done.stderr}')
         else:
             check('(without the limit the other part would lie there: the case is one)', far['R1'] < 3 < far['C1'], f'{far}')
+
+
+def crystal():
+    """The placer alone: the only room at the pins is a strip that takes a crystal, or the four resistors that are to be there as well"""
+    d = tempfile.mkdtemp(dir=TMP)
+    box = lambda x, y: f'4 {-x} {-y} {x} {-y} {x} {y} {-x} {y}'
+    full = [(2, 2, 24, 8.6), (2, 11.4, 24, 18), (13.8, 8.6, 24, 11.4), (2, 8.6, 8.6, 11.4)]
+    far = {}
+    for grave in (1, 4):
+        lines = ['placement 7', 'layer 0 F 1', 'layer 1 B 1', 'edge 0 0 40 0', 'edge 40 0 40 20', 'edge 40 20 0 20', 'edge 0 20 0 0', 'net 1 0 0.2 0.2 0.6 0.3 0.25 A',
+                 'part 0 0 0 10 10 0 U1 0 0', f'yard 0 0 {box(1, 1.3)}', 'pad 0 1 1 0.7 0 0.2 0.2 0 0 1', 'part 1 0 1 32 5 0 Y1 1 1', f'yard 1 0 {box(1.3, 1.3)}', 'pad 1 1 1 -0.8 0 0.3 0.4 0 0 1']
+        for i in range(2, 6):
+            lines += [f'part {i} 0 1 {26 + 2 * i} 10 0 R{i} 2 2', f'yard {i} 0 {box(0.6, 0.6)}', f'pad {i} 1 1 -0.3 0 0.2 0.3 0 0 1']
+        lines += [f'keep -1 p 3 {4} {a} {b} {c} {b} {c} {e} {a} {e}' for a, b, c, e in full] + [f'term 1 1 0 0 0 {grave} 3', *(f'term 4 {i} 0 0 0 1 3' for i in range(2, 6))]
+        with open(f'{d}/board', 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        done = subprocess.run([f'{os.environ["KICAD_AGENT_PREFIX"]}/bin/kicad-placer', f'{d}/board', f'{d}/out', 'seeds=6', 'threads=3', 'seconds=4'], capture_output=True, text=True)
+        far[grave] = [math.dist(map(float, w[2:4]), (10.7, 10)) for n in range(1, 7) for w in map(str.split, open(f'{d}/out.{n}')) if w[0] == 'part' and w[5] == 'Y1']
+    check('a crystal gets the room at its pins from resistors that want it too, in six tries of six', len(far[4]) == 6 and max(far[4]) < 4, f'{far}\n{done.stderr}')
+    check('(were it no more than they it would not: the case is one)', max(far[1]) > 4, str(far))
 
 
 def straps():
     """The placer alone: a crystal and ten resistors to ground hang on one edge of a chip. They lie in the order of the pins, no line over another, the crystal near"""
     d = tempfile.mkdtemp(dir=TMP)
     box = lambda x, y: f'4 {-x} {-y} {x} {-y} {x} {y} {-x} {y}'
-    lines = ['placement 6', 'layer 0 F 1', 'layer 1 GND 0', 'layer 2 B 1', *(f'edge {a} {b} {c} {e}' for a, b, c, e in ((0, 0, 40, 0), (40, 0, 40, 40), (40, 40, 0, 40), (0, 40, 0, 0)))]
+    lines = ['placement 7', 'layer 0 F 1', 'layer 1 GND 0', 'layer 2 B 1', *(f'edge {a} {b} {c} {e}' for a, b, c, e in ((0, 0, 40, 0), (40, 0, 40, 40), (40, 40, 0, 40), (0, 40, 0, 0)))]
     lines += [*(f'net {k + 1} 0 0.15 0.15 0.5 0.3 0.25 N{k}' for k in range(12)), 'net 20 1 0.15 0.15 0.5 0.3 0.25 GND', 'part 0 0 0 20 20 0 U1 0 0', f'yard 0 0 {box(3.8, 3.8)}']
     lines += [f'pad 0 {k + 1} 1 {-2.75 + 0.5 * k} 3.4 0.12 0.4 0 0 1' for k in range(12)]
     crystal, others = (5, 6), [k for k in range(12) if k not in (5, 6)]
@@ -284,7 +305,7 @@ def straps():
     for i, k in enumerate(others, 2):
         lines += [f'part {i} 0 1 {3 * i} 5 0 R{k} 2 2', f'yard {i} 0 {box(0.9, 0.45)}', f'pad {i} {k + 1} 1 -0.48 0 0.28 0.31 0 0 1', f'pad {i} 20 1 0.48 0 0.28 0.31 0 0 1']
     ends = [(1, 0, crystal[0]), (1, 2, crystal[1]), *((i, 0, k) for i, k in enumerate(others, 2))]
-    lines += [f'term {10 if i == 1 else 1} {i} {j} 0 {k} {4 if i == 1 else 5}' for i, j, k in ends]
+    lines += [f'term {10 if i == 1 else 1} {i} {j} 0 {k} {'4 4' if i == 1 else '1 5'}' for i, j, k in ends]
     with open(f'{d}/board', 'w') as f:
         f.write('\n'.join(lines) + '\n')
     side = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0])
@@ -409,6 +430,9 @@ def boards():
     code, out, made, d = hub.place('C*', 'R*', '--unroute', '--seconds', '4', '--routing', '4')
     figures = [tuple(map(int, x)) for x in re.findall(r'(\d+) open, \d+ mm, (\d+) vias', out)]
     check('a full board that somebody placed well is not made worse', not code and len(figures) == 2 and figures[0][0] <= figures[1][0] and len(made['parts']) < 20, out)
+    x0, y0, x1, y1 = json.loads(hub.py("\nprint(list(pcb.part('U2').box()))"))
+    code, out, *_ = hub.place('C2*', 'C3*', '--area', f'{x0 - 1},{y0 - 1},{x1 + 1},{y1 + 1}', '--unroute', '--anew', '--seconds', '2', '--routing', '2')
+    check('an area too small for its parts, and who can not get to its pin from there: both told', not code and all(x in '\n'.join(out.split('\nplan ')[-1].split('\n')[1:4]) for x in ('THE --area IS TOO SMALL', 'THEIR PIN LIES OUTSIDE --area')), out)
     code, out, made, d = hub.place('C*', 'R*', '--unroute', '--anew', '--seconds', '4', '--routing', '4')
     gone = set(made['removed'])
     moved = {p['ref'] for p in made['parts']}
@@ -716,7 +740,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, ends, bed):
+    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

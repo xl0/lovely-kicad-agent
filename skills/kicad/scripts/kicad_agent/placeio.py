@@ -13,7 +13,7 @@ from .board import from_segment
 from .room import partner
 from .boardio import EDGE, HOLE, MM, PAD, TRACK, Rules, arc_line, bare_places, flat, hull, in_board, outline_of, pasted, ratsnest, shape_lines
 
-VERSION = 6  # of the text, as router/placer.cpp has it
+VERSION = 7  # of the text, as router/placer.cpp has it
 WIDER = 8  # mm: of a board only the piece round an area counts, wider by that much
 YARD = {bt.BL_F_CrtYd: 0, bt.BL_B_CrtYd: 1}
 FAB, SILK = {bt.BL_F_Fab: 0, bt.BL_B_Fab: 1}, {bt.BL_F_SilkS: 0, bt.BL_B_SilkS: 1}
@@ -153,9 +153,10 @@ def planes_of(board, area):
 class Role:
     """What a part is for: `what` it does, `of` which part (reference), `pin`: (part, pad) by their places in the lists"""
 
-    def __init__(self, what, of, pin, text, asked=None, within=0):
+    def __init__(self, what, of, pin, text, asked=None, within=0, grave=1):
         self.what, self.of, self.pin, self.text = what, of, pin, text
         self.within = within  # mm, from the middle of a pad to that of the other, that it should be no farther from its pin; 0: no such limit
+        self.grave = grave  # where not all find room at their pins: how much more than for others a mm too far counts
         self.asked = asked  # the pin that the person is asked about
 
     def __str__(self):
@@ -217,6 +218,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     pin = lambda i, k: (parts[i].pads[k].proto.symbol_pin.name or '').upper()
     crystal, connector = (lambda i: is_crystal(parts[i])), (lambda i: is_connector(parts[i]))
     chip = lambda i: is_chip(parts[i])
+    quartz = lambda i: parts[i].letters in ('Y', 'XT') or bool(re.search('crystal|resonator', parts[i].name, re.I))
     ground = {n for n in of_net if GROUND.search(n)}
     supply = {n for n, pads in of_net.items() if n not in ground and (n in planes or any(kind(i, k) in (POWER_IN, POWER_OUT) or SUPPLIES.fullmatch(pin(i, k)) for i, k in pads if chip(i))
                                                                     or SUPPLY.match(n)
@@ -304,6 +306,8 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
     # Those that one chip alone uses: between two of its pins (charge pumps, bootstraps), or from a pin that only it has
     for i in two:
         if parts[i].is_c and i not in told:
+            if any(quartz(j) for net in set(parts[i].nets) - ground for j, _ in of_net[net]):
+                continue  # its load, below
             at = {net: {j: k for j, k in of_net[net] if j != i and chip(j)} for net in set(parts[i].nets) if net and net not in ground}
             both = set.intersection(*(set(x) for x in at.values())) if len(at) == 2 else set()
             alone = [(net, x) for net, x in at.items() if len(x) == 1 and net not in supply and net not in planes]
@@ -331,11 +335,11 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
             p = parts[i]
             if p.ref in asked or i in told and p.is_c or chip(i) or connector(i):
                 continue
-            if p.letters in ('Y', 'XT') or re.search('crystal|resonator', p.name, re.I):
+            if quartz(i):
                 near = [x for x in chips][:1]
                 weight, what = 10, 'crystal of'  # it and its way before all that hangs on the pins beside
-            elif p.is_c and any(parts[j].letters in ('Y', 'XT') or re.search('crystal', parts[j].name, re.I) for j, _ in pads):
-                near, weight, what = [x for x in pads if parts[x[0]].letters in ('Y', 'XT') or re.search('crystal', parts[x[0]].name, re.I)][:1], 3, 'load of'
+            elif p.is_c and any(quartz(j) for j, _ in pads):
+                near, weight, what = [x for x in pads if quartz(x[0])][:1], 3, 'load of'
             elif fb := [x for x in chips if re.match(r'(V?FB|ADJ|COMP|SENSE|V?SNS|ISEN|SS|RT|BST|BOOT|CB|SET|PROG|ISET|ILIM|REF|VREF|BIAS|RBIAS|RREF|REXT)', pin(*x)) and net not in supply]:
                 near, weight, what = fb[:1], 3, 'at the sensitive pin of'
             elif p.is_c and len(chips) == 1 and len(pads) <= 3 and set(p.nets) & ground:  # a pin of its own, as of a regulator inside
@@ -413,7 +417,7 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
         if role.what == 'decouples' and role.pin and chip(role.pin[0]):
             first.setdefault((role.pin[0], parts[role.pin[0]].nets[role.pin[1]]), i)
     for i in first.values():
-        told[i].within = DECOUPLE
+        told[i].within, told[i].grave = DECOUPLE, 2
         ground_ = [k for k, n in enumerate(parts[i].nets) if n in ground]
         terms = [(max(t[0], 1 if t[2] in ground_ else 3), *t[1:]) if t[1] == i else t for t in terms]
     for role in told.values():
@@ -421,6 +425,9 @@ def roles(parts, planes, asked, lying=frozenset(), fetch=()):
             role.within = SERIES
         elif role.what == 'load of':  # at the crystal
             role.within = DECOUPLE
+    for i, role in told.items():  # an oscillator with long lines may not start: before all others
+        if role.what in ('crystal of', 'load of') or role.what == 'in series at' and any(quartz(j) for net in set(parts[i].nets) for j, _ in of_net[net]):
+            role.grave = 4
     for i, role in told.items():  # as near as the bodies let it: a ball lies deep under its package
         if role.within and parts[role.pin[0]].side == parts[i].side:
             own = min((depth(parts[i], k) for k, n in enumerate(parts[i].nets) if n == parts[role.pin[0]].nets[role.pin[1]]), default=0)
@@ -592,7 +599,7 @@ def elsewhere(terms, told, parts, others):
     to = [now.get(p.id) for p in parts]
     at = lambda pin: pin and to[pin[0]] is not None and (to[pin[0]], pin[1]) or None
     return ([(w, to[a], j, to[b], k) for w, a, j, b, k in terms if None not in (to[a], to[b])],
-            {to[i]: Role(role.what, role.of, at(role.pin), role.text, at(role.asked), role.within) for i, role in told.items() if to[i] is not None})
+            {to[i]: Role(role.what, role.of, at(role.pin), role.text, at(role.asked), role.within, role.grave) for i, role in told.items() if to[i] is not None})
 
 
 def placement(board, free, taken=(), loose=False, area=None, near=None, turns=None, anew=False, fetch=(), through=(), joined=(), known=None, clear=(), dear=(), leave=()):
@@ -715,8 +722,8 @@ def placement(board, free, taken=(), loose=False, area=None, near=None, turns=No
         if seen(line):
             own = sorted({number[n] for n in own if n in number})
             out.append(f'dear {cost:.2f} {sides} {len(own)} {" ".join(map(str, own))} {points(line)}')
-    limit = {(i, role.pin): role.within for i, role in told.items() if role.within and role.pin}
-    out += [f'term {w} {a} {j} {b} {k} {limit.get((a, (b, k)), 0)}' for w, a, j, b, k in terms]
+    limit = {(i, role.pin): (role.grave, role.within) for i, role in told.items() if role.within and role.pin}
+    out += ['term {} {} {} {} {} {} {}'.format(w, a, j, b, k, *limit.get((a, (b, k)), (1, 0))) for w, a, j, b, k in terms]
     return '\n'.join(out) + '\n', parts, told
 
 

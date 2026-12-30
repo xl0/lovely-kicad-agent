@@ -215,7 +215,7 @@ def shape_lines(shape):
     raise ValueError(f'shape {kind}')
 
 
-def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None, through=(0, 0), as_net=None):
+def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(), gone=(), within=None, laid=(), widths=(), rules=None, soft=(), window=None, through=(0, 0), as_net=None, spare=None):
     """The text the router reads, the nets by number, and how many connections are open.
 
     planes: copper layers that take no tracks. only: names of nets to lay; a net with a zone that is whole now is joined again
@@ -224,7 +224,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
     they were read before. soft: groups of nets, pairs mostly, whose tracks may be crossed where there is no other way: the result then has
     `crossed`, the number of the group, a place, and for which nets; it has to be taken up. window: x0, y0, x1, y1 in mm, the router sees no more of the board,
     and of a net only the pieces that reach in there. as_net: {id of a pad: the number it goes by}, one of no net of the board: `kc route --swap` tells
-    the router who may end there."""
+    the router who may end there. spare: {net: what a mm of others' track costs in the filled copper of its zones, as it is now}"""
     progress.at('writing down for the router what is there')
     tracks, vias = ([x for x in items if x.id.value not in gone] for items in (board.get_tracks(), board.get_vias()))
     tracks, vias = once(sorted(tracks, key=lambda t: -t.width)), once(vias)
@@ -589,6 +589,13 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
             for layer in z.layers:
                 if layer in index:
                     out.append(f'pour {number[z.net.name]} {index[layer]} {fill_class(z)} {z.priority} {points(flat(q.outline))}')
+    piece = 0
+    for z in board.get_zones() if spare else ():
+        if z.net and z.net.name in spare and z.net.name in number and z.proto.type == bt.ZT_COPPER:
+            for layer, polygons in z.filled_polygons.items():
+                for p in polygons if layer in index else ():
+                    piece += 1
+                    out += [f'dear {piece} {number[z.net.name]} {index[layer]} {spare[z.net.name]:g} {points(flat(line))}' for line in (p.proto.outline, *p.proto.holes)]
     for name, layer, width, line in guides:
         out.append(f'guide {number[name]} {names.index(layer) if layer else -1} {width} {points(line)}')
     for name, corners in laid:

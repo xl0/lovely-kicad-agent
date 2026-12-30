@@ -26,6 +26,7 @@ beforehand, so the search only asks one cell. Custom rules that hold in regions 
 
 | Term | Default | Purpose |
 |---|---|---|
+| filled copper of a supply | 4 a mm instead of 1, a via 3 more; from `--spare 5V` | the agent's say: this area carries current. Else a track runs across it, and no rule check minds |
 | layer cost | 1; from `--cost` | the agent's say: B.Cu=2 means "only if it saves half the way" |
 | `via` | 4 mm of track | later, in the last stages, 4 times that |
 | bends | 0.15 for 45°, 4 times that for 90° | sharper ones are not allowed |
@@ -80,7 +81,7 @@ Over 127 real plans of the whisper-cam work, 39 % of the time went into step 4, 
 | `U601 has 19 of the 24 open lines` | It is about one part, not about routing | Move it, or lay its lines first |
 | `also new, where the tracks cut zones apart` | A filled area was cut and joined again by tracks | If it carries current: `kp drop` |
 
-The levers: which nets go into one call, `--may-move`, `--again`, `--cost LAYER=`, `--planes`, `--width`, `--keep-off BOX`, `--leave`, `--seconds`. The most effective one is not an option: **what goes together into one call.**
+The levers: which nets go into one call, `--may-move`, `--again`, `--cost LAYER=`, `--planes`, `--spare NET`, `--width`, `--keep-off BOX`, `--leave`, `--seconds`. The most effective one is not an option: **what goes together into one call.**
 
 ## A run: a board in six decisions
 
@@ -193,7 +194,7 @@ both pins that turned out to be walled in get their via before the search, and t
 ![All 285 lines laid](images/route-joint.png)
 
 5310 mm and 244 vias on the board, against 5554 and 307. **That is not a better board, only a routed one:** the tracks cut the 5 V area and the switching node of a converter, and nobody checked return paths or the drop. The next round would begin there: `kp drop 5V`, then
-`--keep-off` over the areas that carry current. The original keeps to such constraints, and they cost length; this comparison leaves that out.
+`--spare` or `--keep-off` for the areas that carry current. The original keeps to such constraints, and they cost length; this comparison leaves that out.
 
 ## The experiment: same nets, four orders
 

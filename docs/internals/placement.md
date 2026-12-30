@@ -51,7 +51,7 @@ Seconds, even for 600 parts. But straight lines say nothing about whether a line
 
 **Phase 2, laid lines.** Now each net is laid on a coarse raster, over others where it has no way, at a price. After a move only what it touches is laid again. This is where the search sees that a gap is too narrow or a pin walled in.
 
-**Settle.** What still overlaps goes to the nearest free place. Whoever is too far from its pin gets the best free place round it, or pushes others away.
+**Settle.** What still overlaps goes to the nearest free place. Whoever is too far from its pin gets the best free place round it, or pushes others away. If a crystal or the first capacitor of a supply is still too far then, it takes the best place at its pin, and the less important parts there have to find another (`claim`).
 
 ![Start, end of phase 1, end: overlap falls from 220 to 20 to 0 mm](images/placer-film.png)
 

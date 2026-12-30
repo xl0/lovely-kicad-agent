@@ -160,6 +160,7 @@
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
     Equal pieces: KiCad takes any number at one place and no check tells. The router writes necks and last bits to pads once, where a line ends there, and
     nothing its input has; `boardio.once` does the same for what is read and laid, `BoardEdit._each_once` for edits.
+    `--spare NET`: the filled copper of the net as it is, as `dear` lines in the snapshot; the router adds that to the price of a cell for all other nets.
     `--keep-off` puts real rule areas on the copy, so that router, KiCad's pairs and meanders and the rule check all go by them; the plan's edits have none.
     `fanout.py` (`kc fanout`): `plan` with other work on the copy. Pins go by numbers of their own, all at once to a ring round the part on another layer; the
     piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.
@@ -187,7 +188,8 @@
   - `place.py` (`kc place`) likewise plans on a copy: `placeio.py` says what each part is for (`roles`) and writes the board for
     `bin/kicad-placer`; the best three tries are routed with `boardio.snapshot`, and the router chooses, never the placer's cost. Some tries mend the board as it
     lies (`mends` in placer.cpp); parts whose move was good for nothing by the router's result go back (`bound`). A part that
-    lies far from the pin the netlist speaks for is asked about, not carried there (`roles`, `lying`). Copper: only what serves nothing but parts that move goes
+    lies far from the pin the netlist speaks for is asked about, not carried there (`roles`, `lying`). Where not all find room at their pins, crystals and
+    first capacitors go before others (`Role.grave`), at the very end only: as a weight in the search it crossed lines and kept crystals farther off. Copper: only what serves nothing but parts that move goes
     (`taken_up`). Nets that parts beside the board join are one line for the placer (`seen_through`).
     If the parts and their lines need less than half of the board (`needed`), the rest is taken off the copy first (`cut_out`): fills, rule checks and the
     router's raster (`boardio.snapshot`, `window`) are then small. What each part is for is worked out before, with all parts there (`roles_on`, `elsewhere`).

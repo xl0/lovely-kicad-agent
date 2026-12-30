@@ -14,14 +14,14 @@ import tempfile
 import time
 
 from . import children, progress
-from .room import PASTE
+from .room import PASTE, around, inside, sides
 from .route import PREFIX, VIA, box_of, copied, copper, free, judged, drawn, kept, new_plan, opened, power_layers, router, rules_of, what_is_new, wrong_in
 from .apply import copy_of
 from .board import BoardEdit, crossing, from_segment, on_layers, reach, within
 from .boardio import MM, flat, lay, pasted, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .look import side_by_side, widened
-from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, dear_ground, listed, outline_area, placement, planes_of, put, result_of, roles_on, copper_of
+from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, dear_ground, listed, outline_area, placement, planes_of, put, result_of, roles_on, copper_of, size
 from .schematic import natural
 from .session import Problem
 from .stepwise import Watch, groups, walk
@@ -50,6 +50,7 @@ FULL = 40  # parts told one by one; of more those in units are told together
 STEPS = 90, 45, 15  # degrees, of --turn
 AWAY = 700  # mm
 ROUND = 3  # mm: what is so near to the parts that move counts as at them
+PACKED = 0.6  # so much of the free ground under parts is what the search still copes with
 MEMORY = 3e9  # bytes for all tries together
 SILK = {board_rules_pb2.DRCET_SILK_CLEARANCE, board_rules_pb2.DRCET_SILK_MASK_CLEARANCE, board_rules_pb2.DRCET_SILK_EDGE_CLEARANCE}
 # What a place can cause. Of all others KiCad tells the first some hundred: with a few gone, some that were always there come into its list
@@ -580,6 +581,26 @@ def work(c, a, d):
     parts = listed(api)
     known = *roles_on(api, parts, near, a.anew, a.at), parts  # of all parts: which one serves which pin
     pins = {parts[i].id: pad_at(parts, *pin) for i, role in known[1].items() if parts[i].id in ids and (pin := role.pin or role.asked)}
+    # Who may not get to its pin, as --area says, is not to push others about for it
+    beyond = []
+    for i, role in known[1].items():
+        if box and role.within and role.pin and parts[i].id in ids and parts[role.pin[0]].id not in ids:
+            x, y = pad_at(parts, *role.pin)
+            if math.dist((x, y), (min(max(x, box[0]), box[2]), min(max(y, box[1]), box[3]))) > role.within:
+                role.within = 0
+                beyond.append(f'{parts[i].ref} ({parts[role.pin[0]].ref}.{parts[role.pin[0]].pads[role.pin[1]].number})')
+    if beyond:
+        notes.append(f'THEIR PIN LIES OUTSIDE --area, so they cannot come near it: {some(beyond)}. Place these apart, without --area or with one round that pin')
+    if box:  # by places 0.5 mm apart, on each side
+        for side in (0, 1):
+            ours_ = [p for p in parts if p.id in ids and p.side == side]
+            taken = lambda p: p.yards.get(side) or [p.body] * bool(p.body)
+            there_ = [(around(line), sides(line)) for p in parts if p.id not in ids and p.side == side for line in (in_board(p.item, q) for q in taken(p))]
+            spots = [(box[0] + 0.5 * i + 0.25, box[1] + 0.5 * j + 0.25) for i in range(int(2 * (box[2] - box[0]))) for j in range(int(2 * (box[3] - box[1])))]
+            free_ = sum(not any(b[0] <= x <= b[2] and b[1] <= y <= b[3] and inside(line, (x, y)) for b, line in there_) for x, y in spots) / 4
+            asked_ = sum(size(q) for p in ours_ for q in taken(p))
+            if ours_ and asked_ > PACKED * free_:
+                notes.append(f'THE --area IS {"TOO SMALL" if asked_ > 0.9 * free_ else "ALL BUT FULL"} on the {("front", "back")[side]}: these parts take {asked_:.0f} mm2, {free_:.0f} are free, and tracks need room too. Fewer parts or a larger one, else some lie on others or far from their pins')
     window = needed(edge, every, ids, nets, box, pins.values(), pins) if edge else None
     clear = [box_of(x, '--keep-free') for x in a.keep_free]
     lanes = dear_ground(api, parts, lambda p: p.id in ids, nets, window)
@@ -835,9 +856,9 @@ def work(c, a, d):
     if runs:
         lines += [f'SOLDER WOULD RUN INTO VIAS that stay, which KiCad does not check ({PASTE} mm at least): move the via or the part', *('  ' + x for x in runs)]
     room = bodies(footprints)
-    for _, sides, own, (a_, b_, c_, d_), words in lanes:
+    for _, on_sides, own, (a_, b_, c_, d_), words in lanes:
         band = [tuple((3 * x + y) / 4 for x, y in zip(p, q)) for p, q in ((a_, d_), (b_, c_), (c_, b_), (d_, a_))]  # half as wide: a corner beside the tracks is no matter
-        way = [p.ref for i, p in enumerate(footprints) if p.id in ids and sides >> p.side & 1 and not set(own) & set(p.nets) and (q := [room[i]] if i in room else p.yards.get(p.side)) and any(covers(in_board(p.item, y), band) for y in q)]
+        way = [p.ref for i, p in enumerate(footprints) if p.id in ids and on_sides >> p.side & 1 and not set(own) & set(p.nets) and (q := [room[i]] if i in room else p.yards.get(p.side)) and any(covers(in_board(p.item, y), band) for y in q)]
         if way and words.startswith('on the way'):
             lines.append(f'IN THE WAY OF A PAIR that is not laid yet: {some(sorted(way, key=natural))}, {words}')
     if crowded:
@@ -877,7 +898,8 @@ def work(c, a, d):
         lines.append(f'FAR ALONG THE COPPER, and they stay where they are: {say_far(xs)}. What a pin draws at once has to come that way')
     why = {i: moved_told(parts, i, was, places, told, first and first[3], laid[best][3], nets - poured, ways[0] if first else {}, ways[best]) for i in moved_ if parts[i].id not in turns}
     lines += each_moved(parts, places, why)
-    lines += notes + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told, ways[best])
+    lines[1:1] = [n for n in notes if '--area' in n.partition(':')[0]]  # they explain what follows
+    lines += [n for n in notes if n not in lines] + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told, ways[best])
     ref_ = {p.id: p.ref for p in parts}
     if amiss:
         on = {i: f'{"via" if isinstance(x, Via) else "track"} {x.net.name}' for i, x in there.items()} | {q.item.id.value: f'pad {q}' for p in every for q in p.pads}

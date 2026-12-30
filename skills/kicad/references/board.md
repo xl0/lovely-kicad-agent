@@ -19,6 +19,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.vias_in('U26.6')                          # in an exposed pad: a grid pitch=1 mm apart, or at most count=; diameter=, drill=. Each wholly
                                                     # in the pad, its hole off the paste windows, clear of what is on the other side; says what has no room.
                                                     # in_paste=True: under the paste too, for a small QFN with no room between its windows; told: how much of the solder the holes can take
+        e.stitch('GND', (80, 50, 120, 90), pitch=5) # vias between the zones of a net, where two of its fills lie over each other: off pads, courtyards (under=True: not off
+                                                    # these) and all rules; without a box all of the board. Fill first: pcb.refill()
         e.return_vias('CLK*', 'USB_*')              # vias between the planes where these change layers and have none within=1 mm; '*': all but supplies
         e.unroute('SCL')                            # its tracks and vias
         e.remove_double()                          # tracks that lie wholly in another of their net, vias on vias: no rule check tells of them; nets, area=, dry=
@@ -28,6 +30,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.flip('C6')                                # to the other side; after its other edits
         e.turn_over()                               # the whole board over, about the middle of its outline: parts, copper, zones, drawings (not with others in the block)
         e.zone('GND', 'B.Cu', [(100, 80), (140, 80), (140, 110), (100, 110)])   # layers: one name or a list; clearance=, min_width=, priority=
+                                                                    # solid=True: joins its pads with all of their edge, not by spokes: pins that carry amperes
         e.zone('GND', ['F.Cu', 'B.Cu'], 'outline', inset=0.5)       # points='outline': the board's outline (rectangle or closed loop of lines), drawn in
         e.zone(None, ['F.Cu', 'B.Cu'], [(100, 80), (110, 80), (110, 90), (100, 90)], keepout='copper vias')    # a keep-out: no net; also tracks, pads, footprints
         e.outline((100, 80), (140, 110))            # Edge.Cuts: two corners a rectangle, more a closed loop; layer=, width=. One there already: refused,

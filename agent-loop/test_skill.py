@@ -8,6 +8,7 @@ The demos are those of the source tree, kicad/demos: pic_programmer, and complex
 screenshot of each step. Both at once by default, four KiCads. Ends with 1 if something failed.
 """
 import argparse
+import concurrent.futures
 import contextlib
 import functools
 import json
@@ -83,6 +84,33 @@ with sch.edit('A label off the page', sheet=2) as e:
     e.power('GND', c.pin(2))
 with sch.edit('Its value on itself', sheet=2) as e: e.text(c.ref, 'value', to=c.at)
 with sch.edit('Out') as e: e.remove(c.ref, stubs=True)
+'''
+SMALL_ONES = '''
+import math
+from kicad_agent.schematic import pads_of
+print('pads', *(pads_of(x) for x in ('7', '[1,2]', '[A1-A3,B7]', r'[1\\,2,3]')))
+u, c = pcb.part('U1'), pcb.part('C6')
+here, was, turned = c.at, c.angle, u.angle
+with pcb.edit('Seen from U1') as e: e.move('C6', to=(20, 3), angle=90, of='U1')
+c, a = pcb.part('C6'), math.radians(turned)
+print('of', math.dist(c.at, (u.at[0] + 20 * math.cos(a) + 3 * math.sin(a), u.at[1] - 20 * math.sin(a) + 3 * math.cos(a))) < 0.001 and (c.angle - turned - 90) % 360 == 0)
+with pcb.edit('Back') as e: e.move('C6', to=here, angle=was)
+had = {v.id.value for v in pcb.api.get_vias()}
+with pcb.edit('A second ground') as e: e.zone('GND', 'F.Cu', 'outline')
+pcb.refill()
+with pcb.edit('Stitched') as e: e.stitch('GND', pitch=10)
+new = [v for v in pcb.api.get_vias() if v.id.value not in had]
+at = [(v.position.x / 1e6, v.position.y / 1e6) for v in new]
+print('far from pads and others', len(new) > 10 and all(math.dist(p, q.at) > 0.8 for p in at for x in pcb.parts() for q in x.pads) and all(math.dist(p, q) > 9 for p in at for q in at if p != q))
+with pcb.edit('Off again') as e:
+    for v in new: e.delete(v)
+    e.delete(next(i for i in pcb.api.get_zones() if not i.is_rule_area() and list(i.layers) == [pcb.layer('F.Cu')]))
+'''
+AT_ONCE = '''
+import time
+with sch.edit('Two at once', sheet=1) as e:
+    p = e.place('Device:R', at=({x}, 254)); time.sleep(1); q = e.place('Device:R', at=({x}, 266.7))
+print('placed', p.ref, q.ref)
 '''
 TOO_FAR = '''
 with sch.edit('Too far', sheet=2) as e:
@@ -1933,6 +1961,14 @@ def headless(out):
         run.kc('py', stdin=MOVE.replace('-0.05', '-5'))
         run.says('a part object is good for one block', run.kc('py', stdin=KEPT), 'used Problem R5 was used in an earlier block',
                  'older Problem R5 was changed in the editor', 'now THEIRS', 'then THEIRS')
+        with concurrent.futures.ThreadPoolExecutor(3) as several:
+            refs = [r for t in several.map(lambda k: run.kc('py', stdin=AT_ONCE.format(x=round((60 + 8 * k) * 1.27, 2))), range(3)) for r in re.findall(r'placed (\S+) (\S+)', t)[0]]
+        run.check('three that place parts at once give each its own number', len(refs) == len(set(refs)) == 6, refs)
+        run.kc('py', stdin=f"with sch.edit('Out', sheet=1) as e: e.remove({refs!r})")
+        r = run.kc('py', stdin=SMALL_ONES)
+        run.says('stacked pin numbers, places as seen from a chip, vias between two fills', r, "pads ['7'] ['1', '2'] ['A1', 'A2', 'A3', 'B7'] ['1,2', '3']", 'of True', 'far from pads and others True')
+        run.kc('export', 'pdf', '-o', f'{out}/framed')
+        run.check('the pdf has the frame with the title block', 'Title:' in subprocess.run(['pdftotext', f'{out}/framed/pic_programmer.pdf', '-'], capture_output=True, text=True).stdout)
         r = run.kc('py', stdin=BAD_FOOTPRINT)
         ref = re.search(r'ref (\S+)', r)[1]
         r = run.kc('sync', '--dry', code=1)

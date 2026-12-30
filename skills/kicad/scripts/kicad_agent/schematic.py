@@ -4,7 +4,9 @@ import contextlib
 import fnmatch
 import itertools
 import math
+import os
 import re
+import time
 import uuid
 
 from kipy.errors import ApiError
@@ -15,8 +17,9 @@ from kipy.proto.schematic import schematic_types_pb2 as st
 from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SheetInstance, SheetPin, SheetSymbol)
 
-from .session import Busy, Document, Edit, Problem, describe
+from .session import SOCKETS, Busy, Document, Edit, Problem, describe, held
 
+REFS, PROMISED = f'{SOCKETS}/refs.json', 120  # references given to new parts: {project: {reference: [process, when given, when its block was sent or 0]}}, for so many seconds
 GRID = 1.27  # pins and wire ends lie on multiples of this
 STUB = 2.54
 ASIDE = 3 * GRID  # how far a part that turns may go for a straight wire: so far from the origin are the pins of R, C, D and LED
@@ -46,12 +49,28 @@ def vec(point):
     return Vector2.from_xy(round(point[0] * 1e6), round(point[1] * 1e6))
 
 
+def pads_of(number):
+    """The pads that a pin's number means: '[1,3-5]' is 1, 3, 4 and 5 (KiCad's stacked pins; a backslash before a sign that means itself), any other is one"""
+    if not (number.startswith('[') and number.endswith(']')):
+        return [number]
+    out = []
+    for item in re.findall(r'(?:\\.|[^,\\])+', number[1:-1]):
+        m = re.fullmatch(r'\s*([^\d\\-]*)(\d+)-([^\d\\-]*)(\d+)\s*', item)
+        if m and m[1] == m[3] and int(m[2]) <= int(m[4]):
+            out += [f'{m[1]}{n}' for n in range(int(m[2]), int(m[4]) + 1)]
+        else:
+            out.append(re.sub(r'\\([][,\\-])', r'\1', item.strip()))
+    return out
+
+
 class Pin:
-    """A pin of a placed part: `part`, `number`, `name`, `at` (x, y), `out` (its way off the body), `type`, `net`."""
+    """A pin of a placed part: `part`, `number`, `name`, `at` (x, y), `out` (its way off the body), `type`, `net`, `hidden`. `number` may stand for
+    several pads: `pads_of`."""
 
     def __init__(self, part, pin):
         self.part, self.id = part, pin.id.value
         self.number, self.name = pin.number, '' if pin.name == '~' else pin.name
+        self.hidden = not pin.visible
         self.type = ElectricalPinType.Name(pin.electrical_type)[4:].lower()
         self.at = part.place(mm(pin.position))
         self.out = tuple(round(v) for v in part.turn(OUT.get(pin.orientation, (0, 0))))
@@ -104,7 +123,7 @@ class Part:
 
     def pin(self, key):
         """By number, else by name if only one pin has it."""
-        for test in (lambda p: p.number == str(key), lambda p: p.name == str(key)):
+        for test in (lambda p: p.number == str(key), lambda p: str(key) in pads_of(p.number), lambda p: p.name == str(key)):
             found = [p for p in self.pins if test(p)]
             if len(found) == 1 or found and len({p.at for p in found}) == 1:
                 return found[0]
@@ -193,7 +212,7 @@ class Schematic(Document):
         if not units:
             raise Problem(f'no {ref} in the schematic')
         for u in units[:-1]:
-            if any(key in (p.number, p.name) for p in u.pins):
+            if any(key in (p.number, p.name, *pads_of(p.number)) for p in u.pins):
                 return u.pin(key)
         return units[-1].pin(key)
 
@@ -515,6 +534,7 @@ class SchematicEdit(Edit):
         super().__init__(document, message)
         self._scopes = {}
         self.sheet = document.sheet(sheet) if sheet is not None or len(document.sheets()) == 1 else None
+        self._begun = time.time()  # what others have placed since is not in `_parts`
         self._parts = {(p.ref, p.unit): p for p in document.parts(power=True)}
         self._circuit = document.circuit()
         self._before = {p: n or None for pins, n in self._circuit.items() for p in pins}
@@ -700,9 +720,34 @@ class SchematicEdit(Edit):
 
     def _free(self, prefix):
         prefix = prefix.rstrip('?0123456789') or 'U'
-        taken = {int(r[len(prefix):]) for r in {r for r, _ in self._parts} | self._promised if r.startswith(prefix) and r[len(prefix):].isdigit()}
-        n = next(i for i in range(1, 100000) if i not in taken)
-        return f'{prefix}{n:0{4 if prefix.startswith("#") else 1}d}'
+        with held(REFS) as given:  # another agent may be placing parts too
+            mine, now = os.getpid(), time.time()
+            for project in list(given):
+                given[project] = {r: v for r, v in given[project].items() if now - v[1] < PROMISED}
+                if not given[project]:
+                    del given[project]
+            here = given.setdefault(self.document.session.project, {})
+            others = {r for r, (pid, _, sent) in here.items() if pid != mine and (not sent or sent > self._begun)}
+            taken = {int(r[len(prefix):]) for r in {r for r, _ in self._parts} | self._promised | others if r.startswith(prefix) and r[len(prefix):].isdigit()}
+            n = next(i for i in range(1, 100000) if i not in taken)
+            here[ref := f'{prefix}{n:0{4 if prefix.startswith("#") else 1}d}'] = [mine, now, 0]
+        return ref
+
+    def _end(self, kind):
+        """A block that comes to nothing gives its numbers back. One that is sent keeps them only for blocks that had begun by then: later ones read them from KiCad"""
+        failed = True
+        try:
+            done = super()._end(kind)
+            failed = bool(kind)
+            return done
+        finally:
+            with held(REFS) as given:
+                here = given.get(self.document.session.project, {})
+                for r in [r for r, (pid, _, sent) in here.items() if pid == os.getpid() and not sent]:
+                    if failed:
+                        del here[r]
+                    else:
+                        here[r][2] = time.time()
 
     def _footprint_known(self, name):
         """Says if a footprint's library is in no table: KiCad takes it, and only the board's update would fail"""

@@ -53,6 +53,7 @@ VIA = 4  # what the router takes a via for, in mm of track
 LONG_OVER, THIN = 3, 0.5  # mm: along the track of another net on the next copper layer; laminate that is thin enough for that to matter (0.48: what KiCad takes for four layers if nobody has set it)
 FAR = 10  # times the straight way, and 30 mm more than it: such a line is left open
 FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that gets no tracks, unless it is a signal layer with a pour (POUR): that dear, as is an outer one declared a power plane
+SPARED = 4  # what a mm of track costs in copper that --spare names, if it says no number
 POUR = 10  # mm of other nets' tracks per cm2: on the demos planes have 8 at most, signal layers with a pour 13 at least
 WAY = 3  # mm: so near to a pad a free place for its via is looked for
 MANY, NEAR = 500, 5  # open lines of nets with a zone: of more only those are heeded that end so near to a new line, mm
@@ -78,8 +79,9 @@ def plans(project, root=ROOT):
     if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o077:
         raise Problem(f'{root} is not a directory that only you can read: designs do not go there. Remove it')
     for d in glob.glob(f'{glob.escape(root)}/*/*/'):
-        if os.path.getmtime(d) < time.time() - KEPT:
-            shutil.rmtree(d, ignore_errors=True)
+        with contextlib.suppress(FileNotFoundError):  # another command has just taken it away
+            if os.path.getmtime(d) < time.time() - KEPT:
+                shutil.rmtree(d, ignore_errors=True)
     d = f'{root}/{os.path.basename(project)[:30]}-{hashlib.sha1(os.path.realpath(project).encode()).hexdigest()[:6]}'
     os.makedirs(d, exist_ok=True)
     return d
@@ -201,10 +203,10 @@ def number_of(value, what):
 
 
 def matching(patterns, every):
-    """The names among `every` that the patterns mean, a pattern being all of a name or its last part"""
+    """The names among `every` that the patterns mean, a pattern being all of a name or its last part. A name as it stands comes first: it may have [ ] in it"""
     out = set()
     for p in patterns:
-        found = {n for n in every if fnmatch.fnmatchcase(n, p) or fnmatch.fnmatchcase(n.split('/')[-1], p)}
+        found = {n for n in every if p in (n, n.split('/')[-1])} or {n for n in every if fnmatch.fnmatchcase(n, p) or fnmatch.fnmatchcase(n.split('/')[-1], p)}
         if not found:
             raise Problem(f'no net {p!r} on the board')
         out |= found
@@ -511,6 +513,8 @@ def lay_open(c, a, d):
     if a.all:
         asked |= set(was_open)
     singles = matching(a.single, every) if a.single else set()
+    in_bundles = {n for n in matching([x for t in a.bundle for x in t.split(',')], every) if other_of_pair(n, every)} - singles if a.bundle else set()
+    singles |= in_bundles  # who names them there wants them there
     twins = {m for n in asked - singles if other_of_pair(n, every) for m in (n, other_of_pair(n, every))}
     poured = {z.net.name for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name}
     names = asked - twins
@@ -542,6 +546,14 @@ def lay_open(c, a, d):
     own_planes = power_layers(f'{c.project}.kicad_pcb', board)
     planes, costs, via, (of_power, dear) = wishes(a, board, own_planes)
     whole_planes = advice.fills(api, own_planes[0])
+    from .placeio import GROUND  # it needs this module
+    supplies = {(k, n): v for (k, n), v in advice.fills(api, {layer_name(x).removesuffix('.Cu') for x in api.get_enabled_layers()}).items() if not GROUND.search(n)}
+    costly = {}  # {net: what a mm in its filled copper costs others}
+    for t in a.spare:
+        name, equals, times = t.rpartition('=')
+        costly |= dict.fromkeys(matching([name if equals else t], every), number_of(times, '--spare') if equals else SPARED)
+    if bare_ := sorted(n for n in costly if n not in {x for _, x in supplies} and not GROUND.search(n)):
+        raise Problem(f'--spare {some(bare_)}: no filled copper of it on the board')
     widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(a.width, '--width') for n in matching([pattern], every)]
     apart, keep_apart = [], []
     for both, v in pairs_in(a.apart, '--apart'):
@@ -569,7 +581,7 @@ def lay_open(c, a, d):
     step = next((s for s in STEPS if cells(s) <= CELLS), STEPS[-1])
     step, through, fits = fitted([p for p in parts.values() if any(q.net in names | give for q in p.pads)], rules, rules.layers, step)
     told += fits
-    job = lambda gone=(), nets=None, near=False, on=None, **more: snapshot(api, step, planes if on is None else [layer_name(x)[:-3] for x in rules.layers if x != on], names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, **more)
+    job = lambda gone=(), nets=None, near=False, on=None, **more: snapshot(api, step, planes if on is None else [layer_name(x)[:-3] for x in rules.layers if x != on], names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, spare=costly, **more)
 
     def search(k, text, share, seeds, *more, aside=()):
         """aside: nets that take part, but what is laid of them is left away again"""
@@ -937,10 +949,16 @@ def lay_open(c, a, d):
     spared = {n: of for n, of in cost.items() if n in names and still[n] and n not in of_pairs}
     lines = [f'{len(names)} net{"s" * (len(names) > 1)}, ' + (f'{wanted} lines: {max(wanted - lines_left, 0)} laid, {lines_left} open' if wanted else f'laid again, {lines_left} open') +
              f'. {sum(t.length() for t in tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
+    more_mm = sum(t.length() for t in tracks if t.net.name not in names) / MM
+    if more_mm > max(30, 0.2 * sum(t.length() for t in tracks if t.net.name in names) / MM):
+        lines.append(f'{more_mm:.0f} mm OF IT IN OTHER NETS, not asked for: the new tracks cut their zones, and this joins the pieces again: {some(sorted({t.net.name for t in tracks} - names))}. '
+                     'A layer less (--planes), or a --keep-off over these areas, spares them')
+    if in_bundles:
+        lines.append(f'laid as single lines of the bundle, though KiCad knows them as differential pairs: {some(sorted(in_bundles))}. --gap says how far apart; coupled as pairs: --pairs instead')
     lines += [bundle.told(what, lanes, items, layer_name(on), aside) for what, lanes, items, on, aside in bundles]
     if barred:
         lines.append(f'open, but there would be a way if the bundle did not lie there: {some(sorted(barred))}. Lay them before it, or give it another --gap')
-    for lanes in bundle.alike(names - {lane.net for _, lanes, *_ in bundles for lane in lanes}, board.parts()):
+    for lanes in bundle.alike(names - of_pairs - {lane.net for _, lanes, *_ in bundles for lane in lanes}, board.parts()):
         those = {lane.net for lane in lanes}
         lacks, holes = sum(still[n] for n in those), sum(x.net.name in those for x in vias)
         if lacks or holes:
@@ -1058,6 +1076,7 @@ def lay_open(c, a, d):
                      f'--cost {next(reversed(of_power))}.Cu=3 opens one to tracks, which cut it; --planes none opens all')
     if dear:
         lines.append('tracks avoid ' + ', '.join(f'{x}.Cu ({why})' for x, why in dear.items()) + f': {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
+    lines += advice.cuts(supplies, tracks, costly, SPARED)
     lines += advice.slots(whole_planes, advice.fills(api, own_planes[0]), tracks)
     thin_between = {k: mm for k, mm in laminates(api).items() if mm <= THIN}
     if over := [x for x in upon(tracks, after.values(), thin_between, poured) if x[0] >= LONG_OVER]:

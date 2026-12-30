@@ -108,6 +108,7 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--leave', {'nargs': '+', 'default': [], 'metavar': 'NET|X1,Y1,X2,Y2', 'help': 'with --again and --may-move: the tracks of these nets, or that reach into these boxes, stay as they are'}),
         ('--may-move', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets that may be laid another way if the room is needed'}),
         ('--keep-off', {'nargs': '+', 'default': [], 'metavar': 'X1,Y1,X2,Y2[:LAYER]', 'help': 'boxes in mm where no new track or via goes; with :In2.Cu,B.Cu on these layers only'}),
+        ('--spare', {'nargs': '+', 'default': [], 'metavar': 'NET[=TIMES]', 'help': 'filled copper of these nets carries current: a mm of track in it costs so many (4)'}),
         ('--pairs', {**FLAG, 'help': 'open differential pairs too, side by side; without this they are named and left alone'}),
         ('--bundle', {'nargs': '+', 'default': [], 'metavar': 'NETS', 'help': "'TX*' 'RXD?,RXC': each a bus from one row of pads to another, in the same order at both: side by side on one layer, before all else"}),
         ('--gap', {'type': float, 'metavar': 'MM', 'help': 'between the lines of a --bundle where there is room; default: twice their width'}),

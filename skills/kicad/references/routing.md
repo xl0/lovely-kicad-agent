@@ -43,6 +43,10 @@ or assertions: the answer names those rules, and the rule check on the copy find
     --planes In1.Cu,In2.Cu                # no tracks there; `none`: tracks everywhere
     --keep-off 80,50,95,60 10,10,30,20:In2.Cu     # no new tracks or vias in these boxes, or only not on this layer (no via there either: it goes
                                           # through all). No keep-out zone needed for it: the board gets none
+    --spare 12V MOTOR=8                   # filled copper of these nets carries current: a mm of others' track in it costs 4 mm, or as many as you say
+
+No rule check minds a track across a 10 A area. The answer does: `CUTS FILLED COPPER OF SUPPLIES`, with nets, mm and layers. Who of them carries amperes you know from the schematic: name
+those with `--spare`. 4 takes most tracks out at 1 to 8 % more length; from 10 on lines stay open on a full board. `kp drop` then says what is left of the copper.
 
 On two layers with ground on the back, `--cost B.Cu=1.5` keeps the ground whole: about half the tracks there, some more vias.
 Without `--planes` planes get no tracks: inner layers that the board declares as such, or that zones fill for more than half of the board, whatever their type.

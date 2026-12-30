@@ -140,6 +140,7 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             what += ', ' + ' '.join(layers)
         else:
             settings = SheetPlotSettings()
+            settings.plot_drawing_sheet = True
             settings.variant = document.variant()
             result = document.api.for_sheet(sheet).export_pdf(pdf, settings)
         if marked:

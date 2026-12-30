@@ -108,6 +108,7 @@ def export(session, kinds, out, fields=FIELDS, variant=None):
         if kind == 'pdf':
             settings = SheetPlotSettings()
             settings.variant = variant
+            settings.plot_drawing_sheet = True
             settings.plot_all = True  # KiCad's default is the current sheet alone
             done(session.sch.api.export_pdf(f'{out}/{name}.pdf', settings), f'{out}/{name}.pdf')
             told.append('the pdf is of the schematic, all its sheets; the board is in the gerbers and `kc look --all`')

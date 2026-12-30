@@ -20,7 +20,7 @@ from kipy.common_types import Text
 from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
 from kipy.proto.board.board_rules_pb2 import DRCET_OVERLAPPING_FOOTPRINTS
-from kipy.proto.board.board_types_pb2 import ZT_RULE_AREA, PadType
+from kipy.proto.board.board_types_pb2 import ZCS_FULL, ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import GetItemsResponse, ItemStatusCode
 from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
 from kipy.proto.common.types.base_types_pb2 import KIID
@@ -766,11 +766,19 @@ class BoardEdit(Edit):
         self._around = room, state
         return room
 
-    def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False, pad=None):
+    def move(self, ref, to=None, by=None, near=None, angle=None, stubs=False, pad=None, of=None):
         """Moves a part: `to` a point, `by` (dx, dy), or to the free place `near`est a point; turns it to `angle`.
         `pad='3'`: it is that pad that goes to the point, or by (dx, dy); with an `angle` alone it stays where it is, the part turns about it.
         Tracks stay where they are: what then hangs loose is told or, with `stubs`, removed. Says what it overlaps when the block ends. A list of
-        parts moves them together `by` (dx, dy) (and turns each to `angle`)."""
+        parts moves them together `by` (dx, dy) (and turns each to `angle`). `of='U3'`: `to` and `angle` are as seen from that part, unturned and from its origin:
+        so a cell round a chip is written down once and lies right however the chip does."""
+        if of is not None:
+            if to is None or isinstance(to, str) or by is not None or near is not None or isinstance(ref, (list, tuple)):
+                raise Problem('of= goes with one part and to=(x, y), as seen from that part')
+            base = self._part(of).item
+            if base.layer != self._part(ref).item.layer:
+                raise Problem(f'{ref} and {of} are on two sides: e.flip first, in a block of its own')
+            to, angle = in_board(base, vec(to)), (base.orientation.degrees + (angle or 0)) % 360
         if isinstance(ref, (list, tuple)):
             if to is not None or near is not None or pad is not None:
                 raise Problem('several parts move together `by=(dx, dy)`: not `to`, `near` or `pad`')
@@ -903,6 +911,18 @@ class BoardEdit(Edit):
         if same:
             self.changes.append(f'texts: {"nothing to change, " if len(self.changes) == changes else ""}{same} {"is" if same == 1 else "are"} so already')
 
+    def _hulls(self):
+        """Reads `_yards` and `_pads`, once a block"""
+        if hasattr(self, '_yards'):
+            return
+        from .placeio import Part as Body
+        self._yards = {}  # id: (on the back?, box, hull): the courtyard, or what is drawn of a part without one
+        for o in self._parts.values():
+            body = Body(o.item)
+            hull = o.hull() if body.side in body.yards or not body.body else [in_board(o.item, vec(c)) for c in body.body]
+            self._yards[o.item.id.value] = body.side, around([(*c, *c) for c in hull]), hull
+        self._pads = [(on_layers(p.item), (p.at[0] - r, p.at[1] - r, p.at[0] + r, p.at[1] + r)) for o in self._parts.values() for p in o.pads for r in (reach(p.item),)]
+
     def _free_text(self, part, field):
         """The nearest place round the part (a point, the text's middle) where a text meets no pad, courtyard or other text; None if no.
         An aslant text is taken as a square as wide as it is long."""
@@ -918,14 +938,7 @@ class BoardEdit(Edit):
             turned = (o.item.orientation.degrees + f.text.attributes.angle) % 180
             w, h = (w, h) if min(turned, 180 - turned) < 1 else (h, w) if abs(turned - 90) < 1 else (max(w, h),) * 2
             return (at[0] - w / 2, at[1] - h / 2, at[0] + w / 2, at[1] + h / 2)
-        if not hasattr(self, '_yards'):
-            from .placeio import Part as Body
-            self._yards = {}  # id: (on the back?, box, hull): the courtyard, or what is drawn of a part without one
-            for o in self._parts.values():
-                body = Body(o.item)
-                hull = o.hull() if body.side in body.yards or not body.body else [in_board(o.item, vec(c)) for c in body.body]
-                self._yards[o.item.id.value] = body.side, around([(*c, *c) for c in hull]), hull
-            self._pads = [(on_layers(p.item), (p.at[0] - r, p.at[1] - r, p.at[0] + r, p.at[1] + r)) for o in self._parts.values() for p in o.pads for r in (reach(p.item),)]
+        self._hulls()
         back, copper = int(part.item.layer == B_CU), part.item.layer
         edge, (x1, y1, x2, y2) = self.document.outline(self._edges()), self._yards[part.item.id.value][1]
         w, h = (2 * v for v in room(part, field, (0, 0))[2:])
@@ -1214,6 +1227,63 @@ class BoardEdit(Edit):
                             (f': {under} has room for more' if under and missed and len(made) == 1 else '') +
                             (self._drained(item, outline, windows, len(made), hole) if in_paste else ''))
 
+    def stitch(self, net, box=None, pitch=5, diameter=None, drill=None, under=False):
+        """Vias that join the zones of a net on two layers and more, in a grid `pitch` mm apart, in `box` (x1, y1, x2, y2) or wherever two of its fills lie
+        over each other, as they are now. Each is legal by the board's rules, wholly in the fills of two layers at least, not within half a pitch of a via of the
+        net, on no pad and in no courtyard (`under=True`: there too, but on no pad). Fill the zones first: `pcb.refill()`."""
+        from .room import New, apart, meet
+        if not pitch > 0:
+            raise Problem(f'pitch={pitch}: mm between the vias')
+        room, name = self._room(), self._net([], net).name
+        v = self._new_via(self._net([], net), diameter, drill)
+        r, new = v.diameter / 2e6, New(v, room.copper)
+        fills = {l: areas for l, areas in room.fills(name).items() if l in room.copper}
+        if len(fills) < 2:
+            raise Problem(f'{name} has filled zones on {len(fills)} copper layers: vias join two or more. `pcb.refill()` fills them')
+        reach = [b for areas in fills.values() for _, b, _ in areas]
+        x0, y0, x1, y1 = box or (min(b[0] for b in reach), min(b[1] for b in reach), max(b[2] for b in reach), max(b[3] for b in reach))
+        x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        size = set(room.limits(new, None))
+        self._hulls()
+        yards = [(b, hull) for _, b, hull in self._yards.values()]
+        there = [(q.position.x / 1e6, q.position.y / 1e6) for q in self.document.api.get_vias() if q.net.name == name]
+
+        def in_fill(q, areas):
+            return any(b[0] <= q[0] <= b[2] and b[1] <= q[1] <= b[3] and area.has(q) and
+                       all(apart([q], s)[0] >= r for s in area.sides((q[0] - r, q[1] - r, q[0] + r, q[1] + r))) for _, b, area in areas)
+
+        def against(q):
+            if sum(in_fill(q, areas) for areas in fills.values()) < 2:
+                return ''  # not a place for one at all
+            if any(math.dist(q, p) < pitch / 2 for p in there):
+                return 'a via of the net is near'
+            around_ = q[0] - r, q[1] - r, q[0] + r, q[1] + r
+            if any(isinstance(t.item, Pad) and apart([q], t.core)[0] - t.r < r for t in room.near(around_)):
+                return 'on a pad'
+            if not under and any(meet(b, around_) and crossing([(around_[i], around_[j]) for i, j in ((0, 1), (2, 1), (2, 3), (0, 3))], hull) for b, hull in yards):
+                return 'in a courtyard'
+            return next((x for x in room.objections(new.at(q)) if x not in size), None)
+
+        made, missed = 0, collections.Counter()
+        n = [int((b - a) / pitch + 1e-6) for a, b in ((x0, x1), (y0, y1))]
+        for i in range(n[0] + 1):
+            for j in range(n[1] + 1):
+                q = tuple(round(((a + b) / 2 + (k - m / 2) * pitch), 3) for a, b, k, m in ((x0, x1, i, n[0]), (y0, y1, j, n[1])))
+                if why := against(q):
+                    missed[why] += 1
+                elif why is None:
+                    via = Via()
+                    via.proto.CopyFrom(v.proto)
+                    via.position = vec(q)
+                    self.create(via, say=False)
+                    room.add(via)
+                    there.append(q)
+                    made += 1
+        why = '; '.join(f'{k}: {w}' for w, k in missed.most_common(4))
+        if not made:
+            raise Problem(f'no place for a via of {name} between {x0:g},{y0:g} and {x1:g},{y1:g}, {pitch:g} mm apart' + (f' ({why})' if why else ': its fills on two layers lie nowhere over each other there'))
+        self.changes.append(f'+ {made} via{"s" if made > 1 else ""} {name}, {pitch:g} mm apart, between its zones on {" ".join(layer_name(l) for l in fills)}' + (f'; left out: {why}' if why else ''))
+
     def _drained(self, pad, outline, windows, count, hole):
         """What `count` open holes of radius `hole` under the pad's paste can take of its solder, in words; '' if it gets no paste"""
         from .room import inside, pasted, sides
@@ -1276,8 +1346,9 @@ class BoardEdit(Edit):
             self.changes.append(f'  {sum(map(len, apart.values()))} between planes of two nets, which a capacitor joins there, not a via: ' + '; '.join(
                 f'{nets}: {len(where)} ({", ".join(where[:2])}{" ..." if len(where) > 2 else ""})' for nets, where in pairs[:5]) + (' ...' if len(pairs) > 5 else ''))
 
-    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None, inset=0.5):
+    def zone(self, net, layers, points, clearance=None, min_width=None, priority=None, name=None, keepout=None, inset=0.5, solid=False):
         """A copper zone of `net` on a layer name or a list of them, inside the straight lines through `points` (corners: pads or (x, y)).
+        `solid=True`: it joins its pads with all of their edge, not by thermal spokes: for pins that carry amperes, which are then harder to solder by hand.
         Filled with the rest of the block's edits. `keepout='copper tracks vias'` (also `pads`, `footprints`) makes it a keep-out area instead:
         it has no net (`None`) and no fill. `points='outline'`: the board's outline (a new one of this block, if it has one), drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
         layers = [layers] if isinstance(layers, str) else layers
@@ -1307,7 +1378,9 @@ class BoardEdit(Edit):
             zone.priority = priority
         if name:
             zone.name = name
-        self.changes.append(f'+ {"keep-out " + keepout if keepout else "zone " + net.name} {" ".join(layers)}: {len(corners)} corners ' +
+        if solid:
+            zone.proto.copper_settings.connection.zone_connection = ZCS_FULL
+        self.changes.append(f'+ {"keep-out " + keepout if keepout else "zone " + net.name} {" ".join(layers)}{", solid to its pads" if solid else ""}: {len(corners)} corners ' +
                             ' - '.join(f'{x:g},{y:g}' for x, y in corners))
         return self.create(zone, say=False)
 
