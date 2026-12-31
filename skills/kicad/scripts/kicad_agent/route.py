@@ -1070,7 +1070,8 @@ def lay_open(c, a, d):
     names |= of_pairs
 
     # What came of it
-    new, removed = [x for i, x in after.items() if i not in before], [x for i, x in before.items() if i not in after]
+    same = {i for i, x in after.items() if i in before and as_it_lies(x) == as_it_lies(before[i])}  # what KiCad's router pushed aside keeps its id
+    new, removed = [x for i, x in after.items() if i not in same], [x for i, x in before.items() if i not in same]
     tracks, vias = [x for x in new if not isinstance(x, Via)], [x for x in new if isinstance(x, Via)]
     left = ratsnest(api)
     still = collections.Counter(e.net.name for e in left)
@@ -1266,7 +1267,8 @@ def lay_open(c, a, d):
                      'Only then does --apply take this plan')
     return lines, dict(edits=edits, swap=swapped, seconds=min(FILLED), names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
                        wrong=[wrong_in(errors_before), wrong_in(errors_after)], picture=picture(c, new, left, names, box, f'{d}/plan'),
-                       errors=errors, open=lines_left, new=[x.id.value for x in new], removed=[x.id.value for x in removed])
+                       errors=errors, open=lines_left, new=[x.id.value for x in new], removed=[x.id.value for x in removed],
+                       changed=[i for i in after if i in before and i not in same])
 
 
 def wrong_in(markers):

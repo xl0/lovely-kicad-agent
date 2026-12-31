@@ -304,6 +304,22 @@ print(done, len(ratsnest(api)), sorted(now.values()) != sorted(was.values()))"""
     code, out, plan, _ = board.route('B', '--may-move', 'A', checked=False)
     check('  with --may-move it does, or lays both anew', not code and plan and not plan['open'], out)
     board.kc('stop', '--discard')
+    # A via that lies on the board already, as of a fanout, in the middle of a gap where two have room side by side
+    board = Small('push3', {'A': ((15, 10), (45, 10)), 'B': ((15, 14), (45, 14))}, [('F.Cu', (15, 10), (30, 10), 'A')])
+    board.kc('start', '--convert')
+    board.py("""
+with pcb.edit('a via between places for nothing') as e:
+    e.via((30, 10), 'A')
+    for layers, a, b in ((['F.Cu'], 5.2, 9.35), (['F.Cu'], 10.65, 49.8), (['B.Cu'], 5.2, 49.8)):
+        e.zone(None, layers, [(29, a), (31, a), (31, b), (29, b)], keepout='tracks')""")
+    place = "\nprint('via at', [(round(v.position.x / 1e6, 2), round(v.position.y / 1e6, 2)) for v in pcb.api.get_vias()])"
+    was = board.py(place)
+    code, out, plan, _ = board.route('A', 'B')
+    check('a via of the plan that lay there already is pushed aside, too', not code and plan and not plan['open'] and len(plan['removed']) >= 1, out)
+    code, out = board.kc('route', '--apply', '1')
+    now, errors = board.py(place), board.kc('drc')[1]
+    check('  and on the board it goes there with it', not code and 'NOT AS THE PLAN SAID' not in out and now != was and 'DRC: 0 errors' in errors, f'{was}, {now}: {out} {errors}')
+    board.kc('stop', '--discard')
 
 
 def laid(board, d):

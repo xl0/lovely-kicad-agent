@@ -6,6 +6,8 @@
 parked: a pad outside the outline, as of a part beside the board, is told as open and spoils nothing else.
 laid: a line that lies already stays as it is, also with a hop on an inner layer.
 going on: five more lines among forty that lie there: most of those stay as they are, and all are laid.
+first: nets that are to go first are laid, also where they are in each other's way.
+worse: going on from a plan with lines open never leaves more open than it had.
 paste: a via's hole stays off a pad with solder paste, if there is room; if not, the line is laid all the same.
 swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
 bundle: lines side by side in a given order, where the shortest way of one would close in its neighbour.
@@ -129,6 +131,36 @@ def going_on():
         check('five lines more among forty: most of these stay as they lie, and none is open', not code and len(was) == 40 and stay >= 26 and not still, f'{stay} of {len(was)} stay, open {still}')
 
 
+def crowd(seed, count):
+    """A board of 24 mm so full that lines stay open"""
+    spots = [(1 + 1.6 * i, 1 + 1.6 * j) for i in range(14) for j in range(14)]
+    random.Random(seed).shuffle(spots)
+    return [*head(24, 2), *(f'net {i} 0 N{i}' for i in range(1, count + 1)), *(pad(i, k, *spots[2 * i + k - 3]) for i in range(1, count + 1) for k in (1, 2))]
+
+
+def said_first():
+    still = lambda result: {w[1] for w in result if w[0] == 'open'}
+    lost = []
+    for seed in (1, 3, 5, 7, 8):
+        text = crowd(seed, 80)
+        first = sorted(still(run(text, 'seconds=2', 'tidy=1')[2]), key=int)[:6]
+        with tempfile.NamedTemporaryFile('w') as f:
+            f.write(''.join(f'first {n}\n' for n in first))
+            f.flush()
+            code, _, result, _ = run(text, 'seconds=2', 'tidy=1', f'steer={f.name}')
+        lost.append(len(still(result) & set(first)) if not code and len(first) == 6 else 99)
+    check('six nets that a search left open, now first, on five boards: laid, but for two of the thirty at most', sum(lost) <= 2, f'open {lost}')
+
+
+def never_worse():
+    count = lambda result: sum(int(w[2]) for w in result if w[0] == 'open')
+    for seed in (4, 5, 7):
+        text = crowd(seed, 90)
+        was = run(text, 'seconds=4', 'tidy=2')[2]
+        code, _, result, told = run([*text, *(' '.join(w) for w in was if w[0] == 'laid')], 'seconds=1', 'tidy=0', 'polish=0')
+        check('going on from a plan with open lines, with little time: no more are open', not code and 0 < count(was) >= count(result), f'{count(was)} before, {count(result)} after, {told[-200:]}')
+
+
 def side_by_side():
     # From two rows of balls round a corner to the far side of a row of pins, so that the outermost at one end is the innermost at the other.
     # Ball 2 stands in the second row: its shortest way takes the gap that its neighbour needs
@@ -212,6 +244,8 @@ off_the_paste()
 swapped()
 laid_already()
 going_on()
+said_first()
+never_worse()
 side_by_side()
 detours()
 nothing_twice()

@@ -1363,6 +1363,7 @@ int main( int argc, char** argv )
     }
     // What was laid before and still leads from one end to the other past all that is fixed stays, till others need the room
     vector<int> fresh; int kept = 0; ostringstream unfit;
+    map<int, pair<vector<Path>, int>> start;   // by index: what lay there, also of nets with a line open, and how many are
     for( auto& [i, corners] : laid )
     {
         Path p; bool ok = true; Net& n = nets[i]; auto [x, y, l] = corners[0];
@@ -1393,7 +1394,8 @@ int main( int argc, char** argv )
             const Cell s = n.paths[k].states[j]; put( s, n.terms.size() + k );
             if( j && n.paths[k].states[j - 1] / NXY != s / NXY ) for( int l = 0; l < NL; l++ ) put( s % NXY + l * NXY, n.terms.size() + k );   // a via is on all layers
         }
-        bool whole = true; for( size_t k = 1; k < n.terms.size(); k++ ) whole &= top( k ) == top( 0 );
+        set<int> pieces; for( size_t k = 0; k < n.terms.size(); k++ ) pieces.insert( top( k ) );
+        const bool whole = pieces.size() < 2; start[i] = { n.paths, (int) pieces.size() - 1 };
         if( !whole ) { n.paths.clear(); fresh.push_back( i ); unfit << "unfit " << n.id << "\n"; } else { mark( n ); kept++; }
     }
     if( talk && !laid.empty() ) cerr << kept << " nets stay as they were, " << fresh.size() << " to lay\n";
@@ -1439,12 +1441,27 @@ int main( int argc, char** argv )
             if( talk ) cerr << "heard: " << line << ", " << now() << " s\n";
         }
     };
+    // Of the nets that go first those that are in each other's way: they give way to one another as any other
+    auto amongChosen = [&]
+    {
+        set<int> out; if( chosen.size() < 2 ) return out;
+        unordered_map<uint64_t, vector<int>> at;   // by map and cell
+        for( int i : chosen ) for( auto& p : nets[i].paths ) for( size_t k = 0; k < p.states.size(); k++ )
+        {
+            const Cell q = p.states[k] % NXY; const int l = p.states[k] / NXY, c = nets[i].cls;
+            if( layerRoutable[l] ) at[(uint64_t) trackMap( c, l ) * NXY + q].push_back( i );
+            if( k && p.states[k - 1] / NXY != (Cell) l ) at[(uint64_t) viaMap( c ) * NXY + q].push_back( i );
+        }
+        for( int j : chosen ) for( auto& [m, cells] : nets[j].marks ) for( Cell q : cells ) if( auto f = at.find( (uint64_t) m * NXY + q ); f != at.end() ) for( int i : f->second ) if( i != j ) out.insert( i );
+        return out;
+    };
     int bad = 0, least = INT32_MAX, since = 0; double toldCuts = 0;
     for( it = 1; !gentle && it <= P["iters"] && now() < stopAt; it++ )
     {
         hear(); if( finish ) break;
         vector<int> hot; bad = 0;
-        for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless || again.count( i ) ) k++; if( k && !chosen.count( i ) && !left.count( i ) ) { hot.push_back( i ); bad += k; } }
+        const set<int> rivals = amongChosen();
+        for( int i : order ) { int k = conflicts( nets[i], true, 1 ); if( nets[i].open && !nets[i].hopeless || again.count( i ) ) k++; if( k && ( !chosen.count( i ) || rivals.count( i ) ) && !left.count( i ) ) { hot.push_back( i ); bad += k; } }
         if( talk ) cerr << expanded / 1000000 << " M; round " << it << ": " << hot.size() << " nets in conflict at " << bad << " places, " << now() << " s, " << searching << " of it searching\n";
         const bool tell = talk && now() - toldCuts > 15; if( tell ) { toldCuts = now(); cerr << "now:\n"; }
         if( tell && it > 5 )
@@ -1532,6 +1549,7 @@ int main( int argc, char** argv )
         if( worst < 0 ) break;
         drop( worst );
     }
+    stable_partition( out.begin(), out.end(), [&]( int i ) { return chosen.count( i ) > 0; } );
     for( int i : out ) { route( nets[i], 0, true ); mark( nets[i] ); }
     for( int i : left ) { route( nets[i], 0, true ); mark( nets[i] ); }
     settled = true;
@@ -1733,6 +1751,23 @@ int main( int argc, char** argv )
     }
     len = lengthOf( vias );
     if( talk ) cerr << "polished: " << openNow() << " open, " << starved() << " starved, " << len << " mm, " << vias << " vias, " << now() << " s, " << expanded / 1000000 << " M cells, " << coarse / 1000000 << " M blocks\n";
+
+    if( !start.empty() )
+    {
+        // Never worse than what it went on from: that, without what does not fit together any more
+        const int inTheEnd = openNow(); map<int, pair<vector<Path>, int>> found;
+        for( int i : order ) { found[i] = { nets[i].paths, nets[i].open }; unmark( nets[i] ); nets[i].paths.clear(); }
+        for( int i : order ) if( nets[i].pours.empty() )
+        {
+            Net& n = nets[i]; if( auto s = start.find( i ); s != start.end() ) { n.paths = s->second.first; n.open = s->second.second; } else n.open = n.clusters - 1;
+            if( !n.paths.empty() && conflicts( n, false ) ) { n.paths.clear(); n.open = n.clusters - 1; }
+            mark( n );
+        }
+        stopAt = max( end, now() + all / 20 ); for( int i : order ) if( nets[i].pours.empty() && nets[i].paths.empty() ) { unmark( nets[i] ); route( nets[i], 0, true ); mark( nets[i] ); }
+        pourAgain();
+        if( openNow() < inTheEnd ) { len = lengthOf( vias ); if( talk ) cerr << "as it was: " << openNow() << " open\n"; }
+        else { for( int i : order ) unmark( nets[i] ); for( int i : order ) { nets[i].paths = found[i].first; nets[i].open = found[i].second; mark( nets[i] ); } }
+    }
 
     // What the vias are for: the same net with as few as can be, past all the others as they lie
     ostringstream reasons; int unasked = 0; stopAt = end; const double viaCost = P["via"];

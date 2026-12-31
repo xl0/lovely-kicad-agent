@@ -78,7 +78,8 @@ What a board of 700 parts taught; each step kept saves a round:
 The first run of some hundred nets takes many minutes. It is seldom right at once, and seldom wrong everywhere:
 
 - Watch what `kc route` writes while it works, and say a word to it: next section.
-- A plan that is nine tenths right: `--from N` with what was missing (`--spare`, `--keep-off`, moved parts), again and again. It need not be on the board.
+- A plan that is nine tenths right: `--from N` with what was missing (`--spare`, `--keep-off`, moved parts), again and again. It need not be on the board, and never ends with more
+  lines open than it began with. It goes with neither `--may-move` nor `--pairs`: for those, apply the plan first.
 - On the board already: `e.unroute` or `--again` for the nets that are wrong, not for all. `--may-move` with the nets that the answer names (`other lines took the room: X`), a dozen at most.
 - `--no-keep-room` in all runs but the last. Ground and supplies first, or last: a pad that loses its fill to a new line gets a via; where there is no room the answer names it.
 
@@ -89,15 +90,16 @@ Run `kc route` in the background and read its progress every half minute or so. 
 
 - `AS IT LOOKS NOW it cuts filled copper of others: 5V 898 ... mm`: may it? `kc steer 'spare 5V=8'` makes that copper 8 times as dear for others, and lays anew what lies in it.
 - `NO ROOM FOR ALL round 143,99: /SD_D1 /SD_D2 /VCCIO_FLASH`: they have wanted the same place for rounds. `kc steer 'first SD_D1'`: it goes as it likes best, the others give way.
+  That is for a line that matters, not to get more lines laid: on full boards a tenth more stayed open for it. What helps the count is more time, a layer or a part that moves.
   `'leave VCCIO_FLASH'`: it is laid only if there is room in the end. Often the better answer is a part that moves or a pin that is swapped: `finish`, change that, `--from N`.
 - `NO WAY AT ALL: /OFF_U (from 197,129)`: more time does not help. Look there: `kc look`. `leave` it, or `finish` and make room.
 - `kc steer 'keep 80,50,95,60:B.Cu'`: nothing new in that box if there is any other way. For good, and strictly: a rule area on the board, or `--keep-off`.
 - `kc steer finish`: goes on to clearing up at once. The plan is whole, only with less search behind it.
 
 Several words go into one call, each in quotes. They are heard between two rounds, seconds on most boards. Once it says `bettering what is laid` only `finish` counts.
-How many nets are in conflict foretells little of the end: don't break off a run for that. `bettering what is laid, 47 lines open as yet` does: it seldom gets worse from there, and
-not much better. If that is more than your last plan left, `finish`, and change something before the next run.
-The plan tells what was said (`STEERED while it searched`). `--from` does not take words over: name them again as options.
+How many nets are in conflict foretells little of the end: don't break off a run for that. `bettering what is laid, 47 lines open as yet` does: it does not get worse from there; what
+follows, KiCad's own router pushing lines aside too, may still lay a quarter to a third of them. If it is far more than your last plan left, `finish`, and change something.
+The plan tells what was said (`STEERED while it searched`). `--from` does not take words over: say them again.
 
 ## Parts with fine pitch first: `kc fanout`
 

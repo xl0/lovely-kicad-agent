@@ -85,7 +85,7 @@ def apply(s, number, anyway=False):
                           'at work there, ask them to pause for a moment, or try later')
         if why := refusal(answer):
             raise Problem(f'nothing done: {why}')
-        print(f'plan {number} is on the board, in {seconds:.1f} s: ' + (f'{len(changed)} tracks changed, ' if (changed := plan.get('changed')) else '') +
+        print(f'plan {number} is on the board, in {seconds:.1f} s: ' + (f'{len(changed)} tracks and vias changed, ' if (changed := plan.get('changed')) else '') +
               f'{len(plan["new"]) - len(changed or ())} tracks and vias new, {len(plan["removed"]) - len(changed or ())} taken up' +
               ('' if s.headless else f'. One undo step, {message!r}: `kc undo` takes it back'), flush=True)  # now: the check may fail
         if answer.zones_stale:
