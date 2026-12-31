@@ -64,6 +64,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       under a BGA; `kc route --width` broke clearances at fine pads; `--keep-off` counts vias that are there and makes their nets unreachable; `kc look` cuts pictures at the
       page's edge; `[1-8]` in a net class pattern matches nothing without a word; `pcb.first` is very slow from 50 places on; `remove_loose` takes minutes on a large
       board; `kp power --draft` reads the board only, not the schematic; `kb check` missed a part whose live stock was 0
+      `e.move` with `e.hanging` left a loose piece of wire where a label stood at the corner
+- [ ] `kr`: nets whose pins don't fit each other, and parts with both ends on one net. Shorts put into a netlist on purpose: a project's own checks found half of them
 - [ ] KiCad's command line tests (`agent-loop/kicad_cli_tests.sh`) run by hand, not in `all.sh`: the test image has no `PIL`
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
