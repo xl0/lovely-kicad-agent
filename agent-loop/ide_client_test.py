@@ -579,8 +579,7 @@ class Test:
             with open(f'{settings}/{table}', 'w') as f:
                 f.write(f'({kind}\n  (version 7)\n)\n')
         with open(f'{settings}/user.hotkeys', 'w') as f:
-            f.write('common.Agent.sendSelection\tCtrl+Shift+J\t\n'
-                    'pcbnew.DRCTool.runDRC\tCtrl+Shift+K\t\neeschema.InspectionTool.runERC\tCtrl+Shift+K\t\n')
+            f.write('pcbnew.DRCTool.runDRC\tCtrl+Shift+K\t\neeschema.InspectionTool.runERC\tCtrl+Shift+K\t\n')
         self.protocol = Protocol(f'{source}/api/proto', f'{self.dir}/proto')
         self.log = open(f'{self.dir}/log', 'w')
         self.display = Display(self.log)
@@ -664,6 +663,15 @@ class Test:
         if ids:
             self.kicad.call('AddToSelection', header=self.header(doc), items=ids)
         self.settle()
+
+    def selected(self, doc):
+        reply = self.kicad.call('GetSelection', 'SelectionResponse', header=self.header(doc))
+        out = set()
+        for item in reply.items:
+            m = self.protocol.messages[item.type_url.rpartition('.')[2]]()
+            item.Unpack(m)
+            out.add(m.id.value)
+        return out
 
     def settle(self):
         """Wait until KiCad has drawn what it was told, seconds for a large board, and has told its clients."""
@@ -832,11 +840,22 @@ class Test:
         self.select(doc, *(t.id for t in of_net))
         self.asked('board: a whole net selected', net)
         self.select(doc)
-        self.asked('board: a highlighted net', f'Highlighted: net {net}', 'Selected: nothing', 'class')
+        self.asked('board: a highlighted net, with a picture', f'Highlighted: net {net}', 'Selected: nothing', 'class', '.selection.png')
         self.texts['board: a highlighted net, full'] = self.describe(doc)
         self.kicad.call('RunAction', action='pcbnew.EditorControl.clearHighlight')
         time.sleep(.6)
         self.asked('board: highlight cleared, nothing sent')
+        # All of a net from one item of it: tracks and vias, zones, pads
+        net_of = lambda i: (i.copper_settings if type(i).__name__ == 'Zone' else i).net.name
+        zone = next(z for z in self.items(doc, 'KOT_PCB_ZONE', 'Zone') if net_of(z))
+        everything = {i.id.value for kind, message in (('TRACE', 'Track'), ('ARC', 'Arc'), ('VIA', 'Via'), ('ZONE', 'Zone'), ('PAD', 'Pad'))
+                      for i in self.items(doc, f'KOT_PCB_{kind}', message) if net_of(i) == net_of(zone)}
+        self.select(doc, zone.id)
+        self.kicad.call('RunAction', action='pcbnew.InteractiveSelection.SelectNetItems')
+        time.sleep(.6)
+        chosen = self.selected(doc)
+        self.check('board: everything in the net of a zone', len(everything) > 5 and chosen == everything, f'{len(chosen)} of {len(everything)}, too many: {len(chosen - everything)}')
+        self.select(doc)
 
     def follow_sheet(self):
         """Selecting parts on the board takes the schematic editor to the sheet of one of them."""
@@ -920,7 +939,7 @@ class Test:
             self.select(doc, item.id)
             before = len(self.claude.screen)
             self.display.move(800, 500)
-            self.display.key('ctrl+shift+j')
+            self.display.key('alt+k')
             try:
                 wait_for('mention', lambda: b'agent-' in self.claude.screen[before:], 20)
             except TimeoutError:
@@ -1557,7 +1576,7 @@ class Test:
         for name, window in ('board', self.pcb_window), ('schematic', self.sch_window):
             self.display.activate(window)
             self.display.move(800, 500)
-            self.display.key('ctrl+shift+j')
+            self.display.key('alt+k')
             time.sleep(2)
             files = glob.glob(f'{self.home}/tmp/kicad*/**/*{"pcb" if name == "board" else "sch"}.selection.md', recursive=True)
             text = ''

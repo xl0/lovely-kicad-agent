@@ -92,7 +92,9 @@ def relocate(out, new, old=None):
         for o in olds:
             if o != new: c = c.replace(o.encode(), n)
         if c != b:
-            st = os.stat(p); open(p, 'wb').write(c); os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns)); cnt += 1
+            # A new file in its place: written into, one that a running KiCad has loaded would end it
+            st = os.stat(p); open(p + '.new~', 'wb').write(c); os.chmod(p + '.new~', st.st_mode); os.utime(p + '.new~', ns=(st.st_atime_ns, st.st_mtime_ns))
+            os.replace(p + '.new~', p); cnt += 1
     open(pf, 'w').write(new)
     print(f'relocated: {cnt} files patched')
 
