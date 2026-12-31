@@ -34,7 +34,7 @@ c.add_argument('project', nargs='?', help="as kc's -p: any file of the project o
 c.add_argument('-p', dest='p', help=argparse.SUPPRESS)
 c.add_argument('--boards', type=int, default=1)
 c.add_argument('--volts', action='extend', nargs='+', default=[], metavar='NET=V', help="nets' volts where their names don't say them: several, or repeated")
-c.add_argument('--live', action='store_true', help=f"ask jlcpcb.com about the numbers that are short or not in the snapshot, {live.MOST} at most")
+c.add_argument('--live', action='store_true', help=f"ask jlcpcb.com about the {live.MOST} numbers most in doubt: not in the snapshot, short, then the lowest in stock")
 c.add_argument('--design', help=argparse.SUPPRESS)    # a JSON as read.py writes it, instead of KiCad
 c = commands.add_parser('cost', help="what a design's parts cost at several numbers of boards, the dearest first")
 c.add_argument('project', nargs='?', help="as kc's -p: any file of the project or its directory; before --boards")

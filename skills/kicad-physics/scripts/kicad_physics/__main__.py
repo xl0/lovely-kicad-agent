@@ -55,7 +55,7 @@ c = commands.add_parser('power', help='every supply path and its way back agains
                         description='the whole board against PROJECT.power.toml, beside the project: sources, loads and amps as the person said, '
                                     'cases, limits. Drop there and back, heat, vias, protection diodes; worst first. Ends with 1 if something fails')
 c.add_argument('only', nargs='*', metavar='PATH', help='only these paths of the file (or protection diodes), with what the others put through the same nets')
-c.add_argument('--draft', action='store_true', help='print a first file from the netlist: likely supplies, sources, loads, every ampere "?"')
+c.add_argument('--draft', action='store_true', help='print a first file from the netlist: likely supplies, sources, loads, every ampere "?"; from the schematic as long as the board lacks parts')
 c.add_argument('--file', metavar='FILE', help='instead of PROJECT.power.toml beside the project')
 c.add_argument('--temp', type=float, help='°C of the copper; default 25 (assumed)')
 c.add_argument('--plating', type=float, help='mm of copper in the vias; default 0.025 (assumed)')
@@ -166,6 +166,7 @@ def read(a, work):
         path = os.path.join(work, f'board-{os.getpid()}.json')
         kc = lambda project, *words: subprocess.run([KC, *(['-p', project] if project else []), *words], capture_output=True, text=True)
         read = ['py', os.path.join(HERE, 'dump.py'), path]
+        drawn = None    # a draft is wanted before all is on the board, too: then its netlist is the schematic's
         if own:
             with tempfile.TemporaryDirectory(prefix='kp-') as copy:
                 stem = os.path.abspath(a.board).removesuffix('.kicad_pcb')
@@ -181,7 +182,16 @@ def read(a, work):
                 finally:
                     kc(there, 'stop', '--discard')
         else:
-            r = kc(a.project, *read)
+            if getattr(a, 'draft', False):
+                r = kc(a.project, 'py', os.path.join(HERE, 'netlist.py'), path)
+                if r.returncode:
+                    sys.exit(f'kc could not read the schematic:\n{r.stderr.strip() or r.stdout.strip()}')
+                if os.path.exists(path):
+                    with open(path) as f:
+                        drawn = json.load(f)
+                    drawn = drawn if drawn['missing'] != [] else None
+            if not drawn or drawn['missing']:
+                r = kc(a.project, *read)
         if r.returncode:
             sys.exit(f'kc could not read the board:\n{r.stderr.strip() or r.stdout.strip()}')
     try:
@@ -192,8 +202,10 @@ def read(a, work):
         os.remove(path)
     if own:
         d['project'] = stem + '.kicad_pro'
+    elif not a.board and drawn:
+        d = d | {k: drawn[k] for k in ('pads', 'parts', 'missing')} | {'nets': drawn['nets'] | d['nets']}    # zones and net classes: the board's, if there is one
     if taken(a, os.getcwd()):
-        print(f"Project: {d['project']} (the only one open in KiCad: none in this folder or above it; -p names another)", flush=True)
+        print(f"Project: {d['project']} (the only one open in KiCad: none in this folder or above it; -p names another)", file=sys.stderr if getattr(a, 'draft', False) else sys.stdout, flush=True)    # a draft goes into a file
     return d
 
 

@@ -20,6 +20,8 @@ from kipy.board_types import ArcTrack
 from kipy.board_types import BoardLayer
 from kipy.proto.board import board_pb2
 
+if 'board' not in [d.name for d in session.documents()]:
+    sys.exit('This project has no board yet. From the schematic alone: `kp power --draft`, and the sums of `kp calc`')
 b = pcb.api
 names, stack = {}, []
 for l in b.get_stackup().layers:

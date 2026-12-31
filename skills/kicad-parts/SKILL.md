@@ -22,7 +22,7 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
     kb find "LDO 3.3V SOT-23-5"          # other parts by words and package; a part number: kb find TPS62902
     kb show C15849 --footprint C_0603_1608Metric     # all the data have, price steps, data sheet link
     kb check --boards 5                  # the whole design as open in KiCad (`kc start` first; in the project, or -p; `KICAD_KC`: another kc)
-    kb check --boards 5 --live --volts VMIC=3.3 SYS=4.5       # today's stock where it is in doubt; volts you know
+    kb check --boards 5 --live --volts VMIC=3.3 SYS=4.5       # today's stock of the 10 most in doubt; volts you know
     kb cost --boards 5 50 500            # what the parts cost at each number of boards, the dearest first; reads the design as `check` does
 
 ## Reading the answers
@@ -43,7 +43,8 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
 - `?` and "probable" mean just that: an SOIC's width, a QFN's exposed pad, a connector the footprint is only named after.
   Say so (also "by the pads", headers, BGAs: counts and pitch). Compare pads with the data sheet where it matters.
 - **Stock is old**, often two to three months, and may be far off either way: say each figure's age. `--live` asks jlcpcb.com,
-  one part every 3 s, 10 at most: those `find` and `show` list; in `check` the numbers short or not in the snapshot.
+  one part every 3 s, 10 at most: those `find` and `show` list; in `check` the numbers not in the snapshot, the short ones, then the lowest in stock.
+  It names those **not asked**: parts with thousands in the snapshot had none two months later. Before an order ask for them too, chips first: `kb show C.. --live`.
 - "Not in the snapshot" is no verdict. `--live` says stock and what it is: read that text, it is not compared with the design.
 - On the web (data sheets too) go under an honest name, never as a browser; a refusal is an answer: tell the person.
 

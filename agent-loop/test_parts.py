@@ -292,6 +292,17 @@ class Commands(unittest.TestCase):
         self.assertIn('$3.51 for one board, $17.55 for 5', out)    # C999 at its page's price of 2 for 1 and for 5
         self.assertIn('from the part page: C999', out)
         self.assertIn('Not in the sum, 1 part ', out)
+        # one with enough by the snapshot, none today; and the number to buy goes before another choice, whatever its digits
+        asked.clear()
+        none = lambda numbers: asked.extend(numbers) or [(n, {'stock': 0, 'kind': 'extended', 'mfr': 'X', 'package': 'X', 'described': '', 'price': ''}, None) for n in numbers[:1]]
+        out, told = check.check(data.Parts(), design(R1=('10k', R0402, {'LCSC': 'C201', 'LCSC_alt': 'C105'}), C9=('100nF', C0402, {'LCSC': 'C101'})), 5, ask=none)
+        out = '\n'.join(out)
+        self.assertEqual(sorted(asked), [101, 201])
+        ref = 'R1' if asked[0] == 201 else 'C9'
+        self.assertEqual(told[ref][0], 'short')
+        self.assertIn('short today: 5 needed, 0 in stock', out)
+        self.assertIn(f'C{asked[1]}', out.split('NOT ASKED')[1])
+        self.assertNotIn(f'take C{asked[0]}', out)
         two = design(U2=('X', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}), U3=('Y', 'Package_TO_SOT_SMD:SOT-23-5', {'LCSC': 'C999'}))
         out = '\n'.join(check.check(data.Parts(), two, 5, ask=lambda numbers: ask([999]))[0])
         self.assertEqual(out.count('a thing'), 1)

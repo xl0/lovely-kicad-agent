@@ -60,7 +60,8 @@ class Line:
 
     @staticmethod
     def numbers(fields):
-        return sorted({v.strip().upper() for k, v in fields.items() if ORDER_FIELD.search(k) and ORDER.fullmatch(v.strip().upper())})
+        """The first is the one to buy: 'LCSC' goes before 'LCSC_alt'."""
+        return list(dict.fromkeys(v.strip().upper() for k, v in sorted(fields.items(), key=lambda i: (len(i[0]), i[0])) if ORDER_FIELD.search(k) and ORDER.fullmatch(v.strip().upper())))
 
     @staticmethod
     def named(fields):
@@ -113,11 +114,12 @@ class Line:
 
 
 def taken(p, need):
-    return f'take C{p["lcsc"]} {p["mfr"]} ({brief(p)}, {KIND[p["basic"]]}, stock {count(p["stock"])})'
+    return f'take C{p["lcsc"]} {p["mfr"]} ({brief(p)}, {KIND[p["basic"]]}, stock {count(p["stock"])} {age(p)} days ago)'
 
 
-def enough(need):
-    return [('stock', lambda o: o['stock'] >= need)]
+def enough(parts, need):
+    """By today's figure, where the part page was asked."""
+    return [('stock', lambda o: parts.today.get(o['lcsc'], o['stock']) >= need)]
 
 
 def suggest(parts, line, q, need):
@@ -138,7 +140,7 @@ def suggest(parts, line, q, need):
         elif not q.volts:    # not the cheapest there is, which is often 6.3 V
             q.volts = 16 if search(parts, replace(q, volts=16), need)[0] else None
             note.append(f'volts not said by the design{": ≥16 V taken" if q.volts else ""}: check the net')
-    good, _ = search(parts, q, need, extra=enough(need))
+    good, _ = search(parts, q, need, extra=enough(parts, need))
     if not good:
         return f'nothing in the snapshot does all that is asked with {need} in stock'
     return taken(good[0], need) + ''.join(f'; {n}' for n in note)
@@ -156,7 +158,7 @@ def substitute(parts, line, q, need):
             want.watts = want.amps = None
             if p['sub'] != CERAMIC:
                 return f'no substitute offered for a {p["sub"]}: `kb find`'
-        good, _ = search(parts, want, need, extra=enough(need))
+        good, _ = search(parts, want, need, extra=enough(parts, need))
         if good:
             return 'instead ' + taken(good[0], need)
     else:
@@ -164,7 +166,7 @@ def substitute(parts, line, q, need):
                  and package.fits(o['pkg'], line.part['footprint'])[0] != 'no']
         if other:
             o = max(other, key=lambda o: (o['basic'], o['stock']))
-            return f'the same number also as C{o["lcsc"]} ({o["maker"].split("(")[0].strip()[:24]}, {o["pkg"]}, stock {count(o["stock"])})'
+            return f'the same number also as C{o["lcsc"]} ({o["maker"].split("(")[0].strip()[:24]}, {o["pkg"]}, stock {count(o["stock"])} {age(o)} days ago)'
     return 'no substitute by the data: `--live` for today\'s stock, or `kb find`'
 
 
@@ -209,7 +211,7 @@ def identify(parts, line, need):
     """Sets line.row, or says why there is none."""
     if line.orders:
         if len(line.orders) > 1:
-            line.why['look'].append(f'several order numbers: {" ".join(line.orders)}')
+            line.why['look'].append(f'several order numbers, only the first is looked at here: {" ".join(line.orders)}')
         line.row = parts.get(int(line.orders[0][1:]))
         if not line.row:
             line.why['look'].append(f'{line.orders[0]}{line.where} is not in the snapshot, which does not mean it is not sold: `kb show {line.orders[0]} --live` says what it is')
@@ -332,7 +334,7 @@ def alternative(parts, line, q, need):
         want.volts = max(p['volts'], q.volts or 0)
     else:
         want.watts = p['watts']
-    good, _ = search(parts, want, need, extra=[('stock', lambda o: o['stock'] >= need)])
+    good, _ = search(parts, want, need, extra=enough(parts, need))
     mine = price(p, need) or 0
     for o in good:
         if o['lcsc'] == p['lcsc'] or package.fits(o['pkg'], line.part['footprint'])[0] == 'no':
@@ -344,7 +346,7 @@ def alternative(parts, line, q, need):
         fee = p['basic'] == 0 and o['basic'] > 0
         if fee or o['basic'] >= p['basic'] and saved >= 1 and theirs < 0.8 * mine:
             return (f'C{p["lcsc"]} ({KIND[p["basic"]]}, ${mine:.3g}) -> C{o["lcsc"]} {o["mfr"]} ({brief(o)}, {KIND[o["basic"]]}, ${theirs:.3g}, '
-                    f'stock {count(o["stock"])})' + (f', saves ${saved:.2f}' if saved >= 1 else '') + (', no fee for its kind' if fee else '') +
+                    f'stock {count(o["stock"])} {age(o)} days ago)' + (f', saves ${saved:.2f}' if saved >= 1 else '') + (', no fee for its kind' if fee else '') +
                     (', maker not named' if maker(p) and not maker(o) else ''))
 
 
@@ -449,15 +451,17 @@ def check(parts, design, boards, told=None, ask=None):
         identify(parts, line, len(line.refs) * boards)
         if number(line):
             needs[number(line)] += len(line.refs) * boards
-    # what the snapshot cannot settle: first the numbers it lacks, then the short ones, the shortest first
+    # what to ask first: the numbers the snapshot lacks, then the short ones, the shortest first; then the lowest in stock, which may have none left
     stock = {number(x): x.row['stock'] for x in lines if x.row}
-    doubtful = sorted((n for n in needs if n not in stock or stock[n] < needs[n]), key=lambda n: (n in stock, stock.get(n, 0) / needs[n], n))
+    short = lambda n: n not in stock or stock[n] < needs[n]
+    order = sorted(needs, key=lambda n: (n in stock, not short(n), stock.get(n, 0) / (needs[n] if short(n) else 1), n))
     answers, silent, said = {}, [], {}
-    for lcsc, got, wrong in ask(doubtful) if ask and doubtful else ():
+    for lcsc, got, wrong in ask(order[:live.MOST]) if ask and order else ():
         if got:
             answers[lcsc] = got
         else:
             silent.append(f'C{lcsc}: {wrong}')
+    parts.today = {n: got['stock'] for n, got in answers.items()}
     for line in lines:
         need = needs[number(line)] or len(line.refs) * boards
         q = line.asked()
@@ -536,7 +540,7 @@ def check(parts, design, boards, told=None, ask=None):
         if by[section]:
             out += ['', title, *by[section]]
     if better:
-        out += ['', 'BASIC OR CHEAPER, as good by the data (ask the person before changing)']
+        out += ['', 'BASIC OR CHEAPER, as good by the data (ask the person before changing, and `kb show C.. --live` before that)']
         out += [f'  {listed(line.refs)}  {other}' for line, other in better]
     if unseen:
         groups = '; '.join(f'{f"{v:g} V" if v else "rating not known"} on {net}: {" ".join(sorted(refs, key=ref_order))}' for (v, net), refs in sorted(unseen.items(), key=lambda i: ('Net-(' in i[0][1], i[0][1], i[0][0] or 0)))
@@ -550,16 +554,16 @@ def check(parts, design, boards, told=None, ask=None):
     much = [f'C{n} {needs[n]} of {s} ({when})' for n, (s, when) in have.items() if needs[n] <= s < 10 * needs[n]]
     if much:
         out.append(textwrap.fill(f'Takes more than a tenth of the stock: {"; ".join(much)}.', 110, subsequent_indent='  '))
-    left = doubtful[live.MOST:] if ask else []
+    doubtful = sum(map(short, order))
     if silent:
         out.append('Asked live, without an answer: ' + '; '.join(silent))
-        left = [n for n in doubtful if n not in answers and not any(s.startswith(f'C{n}:') for s in silent)]
-    if left:
-        out.append(f'Short or not in the snapshot: {len(doubtful)} numbers; {len(left)} not asked: {" ".join(f"C{n}" for n in left)} (`kb show C.. --live`).')
-    elif doubtful and not ask:
-        out.append(f'`--live` asks the part page today about {len(doubtful)} number{"s" * (len(doubtful) != 1)} that are short or not in the snapshot.')
+    if ask and (left := [n for n in order if n not in answers and not any(s.startswith(f'C{n}:') for s in silent)]):
+        out.append(textwrap.fill(f'Asked today: {len(answers) + len(silent)} of {len(order)} numbers, those most in doubt. NOT ASKED, so by the old figure only, and any of them may have none left today '
+                                 f'(`kb show C.. --live`, {live.MOST} at a time): {" ".join(f"C{n}" for n in left)}', 110, subsequent_indent='  '))
+    elif order and not ask:
+        out.append(f'`--live` asks the part page today about {min(len(order), live.MOST)} number{"s" * (len(order) != 1)}: ' + (f'the {doubtful} short or not in the snapshot first, then ' if doubtful else '') + 'the lowest in stock.')
     if ages:
-        out.append(f'Stock is {min(ages)} to {max(ages)} days old (`kb show C.. --live` for the few that matter).')
+        out.append(f'Stock is {min(ages)} to {max(ages)} days old: what was in stock then may have none today' + ('.' if ask else ', and nothing here tells it.'))
     if skipped:
         out.append('Left out: ' + ', '.join(f'{n} {what}' for what, n in skipped.items()) + '.')
     out.append('Not checked: lifecycle (the data have none), capacitance under DC bias, volts of diodes, transistors and ICs, pinout and polarity '

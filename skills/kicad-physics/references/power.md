@@ -96,7 +96,7 @@ D1 = "40 A 10/1000"     # or "5 A for 1 ms", "?"
 its current is missing on the ground the others share. A MOSFET that is on a net by its gate only is refused.
 
 **Looks like a supply**: a filled zone, a class at least twice as wide as the default one, two supply pins, or its name. Power symbols are not on
-the board, so a net with none of these is not found.
+the board, so a net with none of these is not found. A draft from the schematic, as long as the board lacks parts, knows zones and classes only of the board that there is.
 
 **Protection diodes**: parts whose value, description or footprint says TVS or ESD, with a connector on their line. The current is sent from the connector to the diode
 and from its ground back to the connector's. Inductance, which decides for ESD, is not computed: place and number of vias only.

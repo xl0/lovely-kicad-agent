@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 import numpy as np
 from scipy.special import ellipk
@@ -446,6 +447,21 @@ def demo():
         out = run('M2_3V3', '-p', project, '--board', project.replace('.kicad_pro', '.kicad_pcb'))
         there = json.load(open(os.path.join(tmp, 'power', 'power.json')))['drops'] if 'kp power' in out.stdout else []
         check('its M2_3V3, from the .kicad_pcb', there and abs(there[0]['nets']['M2_3V3'] - mv) < 0.5 and there[0]['nets']['GND'] > 0, f"{there[0]['nets'] if there else out.stderr[-500:]}, {time.time() - t:.0f} s")
+        # the draft before all is on the board: without U702 and L701 there, and without a board
+        ways = lambda text: {n: (p['way'], set(p['loads'])) for n, p in tomllib.loads(text)['path'].items()}
+        with open(project.replace('.kicad_pro', '.kicad_pcb')) as f:
+            board = f.read()
+        less = re.sub(r'\n\t\(footprint .*?\n\t\)', lambda m: '' if re.search(r'"Reference" "(U702|L701)"', m[0]) else m[0], board, flags=re.S)
+        for name, text, says in (('the board lacks two parts', less, '# From the schematic: the board lacks 2 of its parts (L701, U702).'), ('there is no board', None, '# From the schematic, there is no board yet')):
+            subprocess.run([kc, '-p', project, 'stop', '--discard'], env=env, capture_output=True)
+            os.remove(project.replace('.kicad_pro', '.kicad_pcb'))
+            if text:
+                with open(project.replace('.kicad_pro', '.kicad_pcb'), 'w') as f:
+                    f.write(text)
+            subprocess.run([kc, '-p', project, 'start'], env=env, capture_output=True)
+            out = subprocess.run([kp, 'power', '-p', project, '--draft'], env=env, capture_output=True, text=True)
+            mine, full = ways(out.stdout) if out.returncode == 0 else {}, ways(draft)
+            check(f'the draft where {name}: from the schematic', says in out.stdout and mine.keys() == full.keys() and mine['M2_3V3'] == full['M2_3V3'] == (['M2_LX', 'L701', 'M2_3V3'], {'U703', 'J701'}), f'{mine} {out.stderr[-500:]}')
     finally:
         subprocess.run([kc, '-p', os.path.join(tmp, 'cm5'), 'stop', '--discard'], env=env, capture_output=True)
         shutil.rmtree(tmp, ignore_errors=True)

@@ -64,6 +64,9 @@ for each open point from the design and the data sheets, name it under "Assumed"
 - **FAULTS** are true by the design's own data. Look at the place (`kr again C53`), think whether it could be meant, then they are findings.
 - **ODD** are true differences: a sibling wired another way, a supply without a capacitor, a symbol that differs from KiCad's. Each needs your answer:
   a finding, a question, or fine (then not a word about it).
+- **`two_in_one:NET`**: signs that a net is two, joined by a wire too long or two labels of one name: a part with both ends on it, two I/O pins of one chip, a signal on ground, a pin of one use with
+  a pin of another. ERC tells only two outputs or two names, DRC nothing, as the board follows the schematic. Follow the net's pins in `design.txt`: is each meant? Some are (a chip's unused output tied to ground,
+  supplies joined on purpose). It finds a net joined with a neighbour in about nine cases of ten, two far apart in one of three or four: as you read `design.txt`, ask of each net whether all its pins belong together.
 - **There is a `PROJECT.power.toml`**: `kr` says nothing of the copper of the nets on its paths, `kp power` judges it, by the amperes. Run it, its faults are findings.
 - What it is silent on is not checked. It sees no pin of a part whose symbol is wrong in the same way as the net, no wrong part, no missing one without siblings.
 

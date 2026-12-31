@@ -171,6 +171,9 @@ through `kc` on a copy of cm5_minima in a KiCad without a window, a minute.
 What the script of skills/kicad-review decides, 1 s: every check on a small design with the fault and on the same without it, part numbers, pin
 tables. `--keep DIR` leaves each demo's JSON of `read.py` (all.sh does, in its logs): try a check on them without a KiCad. `--demo`, a minute, in a KiCad without a window: `kr read` of twelve demos against the netlist of kicad-cli, an unsaved edit it must see, and
 the faults it tells there; in one of them (tiny_tapeout) faults of assembly are written into the file and must be found. Each of those was looked at by hand (`FOUND`): a new one is either true and goes in the list, or a false alarm.
+`--joins N FILE.json...` (from `--keep`, or `kr read --json`) tells how well nets joined by mistake are found: what is told of the design as it is, then how often a line names the net when two are joined,
+N times two of all, N times two at one part; `blind`: where ERC is silent too. 60 joins take a minute, with 1300 nets ten. On 17 sound designs, 31 Dec 2026: 15 lines in 4400 nets, one of them a fault (wrong
+pin names in a symbol of openair-max); found 89 % at one part, 33 % of any two. openair-max and whisper-cam's carrier were kept out while it was made (5 lines, 94 %, 21 %): keep others out before tuning it.
 A new check needs a case with the fault and one without. How well an agent reviews with the skill this doesn't tell: that takes boards with faults
 somebody else has put in, and fresh agents.
 

@@ -113,7 +113,7 @@ by the copper at their ends: no fault of their own. `make it X mm` is the width 
 its time), cases. Checked for each path: drop, heat, vias, single vias, and the same for its way back through ground, without being asked; the
 ground of protection diodes; and that the names in the file still fit the board.
 
-- **Begin it as soon as the schematic stands**, before the layout: widths and vias follow from it. Check every source the draft chose, against the
+- **Begin it as soon as the schematic stands**, before the layout: widths and vias follow from it. While the board lacks parts, or there is none, the draft comes from the schematic and says so. Check every source the draft chose, against the
   schematic. Never overwrite a file that is there: add lines, keep the person's comments.
 - **Run it after each step of the layout** that touches supplies or ground, on a plan's copy before `--apply`, and before the board is ordered.
 - **Amps come from the person.** Never invent one, nor take a fuse's or regulator's rating for it. What you find in a data sheet, propose with its

@@ -261,6 +261,7 @@
   - `kp power`: `PROJECT.power.toml` beside the project, never written by a program. `powerfile.py` (standard library only, as `sums.py` and `supplies.py`; for
     `kc route` and `kr` too) reads it, binds its names to the pads (`bind`: currents into and out of each net; `broken`, `questions`) and gives first widths (`needs`).
     `supplies.py`: what the netlist says: nets that look like supplies, the draft, protection diodes, chips that only pass current on.
+    `netlist.py` (in `kc py`): the schematic in the form of `dump.py`, for a draft while the board lacks parts.
     `power.py`: a process for each net (`net_job`): all paths and cases as right-hand sides of one matrix; heat and vias are judged there, by `calc.narrow` and
     `calc.pulse`; drops are added up over a path's nets at the end. A via's worth is the rank-one question what its current would do without it (`alone`).
     `--board X.kicad_pcb` (all commands): a copy in a KiCad of its own.
@@ -271,6 +272,8 @@
     series. `words.py`: the text to read, each pin with what else is on its net. `library.py`: pins against KiCad's own symbol of the same name.
   - `checks.py`: each check yields faults (true by the design's data alone), odd things (the agent finds out) or numbers. Right or silent: when in doubt nothing.
     A new one needs a case with and one without the fault in `agent-loop/test_review.py`, and must be quiet or true on the demos.
+    `two_in_one`: a line for each net that looks like two, by independent signs. Its worth is two rates, noise on sound designs and joined nets found (`test_review.py --joins`). Tried and left out, all noise: any two
+    inputs of a chip on one net, a connector's pins, parts of one kind of which some keep two pins apart, two pull-ups, a resistor from supply to ground.
   - For what is printed, placed and soldered `read.py` works out per pad: mm² of copper and paste (margins of pad, footprint, board; paste openings of their own),
     the hole nearest to its mask opening, and for ground the nearest via **in the same piece of copper on its side** (a straight line crosses gaps in the fill).
     `ways`: from each pin to the capacitors on its net along the copper, by `kicad_agent/along.py` of the kicad skill (plain numbers, no KiCad needed): tracks by
@@ -310,8 +313,8 @@
   - Where the names don't settle a leadless package, `package.by_pads` compares pin count and size (pads, Fab outline;
     LGA by outline only, BGA by balls), `package.header` pin headers by rows, pins, pitch: probable at most.
   - The snapshot's stock is two to three months old, and it lacks parts that are on sale. `live.py` asks jlcpcb.com's part
-    page for a few picked numbers only (`check --live`: those not in the
-    snapshot or short); `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs but for its data
+    page for a few picked numbers only (`check --live`: ten, those not in the snapshot or short, then the lowest in stock, and
+    it names the rest: a part with 4032 in the snapshot had 0 44 days later); `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs but for its data
     sheet pages.
   - `KICAD_PARTS_DB`, `KICAD_PARTS_CACHE`, `KICAD_KC`. Test without KiCad or the real data: `agent-loop/test_parts.py`.
 - `skills/kicad-render/`: `kv`, pictures of the open board or of a `.glb`, rendered in Blender (Cycles). Standard library only, no venv; Blender by `$KICAD_RENDER_BLENDER` or the PATH, never fetched.

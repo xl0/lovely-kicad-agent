@@ -7,8 +7,11 @@ Without KiCad, 2 s: values, part numbers and volts read from text; every check o
 check must be right or silent); `kr pins` on made-up pin tables. --demo: `kr read` on copies of KiCad's demos in a KiCad without a window,
 its pins and nets against the netlist that kicad-cli writes, an unsaved edit that it must see, and what the checks say of these demos: they are no
 test boards, so each fault told there was looked at by hand (FOUND). A new one is either true and goes in the list, or a false alarm.
+--joins N FILE.json...: how well nets that are joined by mistake are found, on designs that --keep left (or `kr read --json`): what is told of two nets in one as the
+design is (noise, or a find), then how often a line names the net when two are joined, N times at random, N times two that meet at a part. --misses shows those not found.
 """
 import argparse
+import collections
 import copy
 import glob
 import importlib.util
@@ -17,6 +20,7 @@ import math
 import contextlib
 import io
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -157,6 +161,24 @@ CASES = {
     'soft start is no enable': ('held', 'odd', None, ['U1 REG | 1:SS:input=/ss 2:VIN:power_input=+5V', 'C1 10n | 1=/ss 2=GND']),
     'gate that floats in reset': ('held', 'odd', ['Q1 FET | 1:G=/g 2:S=GND 3:D=/d', 'U1 MCU | 1:PA1:bidirectional=/g'], ['Q1 FET | 1:G=/g 2:S=GND 3:D=/d', 'U1 MCU | 1:PA1:bidirectional=/g', 'R1 100k | 1=/g 2=GND']),
     'a signal named after its level is no supply': ('reversed', 'fault', None, ['D1 red | 1:K=/LED_ON_3V3 2:A=+3V3 | lib=Device:LED', 'U1 MCU | 1:PA1:bidirectional=/LED_ON_3V3']),
+    'both ends of a part on one net': ('two_in_one', 'odd', ['R1 10k | 1=/a 2=/a', 'U1 X | 1::input=/a'], ['R1 10k | 1=/a 2=/b', 'U1 X | 1::input=/a']),
+    'a connector or test point with both pins on one net': ('two_in_one', None, None, ['J1 GND | 1=GND 2=GND | lib=C:Conn', 'TP1 t | 1=GND 2=GND']),
+    'a resistor of a pack': ('two_in_one', 'odd', ['RN1 4x33 | 1:R1.1=/a 8:R1.2=/a 2:R2.1=/c 7:R2.2=/d'], ['RN1 4x33 | 1:R1.1=/a 8:R1.2=/b 2:R2.1=/a 7:R2.2=/d']),
+    'drain on source': ('two_in_one', 'odd', ['Q1 FET | 1:G=/g 2:S=/a 3:D=/a'], ['Q1 FET | 1:G=/a 2:S=GND 3:D=/a']),  # gate on drain is a circuit
+    'a regulator\'s input on its output': ('two_in_one', 'odd', ['U1 LDO | 1:IN:power_input=+5V 2:GND=GND 3:OUT:power_output=+5V'], ['U1 LDO | 1:IN:power_input=+5V 2:GND=GND 3:OUT:power_output=+3V3 4:OUT:passive=+3V3']),
+    'two I/O pins of a chip': ('two_in_one', 'odd', ['U1 MCU | 1:PA1:bidirectional=/a 2:PB3:bidirectional=/a', 'U2 X | 1:A:input=/a'], ['U1 MCU | 1:PA1:bidirectional=/a 2:PB3:bidirectional=/b', 'U2 X | 1:A:input=/a 2:B:input=/a']),
+    'both rows of a USB-C socket, outputs side by side': ('two_in_one', None, None, ['J1 USB_C | A6:DP1:bidirectional=/a B6:DP2:bidirectional=/a', 'U1 DRV | 1:OUT1:output=/m 2:OUT2:output=/m', 'M1 x | 1=/m 2=GND']),
+    'the only line with two pins of a chip': ('two_in_one', 'odd', ['U1 FPGA | ' + ' '.join(f'{n}:P{n}=/n{n}' for n in range(1, 11)) + ' 11:P11=/n3'], ['U1 FPGA | ' + ' '.join(f'{n}:P{n}=/n{n}' for n in range(1, 11)) + ' 11:P11=/n3 12:P12=/n4']),
+    'enables of one chip together': ('two_in_one', None, None, ['U1 PMIC | ' + ' '.join(f'{n}:P{n}=/n{n}' for n in range(1, 11)) + ' 11:EN_A:input=/en 12:EN_B:input=/en']),
+    'feedback with another chip': ('two_in_one', 'odd', ['U1 BUCK | 1:FB:input=/x 2:SW:output=/sw', 'U2 MCU | 1:PA1:bidirectional=/x'], ['U1 BUCK | 1:FB:input=/x 2:SW:output=/sw', 'U2 MCU | 1:PA1:bidirectional=/y', 'R1 10k | 1=/x 2=/y']),
+    'an output on ground': ('two_in_one', 'odd', ['U1 X | 1:TXD:output=GND'], ['U1 X | 1:RXD:input=GND 2:CLK:input=GND', 'U2 BUF | 1:A1:bidirectional=GND 2:B1:bidirectional=GND']),
+    'SDA on a supply': ('two_in_one', 'odd', ['U1 X | 1:SDA:open_collector=+3V3 2:VDD:power_input=+3V3', 'C1 1u | 1=+3V3 2=GND'], ['U1 X | 1:SDA:open_collector=/SDA 2:VDD:power_input=+3V3 3:EN:input=+3V3', 'C1 1u | 1=+3V3 2=GND']),
+    'data of two buses': ('two_in_one', 'odd', ['U1 X | 1:SDA:bidirectional=/a', 'U2 Y | 1:MISO:output=/a'], ['U1 X | 1:SDA/MISO:bidirectional=/a', 'U2 Y | 1:MISO:output=/a', 'U3 Z | 1:PG:open_collector=/b', 'U4 Z | 1:EN:input=/b']),
+    'two converters on one supply': ('two_in_one', 'odd', ['U1 BUCK | 1:SW:output=/s1', 'U2 BUCK | 1:SW:output=/s2', 'L1 1u | 1=/s1 2=+3V3', 'L2 1u | 1=/s2 2=+3V3'],
+                                     ['U1 BUCK | 1:SW1:output=/s1 2:SW2:output=/s2', 'U2 BOOST | 1:SW:output=/s3 2:VIN:power_input=+3V3', 'L1 1u | 1=/s1 2=+3V3', 'L2 1u | 1=/s2 2=+3V3', 'L3 1u | 1=+3V3 2=/s3']),
+    'something between an LED and its resistor': ('two_in_one', 'odd', ['D1 red | 1:K=GND 2:A=/n | lib=Device:LED', 'R1 470 | 1=+5V 2=/n', 'C1 1u | 1=/n 2=/x'], ['D1 red | 1:K=GND 2:A=/n | lib=Device:LED', 'R1 470 | 1=+5V 2=/n', 'C1 1u | 1=/m 2=/x']),
+    'two chips at a crystal': ('two_in_one', 'odd', ['Y1 12MHz | 1=/xi 2=/xo', 'U1 X | 1:P1:input=/xi', 'U2 Y | 1:A:input=/xi'], ['Y1 12MHz | 1=/xi 2=/xo', 'U1 X | 1:P1:input=/xi', 'C1 12p | 1=/xi 2=GND']),
+    'a pin named after other volts': ('supply', 'odd', ['J1 HDR | 1:3V3=+5V 2:GND=GND | lib=C:Conn'], ['J1 HDR | 1:3V3=+3V3 2:GND=GND 3:5V=+5V_USB | lib=C:Conn']),
     'TX on TX': ('uart', 'odd', ['U1 X | 1:TXD:output=/a 2:RXD:input=/b', 'U2 Y | 1:TXD:output=/a 2:RXD:input=/b'], ['U1 X | 1:TXD:output=/a 2:RXD:input=/b', 'U2 Y | 1:RXD:input=/a 2:TXD:output=/b']),
 }
 
@@ -1054,10 +1076,58 @@ def demos(names):
                 run(kc, 'stop', '--discard')
 
 
+def joins(times, files, misses):
+    """Of the schematic alone. `blind`: ERC says nothing either, as there are neither two names nor two outputs on the net."""
+    def outputs(on):
+        types = [q['type'] for _, q in on]
+        return types.count('output') + types.count('power_output') > 1
+
+    def lines(d):
+        return {(name, w, text) for level, name, who, text in checks.run(d) if level != 'number' for w in who}
+    checks.library.STOCK = ''  # reading KiCad's libraries takes a second each time and tells nothing of nets
+    total, rows = collections.Counter(), ('two of all nets', 'two at one part')
+    for file in files:
+        with open(file) as f:
+            raw = json.dumps(json.load(f) | {'board': None})
+        d = design.Design(json.loads(raw))
+        before = lines(d)
+        noise = [l for l in before if l[0] == 'two_in_one']
+        print(f'{os.path.basename(file)}: {len(d.nets)} nets, two in one: {len(noise)}' + ''.join(f'\n    {who}: {text}' for _, who, text in noise))
+        nets = {n for n, on in d.nets.items() if len(on) > 1}
+        at_parts = [ends for p in checks.fitted(d) if len(ends := sorted({q['net'] for q in p['pins']} & nets)) > 1]
+        rng = random.Random(1)
+        for how in rows:
+            count = collections.Counter()
+            for _ in range(times):
+                # the name that KiCad keeps: a power symbol's or a global label's, else a label's, else the first made from a pin
+                one, two = sorted(rng.sample(sorted(nets) if how == rows[0] else rng.choice(at_parts), 2), key=lambda n: (n.startswith('Net-('), n.startswith('/'), n))
+                data = json.loads(raw)
+                for p in data['parts'].values():
+                    for q in p['pins']:
+                        q['net'] = one if q['net'] == two else q['net']
+                joined = design.Design(data)
+                found = any(re.search(rf'(?<![\w/]){re.escape(joined.name(one))}(?![\w])', f'{who} {text}') for _, who, text in lines(joined) - before)
+                blind = two.startswith('Net-(') and (outputs(d.nets[one]) or outputs(d.nets[two]) or not outputs(joined.nets[one]))
+                for kind in ('all', 'with a supply or ground' if any(design.is_ground(n) or d.supply(n) for n in (one, two)) else 'signals') + ('blind',) * blind:
+                    count[kind] += 1
+                    count[kind, True] += found
+                if misses and not found:
+                    print('    missed: ' + ' + '.join(f'{n} ({", ".join(f"{r}.{q["num"]} {q["name"]}" for r, q in d.nets[n][:5])})' for n in (one, two)))
+            print(f'  {how}: ' + ', '.join(f'{k} {count[k, True]}/{n}' for k, n in count.items() if isinstance(k, str)), flush=True)
+            total.update({(how, k): n for k, n in count.items()})
+    for how in rows:
+        print(f'{how}, found: ' + ', '.join(f'{k[1]} {100 * total[how, (k[1], True)] / n:.0f} % of {n}' for k, n in total.items() if k[0] == how and isinstance(k[1], str)))
+
+
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--demo', nargs='*', metavar='NAME')
 p.add_argument('--keep', metavar='DIR', help='with --demo: put what read.py gave for each demo there as JSON, to try checks on')
+p.add_argument('--joins', nargs='+', metavar=('N', 'FILE.json'))
+p.add_argument('--misses', action='store_true')
 a = p.parse_args()
+if a.joins:
+    joins(int(a.joins[0]), a.joins[1:], a.misses)
+    sys.exit()
 if a.demo is None:
     reading(), cases(), on_board(), making(), copper(), currents(), carried(), plugging(), screws(), heat(), rails(), sheets(), shared(), outside(), kept(), cut(), accepted(), tables()
 else:

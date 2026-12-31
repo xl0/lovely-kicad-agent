@@ -9,7 +9,7 @@ import math
 import re
 
 from . import geometry, library
-from .design import eng, farads, from_part_number, is_ground, last, natural, ohms, rating
+from .design import eng, farads, from_part_number, is_ground, last, natural, ohms, rating, volts_in
 
 CHECKS = []
 ORDER = re.compile(r'(?<![A-Z0-9])C\d{3,9}(?!\d)')
@@ -277,6 +277,9 @@ def supply_pins(d):
         negative = any((d.volts.get(q['net']) or 0) < 0 for q in p['pins'])
         for q in p['pins']:
             name, who = q['name'].upper(), f'{p["ref"]}.{q["num"]}'
+            says = volts_in(re.sub(r'^V(DD|CC)[A-Z]*_?(?=\d)', '', name)) if p['kind'] in CHIP or plug(p) else None
+            if says and abs(says - d.volts.get(q['net'], says)) > 0.1 * abs(says):
+                yield 'odd', 'supply', who, f'the pin is named {q["name"]} and is on {d.name(q["net"])} ({volts(d.volts[q["net"]])})'
             if GND_PIN.match(name) and (d.volts.get(q['net']) or 0) > 0:
                 yield 'fault', 'supply', who, f'the pin is named {q["name"]} and is on {d.name(q["net"])} ({volts(d.volts[q["net"]])})'
             elif VCC_PIN.match(name) and is_ground(q['net']) and not negative:
@@ -330,6 +333,99 @@ def two_talkers(d):
                     at.setdefault(r, f'{r}.{q["num"]} {q["name"]}')
             if len(at) == 2 and len(on) < 5:
                 yield 'odd', 'uart', d.name(net), f'joins {" and ".join(at.values())}: two {"outputs" if mine == "TX" else "inputs"}, unless one is named from the other side'
+
+
+# What a pin does, by its name; two of these on one net, at two parts, are two nets in one but for those of MEET. APART has its own check
+DOES = {name: what for what, names in {
+    'SDA': 'SDA', 'SCL': 'SCL', 'SCK': 'SCK SCLK SPC BCLK', 'MOSI': 'MOSI SDI', 'MISO': 'MISO SDO', 'CS': 'CS NSS NCS CSN CSB', 'RESET': 'RESET RST NRST RSTN NRESET MR', 'INT': 'INT IRQ ALERT', 'EN': 'EN ENABLE',
+    'PG': 'PG PGOOD', 'TX': 'TX TXD', 'RX': 'RX RXD', 'SWDIO': 'SWDIO', 'SWCLK': 'SWCLK', 'TMS': 'TMS', 'TCK': 'TCK', 'TDI': 'TDI', 'TDO': 'TDO', 'CANH': 'CANH', 'CANL': 'CANL', 'D+': 'D+ DP', 'D-': 'D- DM DN',
+    'MDC': 'MDC', 'MDIO': 'MDIO', 'WS': 'WS LRCK LRCLK', 'CLK': 'CLK CLOCK CLKIN'}.items() for name in names.split()}
+MEET = {frozenset(p.split()) for p in ('CLK SCK', 'EN PG', 'EN RESET', 'PG RESET', 'TX RX', 'TDI TDO', 'INT PG', 'INT RESET', 'SCK TCK', 'MOSI TDI', 'MISO TDO', 'CS TMS', 'SWDIO TMS', 'SWCLK TCK', 'CLK TCK', 'MISO MOSI', 'CLK WS')}
+STRAP = {'EN', 'RESET', 'CS', 'MOSI', 'RX', 'TDI', 'TMS', 'TCK'}  # inputs that are tied to a supply or ground on purpose
+OWN = re.compile(r'^(V?FB\d*|ADJ|COMP\d*|SS\d*|SS/TR|BST\d*|BOOT|CB|SW\d*|LX\d*|PH|RT|I?LI?M\d*|ISET\d*|IREF|RBIAS|REXT|RSET|OVLO|UVLO|VC|VCAP\S*|(XTAL|XIN|XOUT|OSC_?(IN|OUT|\d)|XT[12]|X[12IO])\S*)$')  # pins for the chip's own parts
+PASSIVE = ('passive', 'unspecified', 'free', 'no_connect', '')
+DRIVES = ('output', 'bidirectional', 'tristate', 'open_collector')
+OUTPUT = re.compile(r'^(P?V?OUT|VO|SW|LX|PH)')
+PORT = re.compile(r'^(P[A-K]\d+|P\d+[._]\d+|GPIO_?\d+|IO_?\d+)')
+NO_CHIP = ('R', 'RN', 'RV', 'C', 'L', 'FB', 'F', 'D', 'LED', 'Q', 'Y', 'X', 'T', 'K', 'S', 'SW', 'JP', 'NT', 'BT', 'TP', 'H', 'MH', 'FID')
+
+
+def does(name):
+    """The one thing of DOES that a pin's name says: 'UART1_TXD' -> 'TX'; None if it says none or several uses."""
+    said = [w.strip('#') for w in words(name)]
+    found = {DOES[x] for w in said for x in (w, *re.split(r'[_.]+', re.sub(r'\d+$', '', w))) if x in DOES}
+    return found.pop() if len(said) == 1 and len(found) == 1 else None
+
+
+@check
+def two_in_one(d):
+    """Nets that look like two joined by mistake, which neither ERC nor DRC sees: a line for each with all that speaks for it."""
+    signs = collections.defaultdict(list)
+    pin = lambda q: f'{q["num"]} {q["name"]}'.strip()
+    chip = {p['ref'] for p in fitted(d) if p['kind'] in CHIP or p['kind'] not in NO_CHIP and not plug(p) and any(q['type'] in (*DRIVES, 'input', 'power_input') for q in p['pins'])}
+    for p in fitted(d):
+        ref, at = p['ref'], collections.defaultdict(set)
+        if two(p) and p['pins'][0]['net'] and p['pins'][0]['net'] == p['pins'][1]['net'] and p['pins'][0]['num'] != p['pins'][1]['num'] and not plug(p) and ref not in chip and p['kind'] not in ('TP', 'H', 'MH'):
+            signs[p['pins'][0]['net']].append(f'{ref} {p["value"]} has both ends on it')
+            continue
+        for q in p['pins']:
+            at[q['name'].upper()].add(q['net'])
+        through = [(f'R{n}.1', f'R{n}.2') for n in range(1, 9)]  # the resistors of a pack
+        through += [(a + n, b + n) for a, b in ('DS', 'GS', 'CE', 'BE') for n in ('', '1', '2')] if p['kind'] == 'Q' else [(i, o) for i in ('IN', 'VIN', 'VI') for o in ('OUT', 'VOUT', 'VO')] if ref in chip else []
+        for a, b in through:
+            for net in at.get(a, set()) & at.get(b, set()) - {None}:
+                signs[net].append(f'{ref} {p["value"]} has {a} and {b} on it')
+        if ref in chip:
+            on = collections.defaultdict(list)
+            for q in p['pins']:
+                if q['net'] and not is_ground(q['net']) and not d.supply(q['net']) and q['type'] not in ('no_connect', 'free') and q['name'].upper() != 'NC':
+                    on[q['net']].append(q)
+            twice = [n for n, qs in on.items() if len({q['name'] for q in qs}) > 1 or len(qs) > 1 and len(qs[0]['name']) == 1]
+            for net, qs in on.items():
+                names = {q['name'].upper(): q for q in qs}
+                drives = [q for n, q in names.items() if (q['type'] in DRIVES or q['type'] in PASSIVE and PORT.match(n)) and not OUTPUT.match(n)]
+                alike = all(q['type'] == 'input' for q in qs) and len({re.sub(r'\d+|_[A-Z]$', '', n) for n in names}) == 1  # EN_A and EN_B
+                if (len(drives) > 1 or len(names) > 1 and (any(q['type'] == 'bidirectional' for q in drives) and any(q['type'] == 'input' for q in qs) or any(map(OWN.match, names)))
+                        or twice == [net] and len(on) > 8 and not alike):  # no other of its many lines has two
+                    signs[net].append(f'{ref} has {", ".join(map(pin, qs[:4]))} on it')
+    for net, on in d.nets.items():
+        chips, power = [(r, q) for r, q in on if r in chip], is_ground(net) or d.supply(net)
+        if power:
+            for r, q in on:
+                name, what = q['name'].upper(), does(q['name']) if r in chip or plug(d.parts[r]) else None
+                drives = r in chip and q['type'] in ('output', 'bidirectional') and not (q['type'] == 'bidirectional' and (d.parts[r]['kind'] not in CHIP or re.fullmatch(r'\d?[AB]\d+', name)))  # a side of a buffer that is not used
+                if (is_ground(net) or d.capacitors(net) and not OUTPUT.match(name) and not VCC_PIN.match(name)) and drives or what and what not in STRAP and not (what == 'CLK' and is_ground(net)):
+                    signs[net].append(f'{r}.{pin(q)}, a signal, lies on it')
+            fed, takes = {}, {r for r, q in chips if q['type'] == 'power_input' or VCC_PIN.match(q['name'].upper())}
+            for r, q in on:
+                if d.parts[r]['kind'] == 'L':
+                    fed |= {u: f'{u} through {r}' for u, k in d.nets.get(d.other(r, net), []) if u in chip and SWITCH.match(k['name'].upper())}
+                elif r in chip and (q['type'] == 'power_output' or re.match(r'^(P?V?OUT\d*|VO)$', q['name'].upper())):
+                    fed.setdefault(r, f'{r}.{pin(q)}')
+            if len(fed := [t for r, t in fed.items() if r not in takes]) > 1:
+                signs[net].append(f'it is fed by {" and by ".join(fed)}')
+            continue
+        at = collections.defaultdict(dict)
+        for r, q in on:
+            if (r in chip or plug(d.parts[r])) and (what := does(q['name'])):
+                at[what].setdefault(r, f'{r}.{pin(q)}')
+        for i, (a, x) in enumerate(at.items()):
+            for b, y in list(at.items())[i + 1:]:
+                if set(x) != set(y) and frozenset((a, b)) not in MEET and not {(a, b), (b, a)} & set(APART):
+                    signs[net].append(f'it joins {next(iter(x.values()))} with {next(iter(y.values()))}')
+        for r, q in chips:
+            others = [f'{o}.{pin(k)}' for o, k in chips if o != r and k['type'] not in PASSIVE and not (q['name'].upper().startswith(('X', 'OSC')) and 'CL' in k['name'].upper())]
+            if OWN.match(q['name'].upper()) and others:
+                signs[net].append(f'{r}.{pin(q)}, a pin for the chip\'s own parts, is with {", ".join(others[:3])}')
+        refs = list(dict.fromkeys(r for r, _ in on))
+        kinds = {d.parts[r]['kind'] for r in refs}
+        if (led := next((r for r in refs if is_led(d.parts[r]) and two(d.parts[r])), None)) and 'R' in kinds and len(refs) > 2:
+            signs[net].append(f'more than {led} and its resistor is on it: {" ".join(r for r in refs if r != led)[:60]}')
+        crystal = next((r for r in refs if d.parts[r]['kind'] in ('Y', 'X') and two(d.parts[r])), None)
+        if crystal and len(more := [r for r in refs if d.parts[r]['kind'] not in ('C', 'R', 'TP') and r != crystal]) > 1:
+            signs[net].append(f'at the crystal {crystal} are {" ".join(more[:4])}')
+    for net, some in signs.items():
+        yield 'odd', 'two_in_one', d.name(net), 'two nets joined by mistake? ' + '; '.join(some[:4]) + (f'; and {len(some) - 4} more signs' if len(some) > 4 else '') + '. Follow its wires and labels'
 
 
 def pulls(d, net):

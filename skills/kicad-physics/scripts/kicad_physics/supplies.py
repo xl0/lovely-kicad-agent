@@ -163,13 +163,20 @@ class Netlist:
                 spread([b])
         return feeds, {b: [(feeds[a][0] + [ref, b], feeds[a][1], f'behind {ref}') for ref, a, c in passing if c == b and a in feeds and ref not in feeds[b][0] and b not in feeds[a][0]] for b in feeds}
 
+    def origin(self):
+        """What the draft says of its source where that is the schematic (netlist.py)"""
+        if 'missing' not in self.d:
+            return []
+        lacks = self.d['missing']
+        return [f'# From the schematic: the board lacks {len(lacks)} of its parts ({", ".join(lacks[:8])}{" ..." if len(lacks) > 8 else ""}).' if lacks else '# From the schematic, there is no board yet: a supply that neither its name nor its pins tell is not here.', '']
+
     def draft(self):
         """The text of a first PROJECT.power.toml: valid, every ampere open"""
         (feeds, others), found = self.sources(), self.looks()
         q = lambda s: json.dumps(s, ensure_ascii=False)
         out = ['# What carries current on this board, for `kp power`. A first draft from the netlist: check each source, ask the person for each "?".',
                '# Amps: 0.6, "15 A", or with the peak "15 A, 31 A for 200 ms". Volts: from the net\'s name unless given.', '',
-               '[limits]          # those of kp unless you say otherwise', '# drop = "3 %"', '# rise = 10       # K, all the time', '# pulse = 100     # K, in a peak', '# alone = 1       # A, through one via with nothing beside it', '']
+               *self.origin(), '[limits]          # those of kp unless you say otherwise', '# drop = "3 %"', '# rise = 10       # K, all the time', '# pulse = 100     # K, in a peak', '# alone = 1       # A, through one via with nothing beside it', '']
         named, open_ = set(), []
         driven = {way[0] for way, *_ in feeds.values() if len(way) > 1 and re.match(r'L\d', way[1])}      # a converter's switching node
         for net in list(feeds) + [n for n in found if n not in feeds and n not in driven]:

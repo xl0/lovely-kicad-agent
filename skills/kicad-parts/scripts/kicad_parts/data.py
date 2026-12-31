@@ -156,6 +156,7 @@ class Parts:
     def __init__(self):
         self.db = index()
         self.db.row_factory = sqlite3.Row
+        self.today = {}    # {number: stock} of those whose page was asked
 
     def get(self, lcsc):
         return self.db.execute('select * from parts where lcsc = ?', (lcsc,)).fetchone()
