@@ -1,7 +1,7 @@
 """Pictures of the open documents, unsaved edits included.
 
 KiCad draws them itself where it can: `view`, and in `look` what the person's window can show, in their layers and colours. The rest
-(another sheet, chosen layers, the back, a KiCad without a window) is its PDF plot, cut to the area by pdftoppm (poppler)."""
+(another sheet, chosen layers, the back, a KiCad without a window) is its PDF plot, cut to the area by pdftoppm (poppler), also beyond the drawing sheet (`framed`)."""
 import contextlib
 import glob
 import hashlib
@@ -16,7 +16,7 @@ import time
 import zlib
 
 from kipy.board_jobs import PlotSettings
-from kipy.board_types import ArcTrack, Track, Via
+from kipy.board_types import ArcTrack, FootprintInstance, Track, Via, Zone
 from kipy.geometry import Box2
 from kipy.proto.board.board_jobs_pb2 import PlotDrillMarks
 from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
@@ -24,7 +24,7 @@ from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
 from .board import around, layer_name
 from .calllog import timed
 from .children import how, start
-from .schematic import mm, sheet_key, vec
+from .schematic import mm, page_size, sheet_key, vec
 from .session import PREFIX, Problem
 
 SIDES = {'front': ['F.Cu', 'F.Mask', 'F.SilkS', 'F.CrtYd', 'Edge.Cuts'], 'back': ['B.Cu', 'B.Mask', 'B.SilkS', 'B.CrtYd', 'Edge.Cuts']}
@@ -53,6 +53,16 @@ def board_area(board, targets):
             boxes += [(*mm(e), *mm(e)) for i in r['items'] if isinstance(i, (Track, ArcTrack)) for e in (i.start, i.end)]
             boxes += [(*mm(i.position), *mm(i.position)) for i in r['items'] if isinstance(i, Via)]
     return widened(boxes, 3)
+
+
+def all_of(board, layers):
+    """Around the outline and all that is drawn on these layers, also beside the board and beyond the drawing sheet. None: nothing is"""
+    api = board.api
+    items = [i for some in (api.get_footprints(), api.get_vias(), api.get_tracks(), api.get_zones(), api.get_shapes(), api.get_text(), api.get_dimensions()) for i in some
+             if isinstance(i, (FootprintInstance, Via)) or not layers.isdisjoint(i.layers if isinstance(i, Zone) else [i.layer])]
+    boxes = [(*mm(b.pos), *mm(b.pos + b.size)) for b in api.get_item_bounding_box(items) if b] if items else []
+    outline = board.outline()
+    return widened([outline] * bool(outline) + boxes, 2) if outline or boxes else None
 
 
 def sheet_area(schematic, targets, sheet):
@@ -108,8 +118,9 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     marked = document.left_markers()  # KiCad would draw them: the plot does not
     if document.name == 'board':
         what = 'board'
-        area = area or (board_area(document, targets) if targets else widened([document.outline()], 2) if document.outline() else None)
         drawn = window and not layers and side == 'front' and not marked
+        layers = layers or SIDES[side]
+        area = area or (board_area(document, targets) if targets else all_of(document, set(document.api.get_visible_layers()) if drawn else set(map(document.layer, layers))))
     else:
         if targets and not area:
             area, sheet = sheet_area(document, targets, document.sheet(sheet) if sheet else None)
@@ -118,6 +129,11 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
         sheet = document.sheet(sheet) if isinstance(sheet, (str, int)) else sheet or next((s for s in sheets if sheet_key(s) == shown), sheets[0])
         what = f'sheet {sheet.name!r}'
         drawn = window and sheet_key(sheet) == shown and not marked
+        if not area:
+            scope = document.api.for_sheet(sheet)
+            whole = 0, 0, *page_size(scope)
+            boxes = [(p.x_nm / 1e6, p.y_nm / 1e6, (p.x_nm + s.x_nm) / 1e6, (p.y_nm + s.y_nm) / 1e6) for b in scope.get_item_bounds() for p, s in [(b.full.position, b.full.size)]]
+            area = widened([whole, *boxes], 2) if around([whole, *boxes]) != whole else None  # None: the page
     if drawn:
         box = Box2.from_pos_size(vec(area[:2]), vec((area[2] - area[0], area[3] - area[1]))) if area else None
         layers_shown = ', the layers the person has visible' if document.name == 'board' else ''
@@ -129,7 +145,6 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     with tempfile.TemporaryDirectory() as tmp:
         pdf = f'{tmp}/plot.pdf'
         if document.name == 'board':
-            layers = layers or SIDES[side]
             settings = PlotSettings()
             settings.layers = [document.layer(l) for l in layers]
             settings.scale = 1
@@ -147,10 +162,7 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
             what += " (a plot, as the markers of the rule check are in the person's editor)"
         if not os.path.exists(pdf):
             raise Problem(f'KiCad exported nothing: {result.proto.message}')
-        asked = area
         area, scale = cut(pdf, area, width, out)
-        if asked and tuple(asked) != area:
-            what += f" (cut at the page's edge; asked for {','.join(f'{v:g}' for v in asked)})"
     return out, area, scale, what
 
 
@@ -237,33 +249,45 @@ def target(document, out):
 
 
 def cut(pdf, area, width, out):
-    """Makes the area (mm; None: all) of a plot at 1:1 a PNG, `width` pixels on its longer side. Returns that area, no more than the page,
-    and the pixels per mm."""
-    size = page(pdf)
-    area = area or (0, 0, *size)
-    area = max(area[0], 0), max(area[1], 0), min(area[2], size[0]), min(area[3], size[1])
-    w, h = area[2] - area[0], area[3] - area[1]
-    if w <= 0 or h <= 0:
-        raise Problem('that is outside the page')
+    """Makes the area (mm; None: the page) of a plot at 1:1 a PNG, `width` pixels on its longer side. Returns that area and the pixels per mm."""
+    area = area or (0, 0, *page(pdf))
+    w, h = framed(pdf, area)
     scale = min(width / w, width / h)
-    subprocess.run(['pdftoppm', '-png', '-singlefile', '-r', f'{scale * 25.4:.4f}', '-x', str(round(area[0] * scale)), '-y',
-                    str(round(area[1] * scale)), '-W', str(round(w * scale)), '-H', str(round(h * scale)), pdf, out[:-4]], check=True)
+    subprocess.run(['pdftoppm', '-png', '-singlefile', *raster(w, h, scale), pdf, out[:-4]], check=True)
     return area, scale
+
+
+def raster(w, h, scale):
+    return ['-r', f'{scale * 25.4:.4f}', '-x', '0', '-y', '0', '-W', str(round(w * scale)), '-H', str(round(h * scale))]
+
+
+def framed(pdf, area):
+    """Makes the area (mm) the page of a plot at 1:1, and returns its width and height. KiCad writes all that it draws, also what lies beyond the drawing sheet,
+    but a page shows its MediaBox only. So the page is put at the file's end once more, with another: the way PDF has for a change."""
+    x1, y1, x2, y2 = area
+    if x2 <= x1 or y2 <= y1:
+        raise Problem(f'the area {",".join(f"{v:g}" for v in area)} is empty: x1,y1,x2,y2, the upper left corner first')
+    k = 72 / 25.4
+    with open(pdf, 'rb+') as f:
+        text = f.read()
+        number, start, height, end = re.search(rb'\n(\d+) 0 obj\n(<<\n/Type /Page\n(?:(?!endobj).)*?/MediaBox )\[0 0 \S+ (\S+)\](.*?endobj\n)', text, re.S).groups()
+        size, before = re.search(rb'trailer\n<< (.*?) >>\nstartxref\n(\d+)\n%%EOF\s*$', text, re.S).groups()
+        top = float(height)  # y goes up there
+        added = b'%s 0 obj\n%s[%.3f %.3f %.3f %.3f]%s' % (number, start, x1 * k, top - y2 * k, x2 * k, top - y1 * k, end)
+        f.write(added + b'xref\n%s 1\n%010d 00000 n \ntrailer\n<< %s /Prev %s >>\nstartxref\n%d\n%%%%EOF\n' % (number, len(text), size, before, len(text) + len(added)))
+    return x2 - x1, y2 - y1
 
 
 def side_by_side(pdfs, area, width, out):
     """The same area of plots at 1:1 as one PNG, the first left of or above the second, whichever shows more, no longer than `width` pixels. Returns the
     area, the pixels per mm, and whether they are beside each other"""
-    size = page(pdfs[0])
-    area = max(area[0], 0), max(area[1], 0), min(area[2], size[0]), min(area[3], size[1])
-    w, h, gap = area[2] - area[0], area[3] - area[1], 12
-    if w <= 0 or h <= 0:
-        raise Problem('that is outside the page')
+    for pdf in pdfs:
+        w, h = framed(pdf, area)
+    gap = 12
     beside, above = min((width - gap) / 2 / w, width / h), min(width / w, (width - gap) / 2 / h)
     scale, pictures = max(beside, above), []
     for pdf in pdfs:
-        raw = subprocess.run(['pdftoppm', '-singlefile', '-r', f'{scale * 25.4:.4f}', '-x', str(round(area[0] * scale)), '-y', str(round(area[1] * scale)),
-                              '-W', str(round(w * scale)), '-H', str(round(h * scale)), pdf], check=True, capture_output=True).stdout
+        raw = subprocess.run(['pdftoppm', '-singlefile', *raster(w, h, scale), pdf], check=True, capture_output=True).stdout
         _, sizes, _, pixels = raw.split(b'\n', 3)  # P6
         n, rows = map(int, sizes.split())
         pictures.append([pixels[3 * n * k:3 * n * (k + 1)] for k in range(rows)])

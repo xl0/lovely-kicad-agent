@@ -57,6 +57,7 @@ Without `clean` it is done and told with a `!`. With it nothing goes to KiCad, t
 
 What is meant to be so: `allow=['U5', 'GND', 'U3.4', 'overlap']`, by what is in the way (`*` too) or the kind of reason; it is still told. Not to get an edit through.
 A part that you move is judged though it stood just so before; of pads that you only name it is told (`! already so before this`).
+`pcb.first` reads the board once for all its places: 60 of them take some 10 s on a board with 800 parts and 12,000 tracks.
 One change, one block: move, vias and tracks together. If the second block of a script is refused, the first stays, and it says so.
 `kc drc` when the job is done finds the rest: what is not joined, lengths, pairs, creepage, mask, silkscreen, custom rules for pads only (they are judged as tracks).
 Zones are filled anew round all of it. A rule that KiCad can't tell the place of is taken to hold everywhere, and named.
@@ -149,7 +150,8 @@ which is written with the board: a change marks it unsaved. `e.track` and `e.via
     pcb.stackup()                           # a line for each copper layer and dielectric, top to bottom
     pcb.stackup([0.21, 1.02, 0.21], er=4.5) # the dielectrics' thicknesses: 1.6 mm of four layers; the copper layers are enabled to match
 
-A pattern holds for a net's whole name, as a regular expression or with `*` and `?`. A net that is renamed or moves to another sheet may
+A pattern holds for a net's whole name with its sheet (`/CPU/D1`), as KiCad takes it: with `*` and `?`, all else as it stands (`/D*_P`), or as a regular expression
+(`/D[1-8]_.*`, not `/D[1-8]_*`; no braces), or a bus (`/D[1..8]`). One that holds for no net of the board is set all the same, and told with a `!`. A net that is renamed or moves to another sheet may
 fall out of it: edits and `kc sync` say `net class lost`. `kc rename` adds the pattern of the old name for the new one, if it is literally the
 name; wildcards it leaves. Classes that the schematic gives by a directive label are in neither list:
 `pcb.api.get_netclass_for_nets(pcb.api.get_nets())` says what applies to each net after all of it (`constituents[0]`, the class that won).

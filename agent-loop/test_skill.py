@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 
 import bed as beds
 
@@ -741,6 +742,11 @@ made = pcb.net_class('CLOCK', track=0.3, pair=(0.2, 0.15), nets=['/DATA-RB7'])
 print('made', made['track'], made['pair'], made['nets'], made['clearance'])
 net = next(n for n in pcb.api.get_nets() if n.name == '/DATA-RB7')
 print('applies', pcb.api.get_netclass_for_nets(net)['/DATA-RB7'].track_width)
+for pattern in '/DATA-RB[5-8]', '/DATA-RB?', '/[A-D]*-RB?', 'DATA-RB?', '/DATA-RB7{1}':
+    print('pattern', pattern)
+    kept = pcb.net_class('CLOCK', nets=pattern)['nets'][-1]
+    print('kept', kept)
+    pcb.net_class('', nets=kept)
 pcb.net_class('', nets='/DATA-RB7')
 print('taken', pcb.net_classes()['CLOCK']['nets'])
 pcb.net_class('POWER', track=was)
@@ -904,6 +910,19 @@ def turns(run):
     run.says('the same circuit', run.kc('circuit', '--compare', f'{run.out}/circuit.json'), 'the same circuit: ')
 
 
+def beyond_the_page(run):
+    """What lies beside the drawing sheet, on the board and on a sheet, is in the pictures"""
+    r = run.kc('py', stdin="print('was', *pcb.part('C6').at)\nwith pcb.edit('Beside the page') as e: e.move('C6', to=(-40, 60))\nwith sch.edit('Beside the page', sheet=1) as e: e.place('Device:R', at=(-50.8, 50.8), ref='R99', value='1K')")
+    was = ', '.join(re.search(r'was (\S+) (\S+)', r).groups())
+    for what, *arguments in (('a part', 'C6'), ('what is on the layers asked for', '--layers', 'F.Cu,Edge.Cuts', '--area=-45,55,-35,70'), ('all of the board', '--all'), ('all of the back', '--all', '--side', 'back'),
+                             ('a part on a sheet', '--sch', 'R99'), ('all of a sheet', '--sch', '--all', '--sheet', '1')):
+        r = run.kc('look', *arguments, '--width', '500', '-o', f'{run.out}/beyond.png')
+        (x1, x2, y1, y2), scale = map(float, re.search(r'x (\S+)\.\.(\S+), y (\S+)\.\.(\S+) mm', r).groups()), float(re.search(r'([\d.]+) pixels per mm', r)[1])
+        x, y = (-50.8, 50.8) if '--sch' in arguments else (-40, 62.5)  # the middle of the part
+        run.check(f'beyond the page: {what}', x1 < x < x2 and y1 < y < y2 and colours(f'{run.out}/beyond.png', *(round(v * scale) for v in (x - 4 - x1, y - 4 - y1, x + 4 - x1, y + 4 - y1))) > 1, r)
+    run.kc('py', stdin="with sch.edit('Out', sheet=1) as e: e.remove('R99')\nwith pcb.edit('Back') as e: e.move('C6', to=(" + was + "))")
+
+
 def steps(run, step):
     """What both kinds of KiCad do. `step(name, editor, function)` is one undo step in that editor."""
     kc, says = run.kc, run.says
@@ -915,8 +934,8 @@ def steps(run, step):
     says('unknown name', kc('describe', 'U99', code=1), 'no part U99')
     says('unknown symbol', kc('describe', 'Device:Lde', code=1), "no symbol 'Device:Lde'")
     says('library by glob', kc('lib', 'Device:LED_R*'), 'Device:LED_RGB\n')
-    says('a picture cut at the page says so', kc('look', '--layers', 'F.Cu', '--area', '185,25,335,175', '-o', f'{run.out}/cut.png'),
-         "cut at the page's edge; asked for 185,25,335,175", 'x 185.00..297.00')
+    says('an area that reaches beyond the page is shown as asked', kc('look', '--layers', 'F.Cu', '--area', '185,25,335,175', '-o', f'{run.out}/wide.png'), 'x 185.00..335.00, y 25.00..175.00 mm')
+    beyond_the_page(run)
     r = kc('look', '--3d', 'U1', '--side', 'bottom', '-o', f'{run.out}/3d.png')
     run.check('a 3D picture of the open board', 'board in 3D, from the bottom, around U1' in r
               and int.from_bytes(open(f'{run.out}/3d.png', 'rb').read(20)[16:], 'big') > 1500, r)
@@ -1540,6 +1559,30 @@ def pictures(told):
     return [f for f in re.findall(r'^/.*\.png$', told, re.M) if os.path.getsize(f)]
 
 
+def colours(path, x1, y1, x2, y2):
+    """How many colours a PNG has between these pixels"""
+    with open(path, 'rb') as f:
+        data, at, packed = f.read(), 8, b''
+    while at < len(data):
+        n, kind = int.from_bytes(data[at:at + 4], 'big'), data[at + 4:at + 8]
+        if kind == b'IHDR':
+            width, height, _, coloured = int.from_bytes(data[at + 8:at + 12], 'big'), int.from_bytes(data[at + 12:at + 16], 'big'), data[at + 16], data[at + 17]
+        packed += data[at + 8:at + 8 + n] if kind == b'IDAT' else b''
+        at += n + 12
+    raw, size = zlib.decompress(packed), {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[coloured]
+    long, above, found = width * size, bytes(width * size), set()
+    for y in range(min(y2, height)):
+        how, line = raw[y * (long + 1)], bytearray(raw[y * (long + 1) + 1:(y + 1) * (long + 1)])
+        for i in range(long) if how else ():
+            a, b, c = line[i - size] if i >= size else 0, above[i], above[i - size] if i >= size else 0
+            p = a + b - c
+            line[i] = line[i] + (0, a, b, (a + b) // 2, min((abs(p - v), k, v) for k, v in enumerate((a, b, c)))[2])[how] & 255
+        above = line
+        if y >= max(0, y1):
+            found |= {bytes(line[x * size:(x + 1) * size]) for x in range(max(0, x1), min(x2, width))}
+    return len(found)
+
+
 def with_text(path, wanted):
     try:
         return wanted in open(path).read().replace('\0', ' ')
@@ -1764,6 +1807,50 @@ for e, at in pcb.first('Nowhere', (81.71, 74.47), (82.2, 74.47)):
     e.move('C503', to=at)
 print('never reached')
 '''
+# What `first` says of each place is what a block of its own says, though the board is read once; pads are asked once for a group of them
+ONCE = '''
+import collections, contextlib, io
+from kipy.board import Board
+from kicad_agent import board
+said, asked, judge = [], collections.Counter(), board.BoardEdit._refuse
+def judged(self):
+    self.against.append(board.Reason('never', set(), 'never'))  # none is to be done
+    try: judge(self)
+    finally: said.append(([r.text for r in self.against], [str(c) for c in self.changes if 'option ' not in str(c) and '  not ' not in str(c)]))
+def count(name):
+    does = getattr(Board, name)
+    def counted(self, *a, **o):
+        asked[name] += 1
+        return does(self, *a, **o)
+    setattr(Board, name, counted)
+board.BoardEdit._refuse = judged
+for name in 'get_tracks', 'get_vias', 'get_footprints', 'get_connected_items': count(name)
+at = {r: pcb.part(r).at for r in ('C503', 'C101', 'C102')}
+def does(e, option):
+    kind, ref, dx, dy = option
+    if kind == 'via': e.track(f'{ref}.1', e.via((at[ref][0] + dx, at[ref][1] + dy), net=e._pad(f'{ref}.1').net))
+    elif kind == 'remove': e.remove(ref, stubs=True)
+    elif kind == 'keepout': e.zone(None, 'F.Cu', [(100, 60), (104, 60), (104, 64), (100, 64)], keepout='tracks footprints')
+    else:
+        e.move(ref, by=(dx, dy), stubs=kind == 'stubs')
+        if kind == 'flip': e.flip(ref)
+options = [('move', 'C503', -3, 0), ('move', 'C503', 0.1 , 0.4), ('via', 'C101', 1, 1), ('via', 'C101', -1, 0.5), ('move', 'C102', 2, 0), ('stubs', 'C102', 1, 1), ('stubs', 'C102', 0, 1), ('flip', 'C503', 0, 1),
+           ('remove', 'C101', 0, 0), ('move', 'C101', 0.5, 0), ('keepout', '', 0, 0), ('move', 'C503', -3, 0), ('via', 'C503', 1, 0)]
+with contextlib.redirect_stdout(io.StringIO()):
+    with contextlib.suppress(Problem):
+        for e, option in pcb.first('Together', *options): does(e, option)
+    together, reads = said[:], dict(asked)
+    said.clear()
+    for option in options:
+        with contextlib.suppress(Problem), pcb.edit('Alone', clean=True) as e: does(e, option)
+for option, a, b in zip(options, together, said):
+    if a != b: print('OTHERWISE', option, a, b)
+print('the same', len(together) == len(options) and together == said, 'reasons', sum(len(r) for r, _ in said), 'reads', all(reads[k] < len(options) for k in ('get_tracks', 'get_vias', 'get_footprints')), reads)
+asked.clear()
+with pcb.edit('Loose') as e: e.remove_loose(dry=True)
+pads = sum(bool(q.net) for p in pcb.parts() for q in p.pads)
+print('groups', 0 < asked['get_connected_items'] < pads / 10, asked['get_connected_items'], 'of', pads)
+'''
 VIA_NARROWER = '''
 x1, y1, x2, y2 = pcb.outline()
 with pcb.edit('A narrower board') as e: e.outline((x1, y1), (x2 - 1.5, y2), replace=True)
@@ -1786,6 +1873,9 @@ def six_layers(out):
         run.says('the first clean one of several places', r, 'option 2 of 3: ', 'the second True')
         run.says('a part that is put where it stands is judged, too', r, 'there True', "NOTHING DONE for 'Stays where it is', ")
         run.says('a loop that was left does nothing and says so', r, 'the loop was left at option 1 of 1: NOTHING DONE', 'still there True', 'as before True')
+        r = run.kc('py', stdin=ONCE)
+        run.says('many places are judged as each by itself, the board read once', r, 'the same True', 'reads True')
+        run.says('what seems loose is tried with one request for each group of pads', r, 'groups True')
         r = run.kc('py', stdin=VIA_GROUND)
         run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.23,73.93 (the net of C503.2), 0.62 mm from C503.2; on the zone of', '+ track GND B.Cu', ', in place of the one laid before', '\n1 track from C503.2')
         run.check('and nothing to warn of', '!' not in r, r)
@@ -2161,7 +2251,11 @@ def headless(out):
         variants(run)
         run.kc('py', stdin="with sch.edit('R1', sheet=1) as e: e.set('R1', value='10K')")  # only the variant differs now
         seen = pictures(plain + '\n' + run.kc('look', '--sch', 'R1'))
-        run.says('net classes and limits by a line each', run.kc('py', stdin=SETUP), 'class 0.6', "made 0.3 (0.2, 0.15) ['/DATA-RB7'] None",
+        r = run.kc('py', stdin=SETUP)
+        no_net = "board: ! net class CLOCK: no net on the board for "
+        run.says('a net class pattern that no net has is set, and told with what may be meant', r, f"pattern /DATA-RB[5-8]\nkept /DATA-RB[5-8]\npattern /DATA-RB?\nkept /DATA-RB?\npattern /[A-D]*-RB?\n{no_net}'/[A-D]*-RB?' ('/[A-D].*-RB.' holds for 2). ",
+                 f"{no_net}'DATA-RB?' ('*/DATA-RB?' holds for ", f"{no_net}'/DATA-RB7{{1}}' (a bus to KiCad: '1'). A pattern is for the whole name")
+        run.says('net classes and limits by a line each', r, 'class 0.6', "made 0.3 (0.2, 0.15) ['/DATA-RB7'] None",
                  'applies 300000', 'taken []', 'limits 0.15 0.3')
         run.says('own footprints: saved, changed from a stock one', run.kc('py', stdin=FOOT), 'drills [1200000, 1200000]')  # not in a bed: a footprint library added to a table there leaves the board's libraries "not enabled"
         run.says('and listed', run.kc('lib', '--footprints', 'mine:*'), 'mine:R_DRILL_1.2', 'mine:HOLE')

@@ -780,7 +780,8 @@ int route( Net& n, double pres, bool hard, bool keep = false )
             Spot& spot = spots[p]; if( spot.drilled == id || spot.near == routeId ) continue;
             spot.drilled = id; float cost = pays.at( NL, p ); if( cost >= NEVER ) continue;
             if( tolls ) cost += tolls[flat[p]];
-            for( int L = 0; L < NL; L++ ) if( const Cell t = p + L * NT; L != l && ( layerRoutable[L] || isGoal( t ) ) ) reach( t, g + cost, 8 + l );
+            // A track may be wider than the via that it begins at: then it does not fit wherever that does
+            for( int L = 0; L < NL; L++ ) if( const Cell t = p + L * NT; L != l && ( isGoal( t ) || ( layerRoutable[L] && pays.at( L, p ) < NEVER ) ) ) reach( t, g + cost, 8 + l );
         }
         expanded += count;
         if( home >= 0 ) cs.erase( home ); else for( int k : cs ) for( Cell s : members[k] ) goals[s / 16] = 0;
@@ -1048,6 +1049,7 @@ int main( int argc, char** argv )
         else { cerr << "unknown line in the snapshot: " << line.substr( 0, 80 ) << "\n"; return 2; }
     }
     NX = (int) ( ( X1 - X0 ) / STEP ) + 1; NY = (int) ( ( Y1 - Y0 ) / STEP ) + 1; NXY = NX * NY; NL = layerName.size();
+    for( auto& o : obs ) if( o.q >= (int) keep.size() ) keep.resize( o.q + 1 );   // rules that ask nothing of anybody
     for( auto& k : keep ) k.resize( classes.size(), { NONE, NONE } );
     C = classes.size() - places.size(); BORDER = regions.empty() ? 0 : regions.size();
     for( int c = 0; c < (int) classes.size(); c++ ) { Class& a = classes[c]; a.in.assign( BORDER + 1, c ); a.written = a.wide; a.written.push_back( a.via ); a.written.push_back( a.drill ); }

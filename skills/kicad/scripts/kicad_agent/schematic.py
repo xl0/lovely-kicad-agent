@@ -14,7 +14,7 @@ from kipy.geometry import Vector2
 from kipy.proto.common.types.base_types_pb2 import KIID, ElectricalPinType, PageOrientation, PageSize
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 from kipy.proto.schematic import schematic_types_pb2 as st
-from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, NoConnectMarker, SchematicField,
+from kipy.schematic_types import (BusEntry, GlobalLabel, HierarchicalLabel, Junction, LocalLabel, NoConnectMarker, SchematicField,
                                   SchematicLine, SchematicPin, SchematicSymbolInstance, SchematicText, SheetInstance, SheetPin, SheetSymbol)
 
 from .session import SOCKETS, Busy, Document, Edit, Problem, describe, held
@@ -422,6 +422,14 @@ def sheet_key(sheet):
     return tuple(i.value for i in getattr(sheet.path, 'proto', sheet.path).path)
 
 
+def matches(pattern, name):
+    """Whether a net class's pattern holds for a net, as KiCad does it: for the whole name, as a regular expression or with * and ?"""
+    with contextlib.suppress(re.error):
+        if re.search('^' * (pattern[:1] != '^') + pattern + '$' * (pattern[-1:] != '$'), name):
+            return True
+    return re.fullmatch(re.escape(pattern).replace(r'\*', '.*').replace(r'\?', '.'), name)
+
+
 def net_classes_left(project, before, after):
     """One line for each net that has lost a class as its name changed: patterns go by the name (classes from labels in the
     schematic go along with the net). `before`, `after`: {pin: its net's name}."""
@@ -433,12 +441,6 @@ def net_classes_left(project, before, after):
     if not moves:
         return []
     rules = project.get_net_class_assignments()
-
-    def matches(pattern, name):  # as KiCad does: the whole name, as a regular expression or with * and ?
-        with contextlib.suppress(re.error):
-            if re.fullmatch(pattern, name):
-                return True
-        return re.fullmatch(re.escape(pattern).replace(r'\*', '.*').replace(r'\?', '.'), name)
 
     def classes(name):
         """{class: the pattern that gives it}"""
@@ -543,6 +545,7 @@ class SchematicEdit(Edit):
             self._note()
         self._left = {}  # id of a removed part: (reference, where its pins were, take along what hangs there)
         self._moved = False
+        self._open_ends = set()  # of wires: where they were before a move, and where it takes them
         self._texts = []  # symbols that turned, whose texts KiCad is to place
         self._pairs = []  # [(Pin or label, the same)] for KiCad to join
         self._joined = set()  # where the pins are that get a wire, label, power symbol or another part's pin
@@ -1188,14 +1191,17 @@ class SchematicEdit(Edit):
             self._on(p.sheet)
         if self._left:
             raise Problem(APART)
-        scope, items = self.scope, [getattr(p, 'item', p) for p in things]
-        first = mm(getattr(items[0], 'position', None) or items[0].start)
+        first = mm(getattr(getattr(things[0], 'item', things[0]), 'position', None) or things[0].start)
         if by and all(abs(v / GRID - round(v / GRID)) < 1e-3 for v in (first[0] + by[0], first[1] + by[1])):  # also one that brings it back on the grid
             dx, dy = by
         else:
             (x, y), _ = self._point(by or to)
             dx, dy = (x, y) if by else (x - first[0], y - first[1])
-        d = vec((dx, dy))
+        d, held, scope = vec((dx, dy)), {}, self.scope
+        if wires:
+            things, held = self._carried(things, dx, dy)
+            told_of = [t for t in told_of if getattr(t, 'item', t).id.value not in held]
+        items = [getattr(p, 'item', p) for p in things]
 
         def told(response):
             result = MoveItemsResponse.FromString(response.value)
@@ -1217,7 +1223,51 @@ class SchematicEdit(Edit):
             for f in [s.reference_field, s.value_field, s.footprint_field, s.datasheet_field, s.description_field, *s.user_fields]:
                 f.text.position += d
         self.changes += [f'{p.ref} to {p.at[0]:g},{p.at[1]:g}' if isinstance(p, Part) else f'{describe(p)}, moved by {dx:g},{dy:g}' for p in told_of]
+        self.changes += [f'{describe(w)} is not moved but drawn along: its end at {p[0]:g},{p[1]:g} is on what stays' for w, p in held.values()]
         return told_of[0]
+
+    def _ends(self, parts, own=()):
+        """((points, lines) of what stays, the same of what moves, [junctions that stay]) on the block's sheet. Points: those of pins, labels and the like; lines: wires
+        and buses. own: the ids of what moves"""
+        found, junctions = ((set(), []), (set(), [])), []
+        for i in [*self._scope.get_items(), *(i for s, i in self.created if s is self._scope)]:
+            points, lines = found[i.id.value in own]
+            if i.id.value in self.removed:
+                continue
+            if isinstance(i, SchematicLine):
+                lines += [i] * (i.type in (st.SLT_WIRE, st.SLT_BUS))
+            elif isinstance(i, Junction):
+                junctions += [i] * (i.id.value not in own)
+            elif isinstance(i, SheetSymbol):
+                points.update(mm(p.position) for p in i.pins)
+            elif isinstance(i, BusEntry):
+                points.update((mm(i.position), mm(i.position + i.size)))
+            elif isinstance(i, (LocalLabel, GlobalLabel, HierarchicalLabel, NoConnectMarker)):
+                points.add(mm(i.position))
+        for p in parts:
+            if p.sheet.path.proto == self.sheet.path.proto and p.item.id.value not in self.removed:
+                found[p.item.id.value in own][0].update(q.at for q in p.pins)
+        return *found, junctions
+
+    def _carried(self, things, dx, dy):
+        """(what is to be moved with the junctions on it, but not the wires that would come to lie beyond what they lead to and stays; {id() of such a wire: (it, its
+        end there)}). KiCad draws these along by itself: told to move one, it lays another back over it to that end, and the piece beyond is loose. A junction that
+        is not moved it leads a wire to."""
+        from .circuit import touches
+        stays, moves, junctions = self._ends(self._parts.values(), {getattr(t, 'item', t).id.value for t in things})
+        at = lambda i: (mm(i.start), mm(i.end))
+        on = lambda side, p, but=None: p in side[0] or any(l is not but and touches(p, *at(l)) for l in side[1])
+        ends = open_ends(stays[1] + moves[1], stays[0] | moves[0])
+        self._open_ends |= {(round(x + a, 4), round(y + b, 4)) for x, y in self._open_ends | ends for a, b in ((0, 0), (dx, dy))}
+        held = {}
+        for w in moves[1]:
+            for p, q in at(w), at(w)[::-1]:
+                away = q[0] - p[0], q[1] - p[1]
+                if abs(dx * away[1] - dy * away[0]) < 1e-6 and dx * away[0] + dy * away[1] < 0 and on(stays, p) and not on(stays, q) and on(moves, q, w):
+                    held[w.id.value] = w, p
+        stays[1].extend(w for w, _ in held.values())
+        along = [j for j in junctions if on(moves, mm(j.position)) and not on(stays, mm(j.position))]
+        return [t for t in things if getattr(t, 'item', t).id.value not in held] + along, held
 
     def wires(self, a, b=None):
         """The wires that end at a pin, a label or a point; or, with `b`, those of the way from one to the other. For `remove` and `move`."""
@@ -1236,8 +1286,8 @@ class SchematicEdit(Edit):
         return list(found.values())
 
     def hanging(self, *pins):
-        """What hangs on these pins and serves nothing else: wires up to the next pin or branch, and labels, power symbols, a no-connect. For `remove` and
-        `move`."""
+        """What hangs on these pins and serves nothing else: wires, labels, power symbols, a no-connect: all that the wires reach if there is no other pin and one name at
+        most, else up to the next pin or branch. For `remove` and `move`."""
         return [i for i, *_ in self._hanging([(p, [self._point(p)[0]], False) for p in pins], free=True)]
 
     def turn(self, ref, angle, wires=True, nets=False, at_origin=False):
@@ -1481,6 +1531,7 @@ class SchematicEdit(Edit):
         """What served only pins that are gone, or that are there, with `free`, True or their Part: [(item, the part's reference, take along)] of `places`, the same
         with the points of the pins. From there along wires that touch something else at one place at most, up to the next pin, branch or label
         that others need."""
+        from .circuit import Wiring
         gone = set(self.removed) | ({free.item.id.value} if isinstance(free, Part) else set())
         made = [i for s, i in self.created if s is self.scope]
         items = [i for i in [*self.scope.get_items(), *made] if i.id.value not in gone]
@@ -1494,9 +1545,21 @@ class SchematicEdit(Edit):
                     labels[p.item.id.value] = p.pins[0].at, p.item
                 else:
                     fixed |= {q.at for q in p.pins}
+        found = []
         if free is True:
             fixed -= {p for _, ps, _ in places for p in ps}
-        found = []
+            wiring = Wiring([w[2] for w in wires.values()], fixed | {l[0] for l in labels.values()})
+
+            def names(i):
+                if isinstance(i, NoConnectMarker) or isinstance(i, SchematicSymbolInstance) and i.value_field.text.value == 'PWR_FLAG':
+                    return set()
+                return {(GlobalLabel, i.value_field.text.value) if isinstance(i, SchematicSymbolInstance) else (type(i), i.text.value)}
+            for ref, points, stubs in places:
+                group = set().union(*(wiring.groups[wiring.of[p]] for p in points if p in wiring.of))
+                there = [k for k, l in labels.items() if l[0] in group]
+                if not group & fixed and len(set().union(*(names(labels[k][1]) for k in there))) < 2:  # all that its wires reach, though they branch
+                    found += [(wires.pop(k)[2], ref, stubs) for k in [k for k, w in wires.items() if w[0] in group]]
+                    found += [(labels.pop(k)[1], ref, stubs) for k in there]
 
         def on(p, wire):
             return p in wire[:2] or inside(p, *wire[:2])
@@ -1590,6 +1653,10 @@ class SchematicEdit(Edit):
             self.changes += self._lying(self._scope, self._placed)
         if self._placed or self._asked:
             self.changes += self._alone()
+        if self._moved:
+            stays, _, _ = self._ends(self.document.parts(power=True))
+            for p in sorted(open_ends(stays[1], stays[0]) - self._open_ends):
+                self.changes.append('! the move has left the end of a wire open at {0:g},{1:g}: look, `e.remove(e.wires(({0:g}, {1:g})))` takes it away'.format(*p))
         for key, labels in self.placed_on.items():
             d = self.drawn[key]
             self.changes += [f'{line} (sheet {d.sheet.name!r})' for line in self._lying(d.scope, labels)]
@@ -1694,6 +1761,13 @@ class SchematicEdit(Edit):
                 on(name(other), name(own) + (f' {o.field} {o.text!r}' if o.field else ''), o.other_field.lower())
         return [f'! {who}: ' + '; '.join((f'its {text} on ' if text else 'on ') + ', '.join(whats) for text, whats in sorted(texts.items()))
                 for who, texts in found.items()]
+
+
+def open_ends(lines, points):
+    """The ends of wires, and of buses, at none of the points and on no other line"""
+    from .circuit import Wiring
+    edges = Wiring(lines, points).edges
+    return {p for i in lines for p in (mm(i.start), mm(i.end)) if len(edges[p]) < 2 and p not in points}
 
 
 def a_name(end):

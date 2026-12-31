@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -192,19 +192,20 @@ for p in [subprocess.Popen([sys.executable, '-P', '-c', one, d + '/plans'], stdo
 
 class Small(Project):
     """A board written here. pads: {net: places}; tracks: (layer, start, end, net or None); inner: how many inner layers; side: the pads' layer;
-    planes: {layer: net} of zones over all of the board; chip: nets whose first pad belongs to one part, U1; plug: whose second does to another, U2"""
-    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}, chip=(), plug=()):
+    planes: {layer: net} of zones over all of the board; chip: nets whose first pad belongs to one part, U1; plug: whose second does to another, U2; pad: mm, a side;
+    wide: {net: track width} of a class of its own, with a distance of 0.11 mm for all"""
+    def __init__(self, name, pads, tracks, inner=0, side='F.Cu', planes={}, chip=(), plug=(), pad=1, wide={}):
         self.dir, self.errors = f'{TMP}/{name}', collections.Counter()
         self.pro = f'{self.dir}/{name}.kicad_pro'
         os.makedirs(self.dir)
         number = {n: i + 1 for i, n in enumerate(dict.fromkeys([*pads, *(t[3] for t in tracks if t[3]), *planes.values()]))}
         parts = [f'(footprint "x:P" (layer "{side}") (at {x} {y}) (property "Reference" "{n}{k}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) '
-                 f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at) if not (k == 0 and n in chip or k == 1 and n in plug)]
+                 f'(pad "1" smd rect (at 0 0) (size {pad} {pad}) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}")))' for n, at in pads.items() for k, (x, y) in enumerate(at) if not (k == 0 and n in chip or k == 1 and n in plug)]
         for u, (of, nets) in enumerate(((0, chip), (1, plug)), 1):
             if not nets:
                 continue
             parts.append(f'(footprint "x:U" (layer "{side}") (at 0 0) (property "Reference" "U{u}" (at 0 0) (layer "{side[0]}.Fab")) (attr smd) ' + ' '.join(
-                f'(pad "{k + 1}" smd rect (at {pads[n][of][0]} {pads[n][of][1]}) (size 1 1) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}"))' for k, n in enumerate(nets)) + ')')
+                f'(pad "{k + 1}" smd rect (at {pads[n][of][0]} {pads[n][of][1]}) (size {pad} {pad}) (layers "{side}" "{side[0]}.Mask") (net {number[n]} "{n}"))' for k, n in enumerate(nets)) + ')')
         corner = [(5, 5), (60, 5), (60, 50), (5, 50)]
         lines = [f'(segment (start {a:g} {b:g}) (end {c:g} {d:g}) (width 0.2) (layer "{layer}") (net {number.get(n, 0)}))' for layer, (a, b), (c, d), n in tracks]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corner, corner[1:] + corner[:1])]
@@ -215,7 +216,9 @@ class Small(Project):
             f.write(f'(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6)) (paper "A4") (layers (0 "F.Cu" signal) {copper} (31 "B.Cu" signal) (38 "B.Mask" user) (39 "F.Mask" user)'
                     ' (44 "Edge.Cuts" user) (48 "B.Fab" user) (49 "F.Fab" user)) (setup) (net 0 "") ' + '\n'.join([*(f'(net {i} "{n}")' for n, i in number.items()), *parts, *lines, *edge]) + ')\n')
         with open(self.pro, 'w') as f:
-            json.dump({'net_settings': {'classes': [dict(name='Default', clearance=0.2, track_width=0.2, via_diameter=0.6, via_drill=0.3, priority=2147483647)], 'meta': {'version': 4}},
+            sizes = dict(clearance=0.11, track_width=0.15, via_diameter=0.45, via_drill=0.25) if wide else dict(clearance=0.2, track_width=0.2, via_diameter=0.6, via_drill=0.3)
+            json.dump({'net_settings': {'classes': [dict(name='Default', **sizes, priority=2147483647), *({**sizes, 'name': f'W{n}', 'track_width': w, 'priority': k} for k, (n, w) in enumerate(wide.items()))],
+                                        'netclass_patterns': [dict(netclass=f'W{n}', pattern=n) for n in wide], 'meta': {'version': 4}},
                        'meta': {'filename': f'{name}.kicad_pro', 'version': 3}}, f)
 
 
@@ -454,6 +457,70 @@ def in_the_way():
     check('  but with :tracks vias pass', not code and plan and not plan['open'] and ', 2 vias' in out and 'In1.Cu' not in out.split('by layer:')[1].split('\n')[0], out)
     code, out, *_ = board.route('A', '--keep-off', '6,6,59,49:In1.Cu:vias')
     check('  another word there is refused', code and ':tracks' in out, out)
+    board.kc('stop', '--discard')
+
+
+def not_asked():
+    """Nets that nobody named: a zone cut in two is joined again, and what was open before stays so. Zones fill a --keep-off. Lines too wide for their pads"""
+    # The ring keeps P2 off the zone, and A cuts a corner off the rest of it, with P0
+    ring = [(37.5, 32.5), (42.5, 32.5), (42.5, 37.5), (37.5, 37.5), (37.5, 32.5)]
+    board = Small('cut', {'P': ((8.5, 8.5), (45, 20), (40, 35)), 'A': ((6.2, 14), (14, 6.2))}, [('F.Cu', a, b, None) for a, b in zip(ring, ring[1:])], planes={'F.Cu': 'P'})
+    board.kc('start', '--convert')
+    code, out, plan, d = board.route('A')
+    there = [w for w in laid(board, d) if w[0] == 'P']
+    check('a zone that the new line cuts is joined again', not code and plan and not plan['open'] and there and re.search(r'^also new, where the tracks cut zones apart: P \(', out, re.M), out)
+    check('  what was open of that net before is not laid, but told', plan and plan['nets']['P'] == [1, 1] and 'before is not laid: P (1)' in out and 'WORSE' not in out, out)
+    board.kc('stop', '--discard')
+
+    # P0 hangs on the zone by a mouth in the box, P2 is open
+    pocket = [(20, 17), (10, 17), (10, 23), (20, 23)]
+    board = Small('mouth', {'P': ((15, 20), (45, 20), (40, 35))}, [('F.Cu', a, b, None) for a, b in (*zip(ring, ring[1:]), *zip(pocket, pocket[1:]))], planes={'F.Cu': 'P'})
+    board.kc('start', '--convert')
+    code, out, plan, d = board.route('P', '--keep-off', '18.5,15,23,25', checked=False)
+    check('--keep-off: what a zone joins through the box is joined, so nothing is laid for it', not code and plan and not plan['open'] and not [w for w in laid(board, d) if min(float(w[1]), float(w[3])) < 30], out)
+    board.kc('stop', '--discard')
+
+    # From A0 a way between two tracks 0.8 mm apart: 1.2 mm do not pass, nor half of that
+    cage = [(22, 19.6), (20.8, 19.6), (20.8, 19.2), (19.2, 19.2), (19.2, 20.8), (20.8, 20.8), (20.8, 20.4), (22, 20.4)]
+    board = Small('neck', {'A': ((20, 20), (45, 20))}, [(layer, a, b, None) for layer in ('F.Cu', 'B.Cu') for a, b in zip(cage, cage[1:])], wide={'A': 0.2})
+    board.kc('start', '--convert')
+    code, out, plan, _ = board.route('A', '--width', 'A=1.2')
+    check('--width: no way to a pad, also half as wide: told that a smaller one might do', not code and plan and plan['open'] == 1 and 'no way at all for a line of A: a smaller --width' in out, out)
+    board.kc('stop', '--discard')
+
+
+def fanned():
+    """`kc fanout`: tracks from pin to pin of a net beside each other, wide ones, and what KiCad's check has against a pin"""
+    # Pins 0.5 mm apart, two of a net each, with tracks of 0.4 mm: from pin to pin two such are 0.1 mm from each other, and 0.11 are asked
+    row = [(net, 20 + 0.5 * k) for k, net in enumerate(n for n in ('VA', 'VB', 'VC', 'VD') for _ in range(2))]
+    pins = {n: [(x, y) for y in (20, 25) for m, x in row if m == n] for n in dict(row)}
+    board = Small('fanned', {**{f'{n}': [(40, 10 + 5 * k)] for k, n in enumerate(pins)}, 'S': [(40, 40)]}, [], pad=0.3, wide=dict.fromkeys(pins, 0.4))
+    with open(board.pro.replace('.kicad_pro', '.kicad_pcb')) as f:
+        text = f.read()
+    number = dict((n, i) for i, n in re.findall(r'\(net (\d+) "(\w+)"\)\n', text))
+    of = [(n, at) for n, places in pins.items() for at in places] + [('S', (30, 22))]
+    part = ' '.join(f'(pad "{k + 1}" smd rect (at {x} {y}) (size 0.3 1) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}"))' for k, (n, (x, y)) in enumerate(of))
+    with open(board.pro.replace('.kicad_pro', '.kicad_pcb'), 'w') as f:
+        f.write(text.rstrip()[:-1] + f'(footprint "x:U" (layer "F.Cu") (at 0 0) (property "Reference" "U1" (at 0 0) (layer "F.Fab")) (attr smd) {part}))\n')
+
+    def fanout():
+        code, out = board.kc('fanout', 'U1', '--seconds', '9')
+        d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
+        return out, json.load(open(f'{d}/plan.json')) if d else None, errors(glob.glob(f'{d}/*.kicad_pcb')[0])[0] if d else None
+    board.kc('start', '--convert')
+    out, plan, wrong = fanout()
+    check('fanout: pins joined to the pin beside them, by tracks as wide as the pitch lets: no error', plan and '17 of 17 open pins led out' in out and 'to a pin beside them' in out and not wrong and not plan['errors'], f'{wrong}\n{out}')
+    board.kc('stop', '--discard')
+    # A rule that neither the router nor `Room` can go by
+    with open(board.pro.replace('.kicad_pro', '.kicad_dru'), 'w') as f:
+        f.write('(version 1)\n(rule none (condition "A.NetName == \'S\' && A.Type != \'Pad\'") (constraint assertion "A.Type == \'Pad\'"))\n')
+    board.kc('start')
+    out, plan, wrong = fanout()
+    check('  what KiCad\'s check has something against is taken back, and told with the pin', plan and '16 of 17 open pins led out' in out and not wrong and not plan['errors'] and
+          re.search(r'^NO WAY OUT for 17 \[S\]: what was found is taken back, as KiCad\'s rule check says: .* at \d+', out, re.M), f'{wrong}\n{out}')
+    code, out, plan, _ = board.route('S', checked=False)
+    check('a plan of `kc route` with errors of its own says so at once, and what to do', not code and plan and plan['errors'] and re.search(rf'^plan \d+: .*, {plan["errors"]} ERRORS OF ITS OWN, \d+ s', out, re.M)
+          and re.search(r'^NOT TO BE APPLIED .*--from \d+ .*--keep-off (\d+\.\d+,?){4}', out, re.M) and 'WITH ITS ERRORS' in out, out)
     board.kc('stop', '--discard')
 
 

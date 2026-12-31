@@ -71,6 +71,7 @@
   when it ends, for `kc log`; the other skills load it by path), `schematic.py`, `board.py`,
   `facts.py` (what is told about parts, nets, violations), `look.py`, `pointing.py`, `export.py`, `symbol.py` (`session.symbol`: a box with pins as KiCad's own libraries draw it), `boardsetup.py` (net classes, limits, stackup
   as calls on `pcb`; own footprints, `session.footprint`).
+  `look.framed` gives the page of KiCad's PDF plot another MediaBox: all that KiCad drew beyond the drawing sheet is in the file.
   The 3D picture (`look.render`) is `kicad-cli pcb render` of a saved copy, niced, on half the CPUs, not the API's render job: that one takes
   every CPU in the person's KiCad and stops its window. Its zoom and pivot are reckoned from the board's outline.
   Edits are collected and sent as one request when the block ends (`ApplyEdits`), so no commit stays open. With them goes how the
@@ -80,6 +81,8 @@
   KiCad leads each round all that connects to anything. So before that, `SchematicEdit._lead` draws those itself that are in line and have on their way only what is to be met.
   `circuit.Joined` judges it: the sheet's nets as the block leaves them, where ends of drawn wires join only what the call named, so that the rest can be told. Afterwards
   `_alone` tells what is still loose, and pairs that are not joined though KiCad said so (an older KiCad's router lost such).
+  `SchematicEdit._carried` settles what `move` gives KiCad: junctions with their wires, but no wire that would lie beyond what holds its other end: KiCad lays another back over it, and
+  a piece is left. What is left loose even so is found by comparing the open ends of before and after (`_open_ends`).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc reload` (`session.reload`): with a window it waits for `LIVE_FILES` and has the project's own libraries read again (KiCad sees
   a library's new content by itself, but not a second write within the same second); without one it ends
@@ -139,6 +142,8 @@
   Each place found is asked for its pads' ways out (`Room.shut_in`, some 10 ms: step by step the nearest way to 2 mm beyond the courtyard; a pocket
   without one is searched for a place for a via), lenient where in doubt. Parts that move in a block are followed (`Room.shift`), not read anew.
   A block judges its own objects of parts (`BoardEdit._every`): one that the script read itself takes the place of the block's (`BoardEdit._part`).
+  What a block reads of the board is a `Reading` (`BoardEdit.read`), its `Room` too. `pcb.first` hands it from place to place, with what the last one changed put back as it was
+  read (`Reading.after`), unless KiCad's revision of the board is another. Pads and hulls are kept there only for parts that the block leaves alone (`_as_read`).
   Overlaps of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
@@ -169,6 +174,8 @@
     Not from the start: that costs the others vias where nothing was wrong.
     `bundle.py` (`--bundle`): lines in the same order at both ends of a bus, laid first and side by side; `sideBySide` in `router.cpp`: each line as close as it
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
+    Nets with a zone that nobody named: the router gets them only once their zone is cut (`cut_off`), without the places that were off the zone before (`were_apart`, `cut_only`), and
+    of what it lays each piece goes again that the net holds without (`joins`).
     Equal pieces: KiCad takes any number at one place and no check tells. The router writes necks and last bits to pads once, where a line ends there, and
     nothing its input has; `boardio.once` does the same for what is read and laid, `BoardEdit._each_once` for edits.
     `--seconds` is a budget for all searches (`spent`, `until`): three quarters for the first, each later one half of what is left, KiCad's router the rest; the room for others' vias
@@ -180,8 +187,11 @@
     `mended`: pads that lost their fill, which our grid is too coarse to see, get a via before anything is judged.
     `--spare NET`: the filled copper of the net as it is, as `dear` lines in the snapshot; the router adds that to the price of a cell for all other nets.
     `--keep-off` puts real rule areas on the copy, so that router, KiCad's pairs and meanders and the rule check all go by them; the plan's edits have none.
+    A rule area without `keepout_copper` holds for tracks and vias only (`ban` in `boardio.py`): zones fill it, in the router too.
     `fanout.py` (`kc fanout`): `plan` with other work on the copy. Pins go by numbers of their own, all at once to a ring round the part on another layer; the
     piece up to the first via is kept. Ground pins whose vias give way are led anew in the same search, or all stays as it was.
+    Tracks from pin to pin of a net (`together`) come after the search, which doesn't know of them: narrower where something lies in the way (`join`), or the pin is led out by
+    itself. What KiCad's check finds in the end goes back, pin by pin (`at_fault`).
     `current.py`: PROJECT.power.toml for `kc route`, read by `powerfile.py` of the kicad-physics skill beside this one (nothing is said without either): supplies
     of an ampere or more are spared; those without a zone are laid as wide as their amps want, if half of that is no wider than their smallest pad (the router's
     neck), else told as too thin; the plan's board is left as `after.kicad_pcb` for `kp power --board`.

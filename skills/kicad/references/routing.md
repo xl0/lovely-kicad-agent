@@ -46,7 +46,8 @@ or assertions: the answer names those rules, and the rule check on the copy find
     --prefer F.Cu=h B.Cu=v                # most tracks this way
     --planes In1.Cu,In2.Cu                # no tracks there; `none`: tracks everywhere
     --keep-off 80,50,95,60 10,10,30,20:In2.Cu     # no new tracks or vias in these boxes, or only not on this layer (no via there either: it goes
-                                          # through all; 10,10,30,20:In2.Cu:tracks lets vias pass). The board gets no keep-out zone by it
+                                          # through all; 10,10,30,20:In2.Cu:tracks lets vias pass). The board gets no keep-out zone by it.
+                                          # Zones fill the box as before, so what they join in there stays joined; a line that ends in it stays open
     --spare 12V MOTOR=8                   # filled copper of these nets carries current: a mm of others' track in it costs 4 mm, or as many as you say
 
 No rule check minds a track across a 10 A area. The answer does: `CUTS FILLED COPPER OF SUPPLIES`, with nets, mm and layers. Who of them carries amperes you know from the schematic: name
@@ -118,6 +119,7 @@ over (`stitching`). Where pairs and ground lie already, `--may-move GND` gets ba
 Each pin that is led out has shown a way on to 3 mm outside the part, with all the others there. `on their own layer`: only a track, no via: look whether
 it can go on. `NO WAY OUT` names the pin and what lies beside it. `with --track .. --via ..`: these sizes let more out. `NOT ALLOWED by the rules`: a smaller
 distance would let more out, but takes a net class or a rule: the person decides, and nothing is laid so.
+`what was found is taken back, as KiCad's rule check says`: so that the plan has no errors of its own; that pin is still to be led out, after the rule or the part has changed.
 
 ## A bus from one row of pads to another: `--bundle`
 
@@ -202,6 +204,8 @@ for 8000 tracks, two minutes for 25 000.
   and N, or + and -, only: others, such as `X_H` and `X_L`, are laid as single tracks, and the answer says so.
   `WIDER than the pitch`: with its width and gap it can't leave its pads side by side; a rule area at the part with smaller ones lets it out.
 - A net with a zone is joined by it; it gets a via or a short track only where the zone does not reach.
+- Nets that you did not name lose nothing, but for those of `--may-move`. Where new tracks cut a zone of theirs apart, `also new` names what joins the pieces again. What was open of them
+  before stays open, and is told there: name the net to have it laid.
 - Ground may come last: if the lines you name would close in open pads of a net with a zone, they are laid once more so that those keep
   room for their vias ("keep room"; the search takes its seconds again then), if that leaves fewer lines open all in all. `FOR THAT`:
   what it cost the lines you named. Those vias are not in the plan: lay that net next. `CLOSES IN`: no such way was found; then lay it
@@ -221,6 +225,8 @@ for 8000 tracks, two minutes for 25 000.
 - `run over one another`: two lines along each other on neighbouring copper layers couple through 0.1 mm of laminate as if they lay side by side without a gap, and no rule check
   finds it. Look who they are: a clock over a data line wants another way, two slow ones do not matter. Told from 3 mm on; supplies with a zone are left out.
   `--prefer F.Cu=v B.Cu=h`, neighbours across each other, takes most of it away and costs next to nothing (on one demo 120 mm left of 560); try both ways round.
+- `ERRORS OF ITS OWN`, in the first line: the plan breaks rules. `NOT TO BE APPLIED` says how what lies there is laid elsewhere.
+- `no way at all for a line of X`, with `--width`: too wide for its pads, even as narrow as it gets there. A smaller width, then `kc widen`.
 - `DRC`: what was not there before, in full. Look at the picture too: legal is not yet good.
 - "rules that ... were kept to everywhere": KiCad can't tell where they hold, so nothing was laid nearer anywhere.
 - "rules that the router does not go by": errors by these are to be expected. Look at each: move a part, or lay that line by hand.

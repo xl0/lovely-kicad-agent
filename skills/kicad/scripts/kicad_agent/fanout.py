@@ -16,7 +16,7 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 from .advice import fills
 from .board import layer_name
 from .advice import no_via_between
-from .boardio import FILLED, MM, PAD, TRACK, Rules, distance, inside, once, ratsnest, refill, snapshot
+from .boardio import FILLED, MM, PAD, TRACK, Rules, alike, distance, inside, once, ratsnest, refill, snapshot
 from .facts import names as some, short, violations
 from .room import New, Room
 from .route import BETTER, PASTE, SEEDS, VIA, box_of, copper, judged, keep_off, matching, other_of_pair, picture, power_layers, router, wishes, wrong_in
@@ -79,6 +79,7 @@ class Fan:
         self.window = min(xs) - 1.5, min(ys) - 1.5, max(xs) + 1.5, max(ys) + 1.5
         self.own = 0 if self.part.side == 'front' else len(self.layers) - 1
         self.runs, self.stuck = 0, {}  # pin id: whether there is no way even across the others
+        self.hung = {}  # {id of a pin: (it, the pin beside that a track joins it to, the track)}
 
     def pins(self, wanted):
         """The open pads without copper, and where the line of each goes. wanted: names of nets, or none for all"""
@@ -130,6 +131,21 @@ class Fan:
         self.pads = [p for p in self.pads if p.id not in {p.id for p, _ in out}]
         return out
 
+    def join(self, mates, widths, laid, gone):
+        """Lays the tracks from pin to pin that `together` found, with the first of these widths that fits beside what is laid of the others. Returns those pins that none fits for:
+        the router had not heard of these tracks, and may have put a via there"""
+        room, barred = Room(self.api, [p.item for p in self.board.parts()], gone=gone), []
+        for x in laid:
+            room.add(x)
+        for p, q in mates:
+            tracks = (self.track(p.net, self.own, w, p.at, q.at) for w in widths(p))
+            if t := next((t for t in tracks if not room.objections(New(t, room.copper))), None):
+                room.add(t)
+                self.hung[p.id] = p, q, t
+            else:
+                barred.append(p)
+        return barred
+
     def track(self, net, layer, width, start, end):
         nm, x = lambda q: Vector2.from_xy(round(q[0] * MM), round(q[1] * MM)), Track()
         x.net, x.layer, x.width, x.start, x.end = self.nets[net], self.layers[layer], round(width * MM), nm(start), nm(end)
@@ -155,10 +171,10 @@ class Fan:
     def search(self, pins, rules, how, share, gone=(), kept=()):
         """Leads these pins out, past those that are led out already, which stay (kept). Returns {pin id: its items from the pad on}, with those"""
         numbers = {p.id: PIN + k for k, p in enumerate(self.pads)}
-        text, *_ = snapshot(self.api, STEP, self.planes, set(), self.costs, [], gone=gone, rules=rules, through=self.pads[0].at, window=self.window, as_net=numbers)
+        text, by_net, _ = snapshot(self.api, STEP, self.planes, set(), self.costs, [], gone=gone, rules=rules, through=self.pads[0].at, window=self.window, as_net=numbers)
         rows = [w for w in map(str.split, text.split('\n')) if w and w[0] in ('net', 'layer')]
         cls = {w[3]: w[2] for w in rows if w[0] == 'net'}
-        taking = [*pins, *(p for p in self.pads if p.id in kept)]
+        taking, number = [*pins, *(p for p in self.pads if p.id in kept)], {n: i for i, n in by_net.items()}
         out = [f'net {numbers[p.id]} {cls[p.net.replace(" ", "_")]} pin_{p.number}' for p in self.pads]
         for p in taking:
             i = numbers[p.id]
@@ -167,6 +183,10 @@ class Fan:
             out += [f'term {i} 1 {1 << l} {x:.5f} {y:.5f} 0' for l, (x, y) in (self.ends(p, how) if p.id not in kept else [kept[p.id][1]])]
             if p.id in kept:
                 out.append(f'laid {i} {kept[p.id][0]}')
+        for p, q, t in self.hung.values():  # part of the way of the pin that it hangs on in the end
+            while q.id in self.hung:
+                q = self.hung[q.id][1]
+            out.append(f'obs {numbers.get(q.id) or number[p.net]} {1 << self.own} b t {t.width / MM / 2} 2 {p.at[0]:.5f} {p.at[1]:.5f} {q.at[0]:.5f} {q.at[1]:.5f}')
         self.runs += 1
         seconds, threads = self.a.seconds * share, self.a.threads
         result = router(self.d, self.runs, text + '\n'.join(out) + '\n', [f'seconds={0.7 * seconds:.1f}', f'tidy={0.2 * seconds:.1f}', f'via={VIA * self.via_cost:g}', f'paste={PASTE}', f'better={BETTER}',
@@ -301,6 +321,22 @@ class Fan:
             self.api.create_items(new)
         return moved, lost
 
+    def at_fault(self, laid, before, errors_before):
+        """{pin id: what KiCad's check says} of the fewest pins without whose new copper none of the errors is left that were not there before"""
+        now, of = copper(self.api), collections.defaultdict(set)
+        for i, items in laid.items():
+            for x in items:
+                of[alike(x)].add(i)
+        fresh = [m for key, ms in judged(self.board).items() if key[1] == RuleSeverity.RS_ERROR for m in ms[len(errors_before.get(key, ())):]]
+        by = [(m, pins) for m in fresh if (pins := {p for i in m.items if i.value in now and i.value not in before for p in of[alike(now[i.value])]})]
+        out = {}
+        while by:
+            worst = collections.Counter(p for _, pins in by for p in sorted(pins)).most_common(1)[0][0]
+            m = next(m for m, pins in by if worst in pins)
+            out[worst] = f'{m.description} at {m.position.x_nm / MM:.2f},{m.position.y_nm / MM:.2f}'
+            by = [(m, pins) for m, pins in by if worst not in pins]
+        return out
+
     # ---- what is told
 
     def beside(self, p):
@@ -340,8 +376,9 @@ def fan(c, a, d):
     was_open, errors_before, before = collections.Counter(e.net.name for e in ratsnest(api)), judged(board), copper(api)
 
     size = lambda p: rules.size(rules.group[p.net], f.layers[f.own]).track_width
+    widest = lambda p: max(size(p).opt, size(p).min) / MM
     of_pairs = set() if a.nets else {p.id for p in f.pads if other_of_pair(p.net, every)}  # they get room, but no copper: one by one would spoil the pair
-    open_pins, mates = [p for p in f.pads if p.id not in of_pairs], f.together(lambda p: max(size(p).opt, size(p).min) / MM)
+    open_pins, mates = [p for p in f.pads if p.id not in of_pairs], f.together(widest)
     # All together, each towards where its line goes; who finds no way there any other
     got = f.search(f.pads, rules, 'near', 0.5)
     left = lambda: [p for p in f.pads if p.id not in got]
@@ -350,11 +387,19 @@ def fan(c, a, d):
     gone, vias, anew, moved, lost = set(), {}, [], {}, {}
     if left() and a.may_move:
         got, gone, vias, anew = f.make_room(matching(a.may_move, every), got, rules_with)
-    if left():
-        got = f.search(left(), rules, 'own', 0.1, gone=gone, kept=got)
     ringed = set(got)
-    if left():
-        got = f.search(left(), rules, 'via', 0.1, gone=gone, kept=got)
+
+    def rest(*ways):
+        nonlocal got
+        for how in ways:
+            if left():
+                was, got = got, f.search(left(), rules, how, 0.1, gone=gone, kept=got)
+                ringed.update(got.keys() - was.keys() if how != 'via' else ())
+    rest('own', 'via')
+    led = lambda: {p.id: f.made(p, got[p.id][2]) for p in f.pads if p.id in got and p.id not in of_pairs}
+    if mates and (barred := f.join(mates, lambda p: (widest(p), max(widest(p) / 2, size(p).min / MM)), [x for items in led().values() for x in items], gone)):
+        f.pads += barred  # those need a way of their own
+        rest('ring', 'own', 'via')
 
     if gone:
         api.remove_items([x for i, x in before.items() if i in gone])
@@ -363,30 +408,38 @@ def fan(c, a, d):
         told.append(f'{sum(p.id in got for p in some_room)} of {len(some_room)} open pins of differential pairs have room left for a via each, and nothing laid: `kc route --pairs` does. With --nets they are led out like the others')
         f.pads = [p for p in f.pads if p.id not in of_pairs]
         got = {i: x for i, x in got.items() if i not in of_pairs}
-        mates = [(p, q) for p, q in mates if p.id not in of_pairs]
-    laid = {p.id: f.made(p, got[p.id][2]) for p in f.pads if p.id in got}
+    laid = led()
     along = {p.id for p in f.pads if p.id not in got}  # with one that found no way those that hang on it
-    for p, q in mates:
-        if q.id in along:
+    for p, q, t in f.hung.values():
+        if q.id in along or p.id in of_pairs:
             along.add(p.id)
         else:
-            laid[p.id] = [f.track(p.net, f.own, max(size(p).opt, size(p).min) / MM, p.at, q.at)]
+            laid[p.id] = [t]
     if laid:
         api.create_items(once([x for items in laid.values() for x in items], copper(api).values()))
     refill(api)
+    # No plan with errors of its own: a pin that KiCad's check has something against stays open, and is told
+    back = {}  # {pin id: what the check says}
+    while gone_too := f.at_fault(laid, before, errors_before):
+        while more := {i: gone_too[q.id] for i, (_, q, _) in f.hung.items() if q.id in gone_too and i in laid and i not in gone_too}:
+            gone_too |= more
+        back |= gone_too
+        those = {alike(x) for i in gone_too for x in laid.pop(i)} - {alike(x) for items in laid.values() for x in items}
+        api.remove_items([x for i, x in copper(api).items() if i not in before and alike(x) in those])
+        refill(api)
     if vias:
         moved, lost = f.put_again(vias)
         refill(api)
-    return report(c, a, d, f, told, got, [(p, q) for p, q in mates if p.id in laid], ringed, moved, lost, before, was_open, errors_before, rules_with, [p for p in open_pins if p.id not in laid], open_pins, anew)
+    return report(c, a, d, f, told, got, [(p, q) for p, q, _ in f.hung.values() if p.id in laid], ringed, moved, lost, before, was_open, errors_before, rules_with, [p for p in open_pins if p.id not in laid], open_pins, anew, back)
 
 
-def report(c, a, d, f, told, got, mates, ringed, moved, lost, before, was_open, errors_before, rules_with, left, open_pins, anew):
+def report(c, a, d, f, told, got, mates, ringed, moved, lost, before, was_open, errors_before, rules_with, left, open_pins, anew, back):
     board, api = c.pcb, c.pcb.api
     after, errors_after, edges = copper(api), judged(board), ratsnest(api)
     new, removed = [x for i, x in after.items() if i not in before], [x for i, x in before.items() if i not in after]
     still = collections.Counter(e.net.name for e in edges)
     name = lambda p: f'{p.number} [{short(p.net)}]'
-    f.pads = [p for p in f.pads if p not in anew]
+    f.pads = [p for p in f.pads if p not in anew and p.id not in back]
     with_via = [p for p in f.pads if p.id in got and got[p.id][2][-1][0] is None]
     alone = [p for p in f.pads if p.id in got and p not in with_via]
     lines = [f'{a.part}: {len(open_pins) - len(left)} of {len(open_pins)} open pins led out, {len(with_via)} to a via' + (f', {len(mates)} to a pin beside them of the same net' if mates else '') +
@@ -399,7 +452,7 @@ def report(c, a, d, f, told, got, mates, ringed, moved, lost, before, was_open, 
         lines.append(f'from the vias of {some(map(name, blind), 12)} no way on was found: a line may be stuck there')
     if left:
         for p in left[:12]:
-            lines.append(f'NO WAY OUT for {name(p)}' + ('' if f.stuck.get(p.id) else ', the others took the room') + (f'. Beside it: {", ".join(near)}' if (near := f.beside(p)) else ''))
+            lines.append(f'NO WAY OUT for {name(p)}' + (f": what was found is taken back, as KiCad's rule check says: {back[p.id]}" if p.id in back else '' if f.stuck.get(p.id) else ', the others took the room') + (f'. Beside it: {", ".join(near)}' if (near := f.beside(p)) else ''))
         if len(left) > 12:
             lines.append(f'NO WAY OUT for {len(left) - 12} more: {some(map(name, left[12:]), 30)}')
         lines += no_via_between([left[0].part], rules_with(), {p.net for p in left}) or smaller(f, a, rules_with, left)
@@ -427,6 +480,8 @@ def report(c, a, d, f, told, got, mates, ringed, moved, lost, before, was_open, 
 def smaller(f, a, rules_with, left):
     """Which of the pins that are left would get out with the smallest sizes that the rules allow, and with a smaller distance, which they do not"""
     rules, stuck, left = rules_with(), dict(f.stuck), [p for p in left if p in f.pads]
+    if not left:
+        return []
     sizes = [s for p in left for s in rules.sizes[rules.group[p.net]].values()]
     least = lambda what: max(getattr(s, what).min for s in sizes) / MM
     track, via = least('track_width'), (max(least('via_diameter'), least('via_drill') + 2 * least('annular_width')), least('via_drill'))

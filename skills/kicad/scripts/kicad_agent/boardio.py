@@ -481,6 +481,13 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
         if (v.diameter - v.drill_diameter) / MM / 2 < ring - 1e-6:
             put(number.get(v.net.name, 0), range(len(layers)), 'b', kind_of(VIA, v), v.drill_diameter / MM / 2, [at], hole=True)
         items[v.id.value] = (number.get(v.net.name, 0), every, at, [])
+    bans = set()
+
+    def ban(kind, banned=range(plain)):
+        """Number of the rules of a place without tracks (t) or vias (v) of these classes. Zones fill it all the same"""
+        asked_of = tuple(((k, p), ((0, None) if kind == 't' else (None, 0)) if k in banned else (None, None)) for k in range(plain) for p in places)
+        bans.add(q := asks.setdefault((kind, *asked_of), len(asks) + 1))
+        return q
     pours = []
     for z, f in [(z, None) for z in board.get_zones()] + areas:
         if z.is_rule_area():
@@ -489,12 +496,11 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
             for q in z.proto.outline.polygons:
                 for kind, on in (('t', s.keepout_tracks), ('v', s.keepout_vias)):
                     if on and mask:
-                        out.append(f'obs 0 {mask} {kind} 0 0 {points(in_board(f, flat(q.outline)))}')
+                        out.append(f'obs 0 {mask} {kind} {0 if s.keepout_copper else ban(kind)} 0 {points(in_board(f, flat(q.outline)))}')
         elif z.net and z.net.name in number and z.proto.type == bt.ZT_COPPER:
             pours.append(z)
 
     # Where a rule forbids some nets tracks or vias: like a keep-out, for their classes only
-    bans = set()
     for what, kind in ('no_tracks', 't'), ('no_vias', 'v'):
         for place in (None, *regions):
             masks_of = collections.defaultdict(int)
@@ -503,10 +509,8 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
                     masks_of[tuple(k for k in range(plain) if getattr(rules.size(group_of[k], x, place), what))] |= 1 << i
             for banned, mask in masks_of.items():
                 if banned:
-                    asked_of = tuple(((k, p), ((0, None) if kind == 't' else (None, 0)) if k in banned else (None, None)) for k in range(plain) for p in places)
-                    bans.add(q := asks.setdefault((kind, *asked_of), len(asks) + 1))
                     for line in rules.regions[place][1] if place is not None else [[(-1e4, -1e4), (1e4, -1e4), (1e4, 1e4), (-1e4, 1e4)]]:
-                        out.append(f'obs 0 {mask} {kind} {q} 0 {points(line)}')
+                        out.append(f'obs 0 {mask} {kind} {ban(kind, banned)} 0 {points(line)}')
 
     # What is still to be joined
     edges = ratsnest(board)
@@ -608,7 +612,7 @@ def snapshot(board, step, planes=(), only=None, costs=None, pairs=(), guides=(),
         a, b, c, d = within
         for p in ((-1e4, -1e4, a, 1e4), (c, -1e4, 1e4, 1e4), (a, -1e4, c, b), (a, d, c, 1e4)):
             for kind in 'tv':
-                out.append(f'obs 0 {every} {kind} 0 0 {points([(p[0], p[1]), (p[2], p[1]), (p[2], p[3]), (p[0], p[3])])}')
+                out.append(f'obs 0 {every} {kind} {ban(kind)} 0 {points([(p[0], p[1]), (p[2], p[1]), (p[2], p[3]), (p[0], p[3])])}')
     costs = costs or {}
     if window:
         xs, ys = ([min(max(v, window[k]), window[k + 2]) for v in vs] for k, vs in enumerate((xs, ys)))

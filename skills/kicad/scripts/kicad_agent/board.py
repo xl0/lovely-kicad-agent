@@ -24,6 +24,7 @@ from kipy.proto.board.board_types_pb2 import ZCS_FULL, ZCS_THERMAL, ZT_RULE_AREA
 from kipy.proto.common.commands.editor_commands_pb2 import GetItemsResponse, ItemStatusCode
 from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
 from kipy.proto.common.types.base_types_pb2 import KIID
+from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
 from . import calllog
@@ -373,9 +374,9 @@ class Board(Setup, Document):
         the first that nothing speaks against is made, and the loop ends. If there is none, nothing is done."""
         if not options:
             raise Problem(f'{message!r}: no options to try')
-        refused = []
+        refused, e = [], None
         for k, option in enumerate(options, 1):
-            e = BoardEdit(self, message, True, allow)
+            e = BoardEdit(self, message, True, allow, e and e.read.after(e))
             with contextlib.suppress(Unclean):
                 with e:
                     judged = False
@@ -645,10 +646,80 @@ class Board(Setup, Document):
         return lines, sorted({p.ref for p in self.parts()} - before, key=natural), failed
 
 
+class Reading:
+    """What blocks read of the board: once for all that `first` tries, as long as the board stays the same."""
+
+    def __init__(self, document):
+        self.document, self.revision = document, document.api.revision()
+        self.parts, self.tracks = document.parts(), document.api.get_tracks()
+        self.room = None  # (the Room, of what state, what of it KiCad has not got), see `BoardEdit._room`
+        self._pads, self._hulls, self._squares = {}, {}, {}  # by id() of a part; by net
+
+    @functools.cached_property
+    def vias(self):
+        return self.document.api.get_vias()
+
+    @functools.cached_property
+    def zones(self):
+        """Those of copper, for their outlines"""
+        with self.document.fills.outlines():
+            return [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
+
+    @functools.cached_property
+    def ends(self):
+        """[(a track's id, which end, x, y)]"""
+        return [(t.id.value, e, *mm(getattr(t, e))) for t in self.tracks for e in ('start', 'end')]
+
+    @functools.cached_property
+    def nets(self):
+        """{net: [its tracks and vias]}"""
+        out = collections.defaultdict(list)
+        for i in (*self.tracks, *self.vias):
+            out[i.net.name].append(i)
+        return out
+
+    def squares(self, net):
+        """`by_squares` of the net's tracks and vias"""
+        if net not in self._squares:
+            self._squares[net] = by_squares(self.nets.get(net, ()))
+        return self._squares[net]
+
+    def pads(self, part):
+        """[(at, reach, net, layers)] of a part of these, as it was read"""
+        if id(part) not in self._pads:
+            self._pads[id(part)] = pads_of(part)
+        return self._pads[id(part)]
+
+    def hull(self, part):
+        if id(part) not in self._hulls:
+            self._hulls[id(part)] = part.hull()
+        return self._hulls[id(part)]
+
+    def after(self, edit):
+        """What there is to read after a block that was refused: the same, what that one has changed as it was. All anew if the board is another now"""
+        if self.document.api.revision() != self.revision:
+            return Reading(self.document)
+        changed = {i.id.value for _, i in (*edit.touched.values(), *edit.updated.values(), *edit.removed.values())} - {''}
+        for p in self.parts:
+            if p.item.id.value in changed:
+                self._pads.pop(id(p), None), self._hulls.pop(id(p), None)
+        again = lambda items: [self.document.api._item_from_message(i._as_read) if i.id.value in changed else i for i in items]
+        self.parts = [p if p.item.id.value not in changed else Footprint(*again([p.item])) for p in self.parts]
+        if any(i.id.value in changed for i in (*self.tracks, *self.__dict__.get('vias', ()))):
+            self.tracks, vias = again(self.tracks), again(self.vias)
+            for name in 'vias', 'ends', 'nets':
+                self.__dict__.pop(name, None)
+            self.vias, self._squares = vias, {}
+        if any(z.id.value in changed for z in self.__dict__.get('zones', ())):
+            self.zones = again(self.zones)
+        self.room = edit._around
+        return self
+
+
 class BoardEdit(Edit):
     """What can be done inside `with pcb.edit(...) as e`. A point is `'U2.1'` (a pad) or (x, y) in mm."""
 
-    def __init__(self, document, message, clean=False, allow=()):
+    def __init__(self, document, message, clean=False, allow=(), read=None):
         super().__init__(document, message)
         if allow and not clean:
             raise Problem('`allow=` goes with `clean=True`: without that nothing is refused')
@@ -656,15 +727,16 @@ class BoardEdit(Edit):
         self.against = []  # a Reason (room.py) for each thing that speaks against the block
         self._over = []  # (a part that it moves, one that this overlaps)
         self._placed, self._named = set(), set()  # ids of the parts that it puts somewhere, also where they are; of the pads that it names
-        self._every = document.parts()  # some have no reference, or one twice
+        self.read = read or Reading(document)
+        self._every = list(self.read.parts)  # some have no reference, or one twice
         self._parts = {p.ref: p for p in self._every}
         self._flips, self._to_back = [], []  # to_back: new ones of `part`, which are made on the front
         self._left = {}  # part's id: (reference, its pads as they were, take along what hangs there)
-        self._tracks = document.api.get_tracks()
+        self._tracks = self.read.tracks
         calllog.note(tracks=len(self._tracks))
         self._gone = set()  # ids of what is deleted
         self._by_script = {}  # id: (track or via that the script itself deleted or changed, whether deleted), see _told_copper
-        self._around = None  # (the Room, of what state), see _room
+        self._around = self.read.room  # see _room
         self._texts = None  # the texts of their own, once `text` has read them
 
     def repeat(self, src, dst, at, angle, margin=1.0, same_nets=False):
@@ -766,9 +838,19 @@ class BoardEdit(Edit):
         redrawn = [i for i in changed if i.id.value not in moved]
         state = self._gone | {i.id.value for i in redrawn}, [(p.id.value, *mm(p.position), p.orientation.degrees) for p in parts if p.id.value in moved], \
             {p.item.id.value for p in self._flips}, [i.proto.SerializeToString() for i in redrawn + made]
-        room, known = self._around or (None, None)
-        if room and known[1] != state[1] and (known[0], *known[2:]) == (state[0], *state[2:]) and {i for i, *_ in known[1]} <= moved:  # parts only, moved since
-            if all(room.shift(p) for p in parts if p.id.value in {i for i, *_ in set(state[1]) - set(known[1])}):
+        room, known, had = self._around or (None, None, ())
+        if room and self._around is self.read.room:  # that of the block before this one: without what that made
+            if all(isinstance(i, COPPER) for i in (*had, *redrawn, *made)):
+                theirs = {id(i) for i in had}
+                room.entries, room.made = [e for e in room.entries if id(e[2]) not in theirs], {id(i) for i in made}
+                for i in redrawn + made:
+                    room.add(i)
+                known = *known[:3], state[3]
+            else:
+                room = None
+        if room and (known[0], *known[2:]) == (state[0], *state[2:]):  # parts only, moved since, or read anew
+            other = {i for i, *_ in {*state[1]} ^ {*known[1]}} | {p.id.value for f, p in zip(room.footprints, parts) if f is not p}
+            if all([room.shift(p) for p in parts if p.id.value in other]):
                 known = state
         if not room or known[:3] != state[:3] or known[3] != state[3][:len(known[3])] or not all(isinstance(i, (Track, ArcTrack, Via)) for i in (redrawn + made)[len(known[3]):]):
             with self.document.fills.outlines():  # `Room.fills` reads them anew
@@ -776,7 +858,7 @@ class BoardEdit(Edit):
         else:
             for i in (redrawn + made)[len(known[3]):]:
                 room.add(i)
-        self._around = room, state
+        self._around = room, state, redrawn + made
         return room
 
     def part(self, lib, ref, at, angle=0, side='front', value=None):
@@ -1097,8 +1179,21 @@ class BoardEdit(Edit):
         return super().update(item, scope)
 
     def _ends_at(self, part):
-        pads = [(p.at, reach(p.item)) for p in part.pads]
-        return {(t.id.value, e) for t in self._tracks for e in ('start', 'end') for at, r in pads if math.dist(mm(getattr(t, e)), at) < r}
+        pads = [(at, r) for at, r, *_ in pads_of(part)]
+        if not pads:
+            return set()
+        x1, y1, x2, y2 = around([(x - r, y - r, x + r, y + r) for (x, y), r in pads])
+        return {(i, e) for i, e, x, y in self.read.ends if x1 < x < x2 and y1 < y < y2 and any(math.dist((x, y), at) < r for at, r in pads)}
+
+    def _pads_there(self, nets=None):
+        """[(at, reach, net, layers)] of all pads with a net, or of these nets, as the block leaves them"""
+        ours = self._as_read()
+        return [q for p in self._every if p.item.id.value not in self._gone for q in (self.read.pads(p) if id(p) in ours else pads_of(p)) if q[2] and (nets is None or q[2] in nets)]
+
+    def _as_read(self):
+        """id() of the parts that are as they were read: the block does not change them"""
+        changed = {i.id.value for _, i in (*self.updated.values(), *self.touched.values())} | self._placed
+        return {id(p) for p in self.read.parts if p.item.id.value not in changed}
 
     def _free(self, part, near, angle, pad=None):
         """The free Place for the part, turned to `angle`, nearest to `near`, and in words what a nearer one costs if it is far away. `pad`: the one that is to be near; see `Board.room_for`"""
@@ -1544,32 +1639,31 @@ class BoardEdit(Edit):
         if self.removed or self.created or self.new:
             raise Problem('`remove_loose` goes first in a block: it is tried on a copy of the board as it was')
         copper = self._copper(nets)
-        pads = [(q.at, reach(q.item), q.net, on_layers(q.item)) for p in self._every for q in p.pads if q.net]
-        with self.document.fills.outlines():
-            zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
+        pads, near = collections.defaultdict(list), {}  # {net: [its pads]}, {id() of a track or via: [pads of its net that it may touch]}
+        for p in self._pads_there():
+            pads[p[2]].append(p)
 
         def may(i):
             ends = [mm(i.position)] if isinstance(i, Via) else [mm(i.start), mm(i.end)]
             if i.locked or area and not all(area[0] <= x <= area[2] and area[1] <= y <= area[3] for x, y in ends):
                 return False
             # a via in a pad carries heat, whatever else it does
-            return not (isinstance(i, Via) and any(p[2] == i.net.name and math.dist(ends[0], p[0]) < p[1] for p in pads))
+            return not (isinstance(i, Via) and any(math.dist(ends[0], p[0]) < p[1] for p in near[id(i)]))
 
         by_net, taken = collections.defaultdict(list), {}
         for i in copper:
             by_net[i.net.name].append(i)
         for net, items in by_net.items():
-            planes = [z for z in zones if z.net.name == net]
+            planes = [z for z in self.read.zones if z.net.name == net]
             # who touches whom, asked only of what shares a square of 2 mm: a ground net has thousands
             cells, around = collections.defaultdict(list), collections.defaultdict(list)
-            for p in (p for p in pads if p[2] == net):
+            for p in pads[net]:
                 for c in squares(p[0], p[0], p[1]):
                     cells[c].append(p)
-            near = {}
             for i in items:
-                ends = (mm(i.position),) * 2 if isinstance(i, Via) else (mm(i.start), mm(i.end))
-                near[id(i)] = list({id(x): x for c in squares(*ends, (i.diameter if isinstance(i, Via) else i.width) / 2e6) for x in cells[c]}.values())
-                for c in squares(*ends, (i.diameter if isinstance(i, Via) else i.width) / 2e6):
+                its = cells_of(i)
+                near[id(i)] = list({id(x): x for c in its for x in cells[c]}.values())
+                for c in its:
                     cells[c].append(i)
             for i in items:
                 for o in near[id(i)]:
@@ -1627,9 +1721,13 @@ class BoardEdit(Edit):
                     board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
                     pads = [i for f in board.get_footprints() for i in f.definition.items if isinstance(i, Pad) and i.net.name in taken]
                     anchors = {p.id.value for p in pads} | {z.id.value for z in board.get_zones()}
-                    groups = collections.defaultdict(set)
+                    groups, seen = collections.defaultdict(set), set()
                     for p in pads:
-                        groups[p.net.name].add(frozenset({i.id.value for i in board.get_connected_items(p)} & anchors | {p.id.value}))
+                        if p.id.value not in seen:  # all pads of a group have the same: asked once
+                            found = board.get_connected_items(p, [KiCadObjectType.KOT_PCB_PAD, KiCadObjectType.KOT_PCB_ZONE])
+                            group = frozenset({i.id.value for i in found} & anchors | {p.id.value})
+                            groups[p.net.name].add(group)
+                            seen |= group
                     return groups
                 before = joined()
                 board.remove_items_by_id([i.id for items in taken.values() for i in items])
@@ -1669,15 +1767,18 @@ class BoardEdit(Edit):
         ways (often on two layers) carried a connection of others: those stay, and `changes` tells where it is open."""
         gone = set(self.removed)
         nets = {net for _, pads, _ in self._left.values() for _, _, net, _, _ in pads if net}
-        copper = [*self._tracks, *self.document.api.get_vias(), *(i for _, i in self.created)]
-        left = {id(i): i for i in copper if isinstance(i, (Track, ArcTrack, Via)) and i.net.name in nets and i.id.value not in gone}
-        pads = [(q.at, reach(q.item), q.net, on_layers(q.item))
-                for p in self._parts.values() if p.item.id.value not in gone for q in p.pads if q.net in nets]
-        with self.document.fills.outlines():
-            zones = [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net and z.net.name in nets]
+        made = [i for _, i in self.created if isinstance(i, COPPER) and i.net.name in nets]
+        left = {id(i): i for i in (*(i for n in nets for i in self.read.nets.get(n, ())), *made) if i.id.value not in gone}
+        order, new = {k: n for n, k in enumerate(left)}, by_squares(made)
+        pads, zones = ({n: [x for x in some if of(x) == n] for n in nets} for some, of in ((self._pads_there(nets), lambda p: p[2]), (self.read.zones, lambda z: z.net.name)))
+
+        def near(net, cells):
+            """What is left of the net in these squares, in the order of `left`"""
+            about = {id(o): o for c in cells for o in (*self.read.squares(net).get(c, ()), *new.get(c, ())) if id(o) in left and o.net.name == net}
+            return sorted(about.values(), key=lambda o: order[id(o)])
 
         def serving(i):
-            return places_served(i, [o for o in left.values() if o is not i and o.net.name == i.net.name], pads, zones)
+            return places_served(i, [o for o in near(i.net.name, cells_of(i)) if o is not i], pads[i.net.name], zones[i.net.name])
 
         def run(start):
             taken, todo = [], [start]
@@ -1685,13 +1786,13 @@ class BoardEdit(Edit):
                 i = todo.pop()
                 if id(i) in left and id(i) not in kept and serving(i) < 2:
                     taken.append(left.pop(id(i)))
-                    todo += [o for o in left.values() if o.net.name == i.net.name and touching(i, o)]
+                    todo += [o for o in near(i.net.name, cells_of(i)) if touching(i, o)]
             return taken
 
         found, kept = [], set()
         for ref, places, stubs in sorted(self._left.values(), key=lambda l: not l[2]):
             for at, r, net, layers, name in places:
-                starts = [i for i in left.values() if i.net.name == net and (
+                starts = [i for i in (near(net, squares(at, at, r)) if net else ()) if (
                     math.dist(mm(i.position), at) < r if isinstance(i, Via) else
                     i.layer in layers and min(math.dist(mm(i.start), at), math.dist(mm(i.end), at)) < r)]
                 runs = [run(i) for i in starts]
@@ -1700,17 +1801,19 @@ class BoardEdit(Edit):
                 if broken:
                     for i in (i for t in through for i in t):
                         left[id(i)] = i
+                        order[id(i)] = len(order) + len(kept)  # now the last
                         kept.add(id(i))
                     self.changes.append(f'  {name} joined tracks of {net} that nothing else joins there: open now at {at[0]:g},{at[1]:g} '
                                         '(a via or track closes it)')
                 found += [(i, ref, stubs) for t in runs if not broken or t not in through for i in t]
         return found
 
-    def _stands(self, part):
-        """(side, the corners of its courtyard) as the block leaves it: flips are sent last"""
+    def _stands(self, part, as_read=False):
+        """(side, the corners of its courtyard) as the block leaves it: flips are sent last. as_read: the block has not changed it"""
+        line = self.read.hull(part) if as_read else part.hull()
         if not any(p is part for p in self._flips):
-            return part.side, part.hull()
-        return OTHER[part.side], [(2 * part.at[0] - x, y) for x, y in part.hull()]
+            return part.side, line
+        return OTHER[part.side], [(2 * part.at[0] - x, y) for x, y in line]
 
     def _judged(self):
         """The report as told: what each moved part overlaps by where all stand at the end; texts that were moved or hidden counted."""
@@ -1718,7 +1821,8 @@ class BoardEdit(Edit):
         lines, texts, stand = [], [], {}
         if last or self._flips:
             every = {id(p): p for p in (*self._parts.values(), *self._flips, *(c for c in self.changes if isinstance(c, Footprint)))}
-            stand = {i: (p, side, line, around([(*c, *c) for c in line])) for i, p in every.items() for side, line in [self._stands(p)]}
+            ours = self._as_read()
+            stand = {i: (p, side, line, around([(*c, *c) for c in line])) for i, p in every.items() for side, line in [self._stands(p, i in ours)]}
 
         def over(part):
             _, side, line, box = stand[id(part)]
@@ -1805,7 +1909,8 @@ class BoardEdit(Edit):
         copper = lambda i: isinstance(i, COPPER)
         if new := [i for _, i in self.created if copper(i)]:
             changed = {i.id.value for _, i in (*self.updated.values(), *self.touched.values())} | set(self.removed)
-            there = [i for i in (*self.document.api.get_tracks(), *self.document.api.get_vias()) if i.id.value not in changed]
+            about = {id(o): o for n in new for c in cells_of(n) for o in self.read.squares(n.net.name).get(c, ())}
+            there = [i for i in about.values() if i.id.value not in changed]
             there += [i for _, i in (*self.updated.values(), *self.new.values()) if copper(i)]
             kept = {id(i) for i in once(new, there)}
             if len(kept) < len(new):
@@ -1831,7 +1936,8 @@ class BoardEdit(Edit):
             return
         try:
             room = self._room()
-            upset = room.upset([(p.item, F_CU if self._stands(p)[0] == 'front' else B_CU, lambda p=p: self._stands(p)[1]) for p in self._every if p.item.id.value not in self._gone],
+            ours = self._as_read()
+            upset = room.upset([(p.item, F_CU if (p.side == 'front') != any(p is x for x in self._flips) else B_CU, lambda p=p: self._stands(p, id(p) in ours)[1]) for p in self._every if p.item.id.value not in self._gone],
                                self._placed, self.against)
         except ApiError as e:
             self.against.append(Reason('unjudged', set(), f'what the new comes near to could not be looked at: {e}'))
@@ -1883,9 +1989,12 @@ class BoardEdit(Edit):
 
     def _adrift(self, room):
         """New tracks and vias that join nothing of their net and lie in a zone of another: KiCad would give them that one's net, and no check says so"""
+        if not self._drawn:
+            return []
         out, todo, new = [], list(self._drawn), {id(i) for i in self._drawn}
-        there = [e[2] for e in room.entries if isinstance(e[2], (Track, ArcTrack, Via)) and id(e[2]) not in new]
-        pads = [(p.at, reach(p.item), p.net, on_layers(p.item)) for part in self._every if part.item.id.value not in self._gone for p in part.pads if p.net]
+        x1, y1, x2, y2 = around([e[0] for e in room.entries if id(e[2]) in new])
+        there = [e[2] for e in room.entries if meet(e[0], (x1 - 0.01, y1 - 0.01, x2 + 0.01, y2 + 0.01)) and isinstance(e[2], COPPER) and id(e[2]) not in new]
+        pads = self._pads_there({i.net.name for i in todo})
         while todo:
             group, more = [], [todo.pop()]
             while more:
@@ -1951,6 +2060,11 @@ def drawn(item):
     return f'track {item.net.name} {layer_name(item.layer)} ' + ' - '.join(f'{x:g},{y:g}' for x, y in (mm(item.start), mm(item.end)))
 
 
+def pads_of(part):
+    """[(at, reach, net, layers)] of a part's pads"""
+    return [(q.at, reach(q.item), q.net, on_layers(q.item)) for q in part.pads]
+
+
 def on_layers(pad):
     """The copper layers a pad is on."""
     return set(pad.padstack.layers)
@@ -1968,6 +2082,20 @@ def touching(i, o):
         return []
     return ([e for e in (mm(o.start), mm(o.end)) if from_segment(e, mm(i.start), mm(i.end)) < i.width / 2e6] +
             [e for e in (mm(i.start), mm(i.end)) if from_segment(e, mm(o.start), mm(o.end)) < o.width / 2e6])
+
+
+def cells_of(i):
+    """The squares that a track or via reaches: two that touch have one in common"""
+    ends = (mm(i.position),) * 2 if isinstance(i, Via) else (mm(i.start), mm(i.end))
+    return squares(*ends, (i.diameter if isinstance(i, Via) else i.width) / 2e6)
+
+
+def by_squares(items):
+    out = collections.defaultdict(list)
+    for i in items:
+        for c in cells_of(i):
+            out[c].append(i)
+    return out
 
 
 def squares(a, b, r):

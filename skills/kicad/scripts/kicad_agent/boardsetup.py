@@ -1,5 +1,7 @@
 """What is set up for a board rather than drawn on it: net classes, the limits of the rule check, the stackup (`Setup`, a part of `Board`),
 and own footprints (`session.footprint`, its pads made by `pad`). Lengths in mm. None of this is an undo step."""
+import re
+
 from kipy.board_types import BoardLayer, Footprint, Pad
 from kipy.common_types import LibraryTableEntry
 from kipy.geometry import Vector2
@@ -7,12 +9,13 @@ from kipy.project_types import NetClass, NetClassAssignments, NetClassPatternAss
 from kipy.proto.board.board_types_pb2 import PadStackShape, PadType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
 
-from .schematic import mm, vec
+from .schematic import matches, mm, vec
 from .session import Problem
 
 # a net class's values: ours, kicad-python's
 CLASS = {'track': 'track_width', 'clearance': 'clearance', 'via': 'via_diameter', 'drill': 'via_drill'}
 LIMITS = {'track': 'min_track_width', 'clearance': 'min_clearance', 'via': 'min_via_size', 'drill': 'min_through_drill'}
+PATTERNS = "A pattern is for the whole name with its sheet: either with * and ?, all else as it stands ('/D*_P'), or a regular expression ('/D[1-8]_.*', no braces), or a bus ('/D[1..8]')"
 COPPER, DIELECTRIC = 1, 2  # BoardStackupLayerType
 
 
@@ -32,7 +35,7 @@ class Setup:
 
     def net_class(self, name, track=None, clearance=None, via=None, drill=None, pair=None, priority=None, nets=()):
         """Changes a net class, or makes it, and gives it the nets of the patterns in `nets`. Name '': takes these patterns away. Returns
-        the class as `net_classes` has it."""
+        the class as `net_classes` has it. A pattern that holds for no net of the board is set, too, and told."""
         project = self.api.get_project()
         nets = [nets] if isinstance(nets, str) else list(nets)
         if name:
@@ -49,11 +52,17 @@ class Setup:
                 c.priority = priority
             project.set_net_classes([c])
         if nets:
-            rules = []
+            names, missed = [n.name for n in self.api.get_nets() if n.name], []
+            has = lambda: [r.pattern for r in project.get_net_class_assignments().pattern_assignments if r.netclass == name]
             for pattern in nets:
-                rules.append(NetClassPatternAssignment())
-                rules[-1].pattern, rules[-1].netclass = pattern, name
-            project.set_net_class_assignments(NetClassAssignments(pattern_assignments=rules))
+                rule, had = NetClassPatternAssignment(), has()
+                rule.pattern, rule.netclass = pattern, name
+                project.set_net_class_assignments(NetClassAssignments(pattern_assignments=[rule]))
+                made = [p for p in has() if p not in had] or [pattern]  # of a bus, one for each member
+                if name and not any(matches(p, n) for p in made for n in names):
+                    missed.append(f'{pattern!r}' + (f' (a bus to KiCad: {" ".join(map(repr, made[:4]))})' if made != [pattern] else meant(pattern, names)))
+            if missed:
+                print(f'{self.name}: ! net class {name}: no net on the board for {", ".join(missed)}. {PATTERNS}')
         return self.net_classes().get(name)
 
     def limits(self, track=None, clearance=None, via=None, drill=None):
@@ -93,6 +102,15 @@ class Setup:
                 material = f' {l.material_name}' if l.material_name else ''
                 lines.append(f'  dielectric {l.thickness / 1e6:g}{material} er {l.dielectric.layers[0].epsilon_r:g}')
         return lines
+
+
+def meant(pattern, names):
+    """What may be meant by a pattern that holds for none of the nets: * and ? put into a regular expression, or a name without its sheet"""
+    regex = re.sub(r'(?<!\.)[*?]', lambda m: '.*' if m[0] == '*' else '.', pattern)
+    for p in regex, '*/' + pattern, '.*/' + regex:
+        if held := sum(bool(matches(p, n)) for n in names):
+            return f' ({p!r} holds for {held})'
+    return ''
 
 
 def pad(number, x, y, size, drill=None, shape=None):

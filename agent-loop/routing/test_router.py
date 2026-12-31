@@ -12,6 +12,7 @@ paste: a via's hole stays off a pad with solder paste, if there is room; if not,
 swap: nets that may choose their pad take one each, in the order they come in, and pass no other.
 bundle: lines side by side in a given order, where the shortest way of one would close in its neighbour.
 far: a line that goes many times its straight way is left open, what else its net has stays.
+wide: a track wider than its via changes layers only where it has room itself.
 twice: what a net has, thin pieces too that its own width does not reach, is not written once more by the next runs.
 time: on a large board it ends when it is to, also with many pads that are shut in; what is not looked for is told as that."""
 import math
@@ -223,6 +224,24 @@ def nothing_twice():
     check('  nor again by the next runs, which lay other lines', all(f == (0, 0, 0, 0, 0) for f in found[1:]), f'exit code, open, alike, there already, of this net: {found[1:]}')
 
 
+def wider_than_its_via():
+    # One layer is shut from x = 10.05 on, the other up to `left`: vias of 0.4 fit from left + 0.4 to 9.6, tracks of 1 mm end from left + 0.7 to 9.35
+    wide = [line.replace('0.2 0.6 0.3', '1 0.4 0.2').replace('0.1 0.6 0.3', '0.5 0.4 0.2') for line in head(20, 2)]
+    for what, left, fits in ('room for it', 8.25, True), ('room for the via only', 8.65, False):
+        shut = [(0, 10.05, 20.0), (1, 0.0, left)]
+        code, _, result, _ = run([*wide, 'net 1 0 ONE', pad(1, 1, 5, 10), pad(1, 2, 15, 10).replace('term 1 2 1', 'term 1 2 2'),
+                                  *(f'obs 0 {1 << l} b t 0 4 {a} 0 {b} 0 {b} 20 {a} 20' for l, a, b in shut)], 'seconds=2', 'tidy=0.5')
+        near = [w for w in result if w[0] == 'track' for l, a, b in shut if w[2] == f'L{l}' and max(max(a - float(x), float(x) - b) for x in (w[4], w[6])) >= 0
+                and min(max(a - float(x), float(x) - b) for x in (w[4], w[6])) < float(w[3]) / 2 + 0.2 - 1e-6]
+        still = any(w[0] == 'open' for w in result)
+        check(f'a wide track to a smaller via, {what}: ' + ('laid' if fits else 'left open') + ', and nowhere too near', not code and not near and still != fits, f'open: {still}, too near: {near}')
+
+
+def without_rules():
+    code, _, result, _ = run([*head(20, 1), 'net 1 0 ONE', pad(1, 1, 5, 5), pad(1, 2, 15, 5), 'obs 0 1 b 7 0.1 2 10 0 10 20'], 'seconds=1', 'tidy=0')
+    check('an obstacle with rules that ask nothing of anybody is none', not code and any(w[0] == 'track' for w in result), f'exit code {code}')
+
+
 def in_time():
     size, nets = 150, range(1, 25)
     lines = [*head(size, 6), *(f'net {n} 0 N{n}' for n in nets)]
@@ -252,6 +271,8 @@ never_worse()
 side_by_side()
 detours()
 nothing_twice()
+wider_than_its_via()
+without_rules()
 in_time()
 print(f'{failed} failed')
 sys.exit(bool(failed))

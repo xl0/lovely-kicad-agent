@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""What `e.wire`, `e.label` and `e.no_connect` join and say, on an empty sheet in a KiCad without a window, a minute. Ends with 1 if something failed.
+"""What `e.wire`, `e.label`, `e.no_connect` and `e.move` join and say, on an empty sheet in a KiCad without a window, a minute. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_wires.py [--only cases|random] [--seeds 1:300]
+    KICAD_AGENT_PREFIX=dist/NAME test_wires.py [--only cases|random|moves] [--seeds 1:300]
 
 cases: labels, pins and open ends of wires on the way between two pins, labels on stubs that meet. random: resistors, labels and wires at random, in three blocks;
-what is joined afterwards must be what was asked for, or the answer has said what else."""
+what is joined afterwards must be what was asked for, or the answer has said what else. moves: a part goes elsewhere with what hangs on it (`e.hanging`), as drawn
+and at random: no wire's end is left loose that was not, or the answer has said it."""
 import argparse
 import os
 import shutil
@@ -158,8 +159,92 @@ for seed in SEEDS:
 print('ok  ' if not failed else 'FAIL', f'{len(SEEDS)} drawings at random join what was asked for, in {told_of} the answer has said what else')
 '''
 
+MOVES = r'''
+import collections, contextlib, io, random
+from kicad_agent.circuit import touches
+from kicad_agent.schematic import mm
+K, failed, count = 1.27, 0, collections.Counter()
+P = lambda i, j: (round((60 + i) * K, 4), round((60 + j) * K, 4))
+
+def read():
+    """(the wires, the ends of them that hang on nothing, {label or power symbol: its places})"""
+    scope = sch.api.for_sheet(sch.sheet(1))
+    wires, names = [(mm(i.start), mm(i.end)) for i in scope.get_lines()], collections.defaultdict(list)
+    for l in scope.get_labels(): names[l.text.value].append(mm(l.position))
+    pins = [q.at for p in sch.parts(power=True) for q in p.pins]
+    for p in sch.parts(power=True):
+        if p.power: names[p.value].append(p.at)
+    held = {*pins, *(p for some in names.values() for p in some)}
+    return wires, [e for k, w in enumerate(wires) for e in w if e not in held and not any(j != k and touches(e, *o) for j, o in enumerate(wires))], names
+
+def moved(what, setup, by, *says):
+    """R1 with what `setup` draws at its pins, P(0, -3) and P(0, 3), is moved with what hangs there. No more ends may be loose than before, or it is told"""
+    global failed
+    with contextlib.redirect_stdout(io.StringIO()), sch.edit('Wipe', sheet=1) as e: e.remove(e.scope.get_items())
+    with contextlib.redirect_stdout(io.StringIO()), sch.edit('Before', sheet=1) as e: setup(e, e.place('Device:R', at=P(0, 0), value='1k', ref='R1'))
+    before, circuit, answer = read(), sch.circuit(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(answer), sch.edit('Move', sheet=1) as e: e.move(['R1', *e.hanging('R1.1', 'R1.2')], by=(by[0] * K, by[1] * K))
+    except Exception as x:
+        if 'would change what is connected' not in str(x): raise
+        count['refused'] += 1
+        return None
+    after, answer = read(), answer.getvalue()
+    told = 'the move has left the end of a wire open' in answer
+    if (len(after[1]) > len(before[1])) != told or sch.compare(circuit) or not all(w in answer for w in says):
+        failed += 1
+        print(f'FAIL {what}, moved by {by}: loose before {before[1]}, after {after[1]}; wanted {says}\n  wires {before[0]}\n  now {after[0]}\n{answer}')
+    count['told' if told else 'whole'] += 1
+    return after
+
+def chain(e, r, *names):
+    """From pin 1 up, a corner, to the left, a corner, up, with names at the second corner and at the end"""
+    e.wire(r.pin(1), P(0, -5), P(-2, -5), P(-2, -7))
+    for name, p in zip(names, (P(-2, -5), P(-2, -7))): e.power(name, p) if name == 'GND' else e.label(name, p, stub=0)
+
+def branches(e, r):
+    e.wire(r.pin(2), P(0, 6), P(0, 9))
+    e.wire(P(0, 6), P(-2, 6))
+    e.label('B', P(-2, 6), stub=0)
+
+after = moved('two names on a way: the wire to the first is drawn along', lambda e, r: chain(e, r, 'GND', 'A'), (-20, 0), 'is not moved but drawn along')
+if not after or after[2]['GND'] != [P(-2, -5)] or after[2]['A'] != [P(-2, -7)]: failed += 1; print('FAIL what stays is elsewhere', after)
+after = moved('one name twice on a way: all of it goes along', lambda e, r: chain(e, r, 'A', 'A'), (-20, 0))
+if not after or sorted(after[2]['A']) != sorted([P(-22, -5), P(-22, -7)]) or len(after[0]) != 3: failed += 1; print('FAIL not all went along', after)
+after = moved('branches with a junction', branches, (4, 0))
+if not after or len(after[0]) != 3 or after[2]['B'] != [P(2, 6)]: failed += 1; print('FAIL the branches are not as they were', after)
+
+for seed in SEEDS:
+    rnd = random.Random(seed)
+    def drawing(e, r):
+        ends = []
+        for pin, down in (1, -1), (2, 1):
+            p, way = (0, 3 * down), (0, down)
+            path = [p]
+            for _ in range(rnd.randrange(1, 4)):
+                n = rnd.choice([1, 2, 2, 3, 4])
+                p = p[0] + way[0] * n, p[1] + way[1] * n
+                path.append(p)
+                way = rnd.choice([(1, 0), (-1, 0)]) if not way[0] else (0, down)
+            e.wire(r.pin(pin), *(P(*q) for q in path[1:]))
+            ends += path[1:]
+            if rnd.random() < 0.4:
+                q, n = rnd.choice(path[1:]), rnd.choice([-3, -2, 2, 3])
+                ends.append((q[0] + n, q[1]) if rnd.random() < 0.7 else (q[0], q[1] + down * abs(n)))
+                e.wire(P(*q), P(*ends[-1]))
+        for q in dict.fromkeys(ends):
+            x, down = rnd.random(), q[1] > 0
+            if x < 0.45: e.label('AB'[down], P(*q), stub=0)
+            elif x < 0.55: e.power('GND' if down else 'VCC', P(*q))
+            elif x < 0.62: e.place('Device:R', at=P(q[0], q[1] + (3 if down else -3)), value='2k')
+    by = rnd.choice([-20, -4, -2, 2, 4, 20, 0]), rnd.choice([0, 0, -2, 2, 20])
+    moved(f'seed {seed}', drawing, by if any(by) else (2, 0))
+if count['told'] > len(SEEDS) // 20 or count['refused'] > len(SEEDS) // 10: failed += 1
+print('ok  ' if not failed else 'FAIL', f'{sum(count.values())} parts moved with what hangs on them, no end of a wire left loose:', dict(count))
+'''
+
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-p.add_argument('--only', choices=('cases', 'random'))
+p.add_argument('--only', choices=('cases', 'random', 'moves'))
 p.add_argument('--seeds', default='1:41', help='FIRST:LAST+1')
 args = p.parse_args()
 directory = tempfile.mkdtemp(prefix='kc-')
@@ -170,7 +255,8 @@ for name, d in dict(TMPDIR='tmp', KICAD_CONFIG_HOME='cfg', XDG_DATA_HOME='data',
 project, ended = f'{directory}/wires/wires', []
 try:
     subprocess.run([beds.SKILL, 'start', '--new', project], env=env, check=True)
-    for name, script in ('cases', CASES), ('random', f'SEEDS = range({args.seeds.replace(":", ", ")})\n' + RANDOM):
+    seeds = f'SEEDS = range({args.seeds.replace(":", ", ")})\n'
+    for name, script in ('cases', CASES), ('random', seeds + RANDOM), ('moves', seeds + MOVES):
         if args.only in (None, name):
             ended.append(subprocess.run([beds.SKILL, '-p', project, 'py'], env=env, input=script + '\nsys = __import__("sys"); sys.exit(bool(failed))', text=True).returncode)
 finally:
