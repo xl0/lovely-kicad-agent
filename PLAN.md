@@ -59,13 +59,12 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
-- [ ] Reported from use on 31 Dec, two dense boards routed (340 parts with a BGA in half an hour, none open); none blocks:
-      `kc route` of a few nets also lays open supplies that have a zone, and took up 0.4 mm supply tracks where areas join already; `kc fanout` planned three clearance errors
-      under a BGA; `kc route --width` broke clearances at fine pads; `--keep-off` counts vias that are there and makes their nets unreachable; `kc look` cuts pictures at the
-      page's edge; `[1-8]` in a net class pattern matches nothing without a word; `pcb.first` is very slow from 50 places on; `remove_loose` takes minutes on a large
-      board; `kp power --draft` reads the board only, not the schematic; `kb check` missed a part whose live stock was 0
-      `e.move` with `e.hanging` left a loose piece of wire where a label stood at the corner
-- [ ] `kr`: nets whose pins don't fit each other, and parts with both ends on one net. Shorts put into a netlist on purpose: a project's own checks found half of them
+- [ ] `window-busy-quick-*` fail on a loaded build host, always "a drag (or a box) that begins with small steps", with the version before as well: does the person lose such a drag when
+      their computer is busy, or is it the test?
+- [ ] `kc route` "took up supply tracks of nets nobody named" (whisper-cam, 31 Dec): could not be made to happen; needs the command
+- [ ] `pcb.first`: what is left of its time is `Room.upset`, which goes through all entries for each place; parts with keep-outs or copper drawings of their own still read it anew
+- [ ] `kr read` finds a net joined by mistake with a neighbour in nine cases of ten, with one far off in one of three to five: nodes of passives only, inputs and plugs on a supply
+      are what it misses. `kb check --live` asks ten numbers at most: all of them before an order (user to decide)
 - [ ] KiCad's command line tests (`agent-loop/kicad_cli_tests.sh`) run by hand, not in `all.sh`: the test image has no `PIL`
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
