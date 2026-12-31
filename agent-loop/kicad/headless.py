@@ -632,6 +632,12 @@ def zones(project):
         b.drop_commit(c)
         saved_as_filled('a via moved, zones filled, all dropped: the zone has its hole where the via is')
 
+        zone = next(z for z in b.get_zones() if z.id == zone.id)
+        zone.proto.copper_settings.connection.zone_connection = bt.ZCS_UNKNOWN
+        b.update_items(zone)
+        b.refill_zones()
+        saved_as_filled('a zone sent without a pad connection: thermal reliefs, as when its file is read again')
+
         def netlist_import():
             path = f'{h.scratch}/swapped.net'
             h.cli('sch', 'export', 'netlist', '-o', path, h.schematic)

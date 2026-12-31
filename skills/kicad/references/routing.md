@@ -27,8 +27,10 @@ A plan that leaves lines open which are joined now is refused too, by name; `--a
     kc route --all --pairs                # differential pairs too, side by side
     kc route --plans                      # they go after a day; --drop N, or all
 
-It takes the search's seconds (at most `--seconds`, 90 by default), some for reading a large board, and a rule check before and after. Give the
-command time to end. Lines whose turn did not come are told: `NOT LOOKED FOR to the end`.
+`--seconds` (90 by default) is the most that searching takes, all rounds and KiCad's own router for the last lines together; the answer says `65 s, 41 of them searching`.
+On top come reading the board, filling its zones and rule checks, more often with `--may-move` and where lines cut zones: 5 s on a small board, 10 to 30 on a dense one or with 8000
+tracks. And about as long again as `--seconds`, at most, each: where ground that is still open has to keep room for its vias (`--no-keep-room` leaves that out), and with `--pairs`.
+Give the command time to end. Lines whose turn did not come are told: `NOT LOOKED FOR to the end`, `not tried with KiCad's own router`.
 Small boards get four tries side by side, of which the best is kept, so the same command can give another plan. Meant for some
 hundred lines: a board with thousands does not get finished, lay it part by part.
 
@@ -79,7 +81,7 @@ The first run of some hundred nets takes many minutes. It is seldom right at onc
 
 - Watch what `kc route` writes while it works, and say a word to it: next section.
 - A plan that is nine tenths right: `--from N` with what was missing (`--spare`, `--keep-off`, moved parts), again and again. It need not be on the board, and never ends with more
-  lines open than it began with. It goes with neither `--may-move` nor `--pairs`: for those, apply the plan first.
+  lines open than it began with. With `--may-move GPIO7` for what the board has in the way. Not with `--pairs`: for that, apply the plan first.
 - On the board already: `e.unroute` or `--again` for the nets that are wrong, not for all. `--may-move` with the nets that the answer names (`other lines took the room: X`), a dozen at most.
 - `--no-keep-room` in all runs but the last. Ground and supplies first, or last: a pad that loses its fill to a new line gets a via; where there is no room the answer names it.
 
@@ -212,7 +214,10 @@ for 8000 tracks, two minutes for 25 000.
 - `the grid is ...`: tracks and vias lie on a grid of 0.1 mm, 0.05 on small boards. Between the pads of a BGA a via has some 0.03 mm of play: if the part
   is turned by 45 degrees, or has an odd pitch, the grid is made to fit it. Parts that it does not fit are named: with `only 69 of 225 places`
   most of their inner pads can't be reached. Turn or move that part (square on, its pads at multiples of 0.05 mm), or lay its lines in a plan of their own (`--at`).
-  What lies on such a grid only a plan with the same grid can move (`could not be moved ... not on the router's grid`): name a net of that part too.
+  What lies on such a grid only a plan with the same grid can move (`could not be moved, not on the router's grid`): name a net of that part too.
+- `could not be moved, ...`: nets of `--may-move` that stay as they lie, a line for each reason, with the first place. `open themselves`, as after `kc fanout`: name them among the
+  nets to lay. `not on the router's grid` (drawn by hand, or by another program: often most of a board), `an arc`, `too near to something there`: name those that matter among the nets
+  to lay, with `--again`; that takes up what the others named have, too, so `--leave` what is to stay. `locked`, `in a group`: one such piece holds the whole net; ask.
 - `run over one another`: two lines along each other on neighbouring copper layers couple through 0.1 mm of laminate as if they lay side by side without a gap, and no rule check
   finds it. Look who they are: a clock over a data line wants another way, two slow ones do not matter. Told from 3 mm on; supplies with a zone are left out.
   `--prefer F.Cu=v B.Cu=h`, neighbours across each other, takes most of it away and costs next to nothing (on one demo 120 mm left of 560); try both ways round.

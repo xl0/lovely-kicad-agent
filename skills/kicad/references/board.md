@@ -65,6 +65,8 @@ Zones are filled anew round all of it. A rule that KiCad can't tell the place of
 
 - Anything else made with `e.create(item)` (kicad-python's objects) is named in the report too, as `+ shape Edge.Cuts ...`. Its net:
   `e.assign([zone], 'GND')` takes a name; `pcb.net('GND')` only completes one to its full name (a string, not a `Net`).
+- Tracks and vias that your script deletes or changes itself are told by net: `- 4 tracks of /D+, at x,y ...`, `~ 3 tracks of +5V: 0.2 -> 0.3 mm, at ...`; six such lines, the rest summed up.
+  A wider `e.track` over one that is there leaves that one where it is, and says so: `e.remove_double('+5V')` takes it.
 - Tracks do not follow a part: `move` says how many track ends no longer meet its pads.
 - `move` and `remove` list the tracks and vias left hanging, which lead from the pad to one more pad, branch or plane at most. `stubs=True` removes them too.
 - A pad with a hole may be what joins tracks on two layers. Then the part's going opens a connection between others: it says
@@ -78,7 +80,8 @@ Zones are filled anew round all of it. A rule that KiCad can't tell the place of
 
   Free means: courtyards of that side (their corners), tracks, vias, others' pads, holes, keep-outs and the edge, by the board's rules, and no via under or beside its
   solder paste. Tracks of its own nets are in nobody's way, zones neither. Near is its pad with the net of `near`, else its middle, in a straight line. No room: it says
-  what lies on the nearest place that courtyards leave.
+  what lies on the nearest place that courtyards leave. `SHUT IN: no track gets out of pad 2` (`p.spot.shut`): it fits there, but between the others' copper there is neither a way out for a
+  track nor room for a via. Such places come last, if there are not enough others. It looks 2 mm round the part only: whether a line gets all the way `kc route` finds out.
 - `e.move('C12', near='U3.4')` goes to the first of these places, at its angle, and says how far that is; from 3 mm on also which copper a nearer place
   would cost.
 - `e.via(near=)` a pad sets the via and draws its track, or refuses: for a through-hole pad, or with `net=` another than the pad's, give a point. A via with no

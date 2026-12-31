@@ -550,6 +550,8 @@ class SchematicEdit(Edit):
         self._texted = set()  # those of them with a text that `text` has put somewhere
         self._own_texts = None  # the texts of their own, once `text` has read them
         self._drawn = []  # wires drawn by places: [(a, b)]
+        self._ways = []  # the same, by calls: [(the corners, those of them that the call names)]
+        self._passed = []  # what a wire was led round, though it is open or loose: [(its place, how many wires are there, in words, one end, the other)]
         self.renamed = {}  # net: its new name
         # Of the calls that span sheets (sheets.py)
         self.new_sheets, self.drawn = {}, {}  # {name: SheetInstance}, {sheet_key: sheets.Drawn}
@@ -814,10 +816,6 @@ class SchematicEdit(Edit):
         if not any(isinstance(p, (tuple, list)) for p in points):
             self._check()
             items = [self._pin(p) if isinstance(p, str) else p for p in points]
-            if len(items) == 2 and all(isinstance(i, Pin) for i in items) and (meet := self._open_ends(*items)):
-                self.wire(items[0], *meet, items[1])  # KiCad would go round them: a wire straight, through the open ends that lie on the way
-                self.changes.append(f'  it meets open ends on the way: {" ".join(f"{x:g},{y:g}" for x, y in meet)}')
-                return
             self._pairs += zip(items, items[1:])
             return
         line = [ends[0][0]]
@@ -826,39 +824,76 @@ class SchematicEdit(Edit):
                 upright = out[1] if out else into and not into[1]
                 line.append((a[0], b[1]) if upright else (b[0], a[1]))
             line.append(b)
-        for a, b in zip(line, line[1:]):
-            if a != b:  # pins that touch need none
-                w = SchematicLine()
-                w.proto.id.value = str(uuid.uuid4())
-                w.start, w.end, w.type = vec(a), vec(b), st.SLT_WIRE
-                self.create(w, self.scope, say=False)
-                self._drawn.append((a, b))
-        line = [p for p, before in zip(line, [None] + line) if p != before]
-        self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line) if len(line) > 1 else
-                            f'no wire needed: {" and ".join(map(str, points))} touch at {line[0][0]:g},{line[0][1]:g}')
+        line = self._draw(line, {p for p, _ in ends})
+        if len(line) < 2:
+            self.changes.append(f'no wire needed: {" and ".join(map(str, points))} touch at {line[0][0]:g},{line[0][1]:g}')
 
-    def _open_ends(self, a, b):
-        """The ends of wires that lie between two pins in line, (x, y) from `a` to `b`: those left open, of a net with no other pin or the
-        same as the pins' net, where KiCad's wire would steer round them and leave them open."""
-        if a.at[0] != b.at[0] and a.at[1] != b.at[1] or a.at == b.at:
-            return []
-        axis = 0 if a.at[1] == b.at[1] else 1
-        lo, hi = sorted((a.at[axis], b.at[axis]))
-        sheet = self.sheet or self.document.sheet()
-        wires = [i for i in self.scope.get_lines() if i.type == st.SLT_WIRE]
-        count = collections.Counter(p for w in wires for p in (mm(w.start), mm(w.end)))
-        count.update(self._joined)
-        count.update(p for w in self._drawn for p in w)
-        pins = self.document.net_pins()
-        nets = self.document.nets()
-        found = []
-        for w in wires:
-            net = nets.get((sheet_key(sheet), w.id.value))
-            for p in (mm(w.start), mm(w.end)):
-                if count[p] == 1 and p[1 - axis] == a.at[1 - axis] and lo + 1e-3 < p[axis] < hi - 1e-3 and (
-                        net in (a.net, b.net) or len(pins.get(net, ())) <= 1):
-                    found.append(p)
-        return sorted(set(found), key=lambda p: abs(p[axis] - a.at[axis]))
+    def _draw(self, line, named):
+        """Wires from corner to corner, just there. `named`: those of the corners that are meant to join what is there. Returns the corners that differ."""
+        line = [p for p, before in zip(line, [None] + line) if p != before]  # pins that touch need no wire
+        for a, b in zip(line, line[1:]):
+            w = SchematicLine()
+            w.proto.id.value = str(uuid.uuid4())
+            w.start, w.end, w.type = vec(a), vec(b), st.SLT_WIRE
+            self.create(w, self.scope, say=False)
+            self._drawn.append((a, b))
+        if len(line) > 1:
+            self._ways.append((line, named))
+            self.changes.append('+ wire ' + ' - '.join(f'{x:g},{y:g}' for x, y in line))
+        return line
+
+    def _lead(self):
+        """Before KiCad draws the wires between pins. It leads each round all that connects to anything: also round an open end, a loose label or a pin of the
+        same net that lies between two pins in line. Then the wire is drawn here, straight through these, unless something else lies on the way too. What is
+        open or loose and stays off a wire is noted for `_alone`. And tells what the wires drawn by places join besides the points they were given."""
+        from .circuit import Joined
+        place = lambda end: end.at if isinstance(end, Pin) else mm(end.position)
+        joined, ends = Joined(self, [line for line, _ in self._ways]), [(a, b, place(a), place(b)) for a, b in self._pairs]
+        corners = collections.Counter(p for line, _ in self._ways for p in line)
+        given, told = {p for _, named in self._ways for p in named}, set()
+        for line, named in self._ways:
+            for p in named:  # what the call puts together
+                joined.join(p)
+        was = {p: joined.nets(p) for p in joined.things}
+        for *_, p, q in ends:
+            joined.join(p, q)
+        for line, named in self._ways:  # with the ends that nothing else is at, such as a stub's with its label
+            labels = {p: {words for _, words, _ in joined.things.get(p, ())} for p in line}
+            joined.join(line[0], *(p for p in line if p in named or not joined.others(p) and len(labels[p]) < 2 and (labels[p] or p in given or corners[p] == 1)))
+        for line, named in self._ways:
+            also = [p for p in dict.fromkeys(p for a, b in zip(line, line[1:]) for p in joined.on(a, b)) if p not in named and p not in told and not joined.one(line[0], p) and (
+                corners[p] or joined.others(p) and not joined.is_open(p) or joined.named(p) and joined.named(line[0]))]  # else a loose label, or one the block puts there
+            told.update(also)
+            if also:
+                worse = any(joined.named(p) or len(joined.pins(p)) > 1 for p in also)
+                self.changes.append(f'{"!" * worse or " "} the wire {" - ".join(f"{x:g},{y:g}" for x, y in line)} also joins what lies on it: ' + ', '.join(map(joined.words, also)))
+            joined.join(*line, *also)
+        rest = []
+        for pair, (a, b, p, q) in zip(self._pairs, ends):
+            straight, on, meets = p[0] == q[0] or p[1] == q[1], [], []
+            if not joined.by_wires(p, q):
+                ways = [(p, q)] if straight else [w for c in ((p[0], q[1]), (q[0], p[1])) for w in ((p, c), (c, q))]
+                on = [t for t in dict.fromkeys(t for w in ways for t in joined.on(*w)) if t not in (p, q)]
+            if straight and not self._moved:  # where the wires are after a move only KiCad knows
+                own = [t for t in on if t in was and was[t] in (was[p], was[q])]
+                loose = [t for t in on if t not in own and not joined.one(t, p) and joined.is_open(t)]
+                named = [t for t in loose if joined.named(t)]
+                if named and (joined.named(p) or not joined.one(*named)):  # one net, one name
+                    loose = [t for t in loose if t not in named]
+                if all(t in own or t in loose or joined.one(t, p) for t in on):
+                    meets = [t for t in own if joined.ways(t) < 2 and (was[p] != was[q] or not joined.is_pin(t))] + loose
+                    meets.sort(key=lambda t: math.dist(t, p))
+            if meets:
+                self._draw([p, *meets, q], {p, q, *meets})
+                self.changes.append('  it meets on the way: ' + ', '.join(map(joined.words, meets)))
+                joined.join(p, *meets)
+                continue
+            rest.append(pair)
+            for t in on:
+                if joined.ways(t) == 0 and not joined.is_pin(t) or straight and not joined.one(t, p) and (
+                        joined.is_open(t) or joined.is_pin(t) and len(joined.pins(t)) < 2 and not joined.named(t)):
+                    self._passed.append((t, joined.ways(t), joined.words(t), a, b))
+        self._pairs = rest
 
     def _connect(self):
         """The request for the wires that KiCad is to draw."""
@@ -877,7 +912,7 @@ class SchematicEdit(Edit):
         refused, result = [], ConnectPinsResponse.FromString(response.value)
         self.by_kicad |= {w.id.value for w in _wires(result)}
         for ends, r in zip(self._pairs, result.pairs):
-            a, b = (str(p) if isinstance(p, Pin) else p.text.value for p in ends)
+            a, b = map(a_name, ends)
             if r.status == CS_OK:
                 self.changes.append(f'+ wire {a} to {b}: ' + ' - '.join(f'{p.x_nm / 1e6:g},{p.y_nm / 1e6:g}' for p in r.path) +
                                     (f', crosses {r.crossings}' if r.crossings else ''))
@@ -897,7 +932,7 @@ class SchematicEdit(Edit):
             self._joined.add(p)
         if stub and out:
             end = (round(p[0] + out[0] * stub, 4), round(p[1] + out[1] * stub, 4))
-            self.wire(p, end)
+            self._draw([p, end], {p})
             return end, out
         return p, out
 
@@ -952,7 +987,7 @@ class SchematicEdit(Edit):
         p, _ = self._point(at)
         item = NoConnectMarker()
         item.proto.id.value = str(uuid.uuid4())
-        item.position = vec(p)
+        item.position, item.proto.size.value_nm = vec(p), 1219200  # KiCad's own, 48 mil: one without a size is a point there
         self.changes.append(f'+ no-connect at {p[0]:g},{p[1]:g}')
         return self.create(item, self.scope, say=False)
 
@@ -1495,6 +1530,9 @@ class SchematicEdit(Edit):
         for (ref, stubs), items in told.items():
             what = ', '.join(i.value if hasattr(i, 'value') else f'label {i.text.value}' if hasattr(i, 'text') else describe(i) for i in items)
             self.changes.append(f'  removed with {ref}: {what}' if stubs else f'  left hanging by {ref}: {what} (stubs=True takes them along)')
+        self._asked = [*self._pairs]  # `_pairs` is what is left for KiCad
+        if self._pairs or self._ways:
+            self._lead()
         for i in self.scope.get_items() if self._joined else ():
             if isinstance(i, NoConnectMarker) and mm(i.position) in self._joined and i.id.value not in self.removed:
                 self.delete(i, self.scope)
@@ -1550,9 +1588,31 @@ class SchematicEdit(Edit):
             self.changes.append(f'! {len(lines)} sheets have no page number, or that of another: `kc annotate --pages` gives each its own')
         if self._placed or self._drawn:
             self.changes += self._lying(self._scope, self._placed)
+        if self._placed or self._asked:
+            self.changes += self._alone()
         for key, labels in self.placed_on.items():
             d = self.drawn[key]
             self.changes += [f'{line} (sheet {d.sheet.name!r})' for line in self._lying(d.scope, labels)]
+
+    def _alone(self):
+        """A line for each label of this block that is on no wire or pin, for what a wire of it was led round and is still as open as before, and for wires that KiCad took for
+        drawn, by others of the block, though they are not."""
+        from .circuit import Joined
+        now, seen, told = Joined(self), set(), {}
+        for p, ways, words, a, b in self._passed:
+            if now.ways(p) <= ways and words == now.words(p):
+                seen.add(p)
+                told.setdefault(tuple(repr(str(end)) if isinstance(end, Pin) else '({:g}, {:g})'.format(*mm(end.position)) for end in (a, b)), []).append(words)
+        lines = [f'! on the way from {a} to {b}, and NOT joined: {", ".join(words)}. If that is meant, through its place (x, y): `e.remove(e.wires({a}, {b})); e.wire({a}, (x, y), {b})`'
+                 for (a, b), words in told.items()]
+        for a, b in self._asked:
+            p, q = (end.at if isinstance(end, Pin) else mm(end.position) for end in (a, b))
+            if p in now.things and q in now.things and not now.one(p, q):
+                lines.append(f'! {a_name(a)} and {a_name(b)} are NOT joined, though KiCad has taken them for it: the same wire again, in a block of its own')
+        for i in self._scope.get_labels():
+            if i.id.value in self._placed and (p := mm(i.position)) not in seen and now.ways(p) == 0 and not now.is_pin(p) and not now.on_bus(p):
+                lines.append(f'! {now.words(p)} is on no wire or pin')
+        return lines
 
     def _lying(self, scope, placed_ids):
         """A line for each part, label or drawn wire of this block that lies on something, or whose texts do."""
@@ -1634,6 +1694,11 @@ class SchematicEdit(Edit):
                 on(name(other), name(own) + (f' {o.field} {o.text!r}' if o.field else ''), o.other_field.lower())
         return [f'! {who}: ' + '; '.join((f'its {text} on ' if text else 'on ') + ', '.join(whats) for text, whats in sorted(texts.items()))
                 for who, texts in found.items()]
+
+
+def a_name(end):
+    """Of an end of a wire: a pin, a label or a sheet's pin"""
+    return str(end) if isinstance(end, Pin) else end.text.value
 
 
 def _wires(response):

@@ -20,6 +20,9 @@ ANTIPAD = 0.6  # round a via: no plane is looked for there
 STRIP = 0.25
 FINE = 1  # squares with corners so far off are held against each pad of a part, larger ones against all together
 NEAR = 2  # so far around a place for a part is looked for first, then twice as far
+OUT, WAYS, LOOSE = 2, 0.1, 0.06  # a track is out of a part so far beyond its courtyard; looked for in steps of WAYS; what is LOOSE short of room still counts as free, as the steps miss it
+WHOLE = 4000  # places: a track that gets to so many without being out is not shut in
+SHUT = 25  # so many places with a pad shut in are looked at, then those have to do
 PASTE, BETTER, DETOUR = 0.1, 0.15, 0.5  # from a via's hole to a pad with solder paste, which runs into it: at least, and where that is no more than so much farther off
 AHEAD = 5  # pads so far around are read along with those that are asked for
 OTHERWISE = 'length)', 'skew)', 'uncoupled)', 'count)', 'path)', 'ratio)', 'depth)'  # kinds of rules that no place for a track or via breaks
@@ -29,8 +32,8 @@ THE_HOLE, HOLES, ITS_HOLE = 'the hole of ', 'hole to hole of ', 'its hole to '
 Reason = collections.namedtuple('Reason', 'kind names text')  # against an edit. kind: near, keep-out, edge, size, or board.py's own; names: of what is in the way, by which it can be allowed
 Hit = collections.namedtuple('Hit', 'short thing gap asked at how')  # short: how much is missing; how: what was measured, if not copper to copper
 # A place for a part. angle: to move it to, before it is flipped if it is to go to the other side; gap: from the middle of its pad to the point it is to be near;
-# far: from its own middle; straight: whether a track fits from there to the pad; over: names of the copper that it would lie on
-Spot = collections.namedtuple('Spot', 'at angle flip pad gap far straight over')
+# far: from its own middle; straight: whether a track fits from there to the pad; over: names of the copper that it would lie on; shut: numbers of its pads that no track gets out of
+Spot = collections.namedtuple('Spot', 'at angle flip pad gap far straight over shut')
 Change = collections.namedtuple('Change', 'net at planes')  # a via where a track changes layers; planes: [(layer, net)] that carry its return current
 
 
@@ -695,13 +698,83 @@ class Room:
     def _pads_of(self, f):
         return [e for e in self.entries if isinstance(e[2], Pad) and self.part[e[2].id.value].id.value == f.id.value]
 
-    def spots(self, f, parts, point, within, angles, flips=(False,), pads=(), lead=None, few=1, copper=True):
-        """[Spot]: the free places for a part nearest to a point, the nearest first, each as far from the others at least as the part is wide. Free: by the
+    @functools.cached_property
+    def joined(self):
+        """The nets that have a line to be laid: of two pads and more"""
+        return {n for n, k in collections.Counter(p.net.name for p in map(lambda e: e[2], self.entries) if isinstance(p, Pad) and p.net).items() if n and k > 1}
+
+    def shut_in(self, mine, others, yard):
+        """Numbers of the pads of a part from which no track gets out, as all lies: neither to copper of its net, nor beyond the courtyard, nor to a place for a via. A zone's
+        fill would not get out of there either.
+        mine: its Things where it is to be; others: those round it; yard: the corners of its courtyard there. It is lenient where in doubt: the least width, the mildest of the rules that hold about there"""
+        x1, y1, x2, y2 = around(yard, OUT)
+        places, all_, out = self.places([((x1 + x2) / 2, (y1 + y2) / 2)], 0, math.dist((x1, y1), (x2, y2)) / 2) if self.rules.regions else (None,), [*mine, *others], []
+        cells = collections.defaultdict(list)  # by mm: what a track or via there could be too near to
+        for t in all_:
+            a, b, c, d = around(t.core, t.r + self.reach + 0.5)
+            for cell in itertools.product(range(math.floor(max(a, x1)), math.floor(min(c, x2)) + 1), range(math.floor(max(b, y1)), math.floor(min(d, y2)) + 1)):
+                cells[cell].append(t)
+        by_pad, own = collections.defaultdict(list), {id(m) for m in mine}
+        for m in mine:
+            if isinstance(m.item, Pad) and not m.hole and m.net in self.joined:
+                by_pad[id(m.item)].append(m)
+        for ms in by_pad.values():
+            net, group = ms[0].net, self.rules.group.get(ms[0].net, 0)
+            ends = [((a + c) / 2, (b + d) / 2, min(c - a, d - b)) for a, b, c, d in (around(m.core, m.r) for m in ms)]
+            size = lambda layer: self.rules.size(group, layer)
+            via = solid(VIA, net, self.copper, [(0, 0)], max(size(x).via_diameter.opt or size(x).via_diameter.min for x in self.copper) / MM / 2)
+            via.drill = max(size(x).via_drill.opt or size(x).via_drill.min for x in self.copper) / MM / 2
+            needed = {}
+
+            def fits(new, p, layer):
+                """Whether it may be there, or 'joined' if a track is at copper of its net"""
+                for t in cells.get((math.floor(p[0]), math.floor(p[1])), ()):
+                    if layer is not None and layer not in t.layers:
+                        continue
+                    if layer is not None and t.net == net and not t.hole:
+                        if id(t) not in own and apart([p], t.core)[0] < t.r:
+                            return 'joined'
+                        continue
+                    if (key := (id(t), layer)) not in needed:
+                        asked = [x for x, *_ in self.needs(new, t, places, any_of=True)] + ([new.r + self.bare(t), new.drill + PASTE if self.pasted(t) else -math.inf] if new.drill else [])
+                        needed[key] = max(asked, default=-math.inf) + t.r - LOOSE
+                    if apart([p], t.core)[0] < needed[key]:
+                        return False
+                return True
+
+            def leads_out(m, end, layer):
+                wide = max(size(layer).track_width.min / MM, min((size(layer).track_width.opt or size(layer).track_width.min) / MM, end[2]))
+                new = solid(TRACK, net, [layer], [(0, 0)], wide / 2)
+                far = lambda p: min(p[0] - x1, x2 - p[0], p[1] - y1, y2 - p[1])
+                at = lambda c: (end[0] + c[0] * WAYS, end[1] + c[1] * WAYS)
+                heap, seen, walls = [(far(end), (0, 0))], {(0, 0)}, set()
+                while heap and len(seen) < WHOLE:
+                    d, c = heapq.heappop(heap)
+                    if d <= 0:
+                        return True
+                    for q in ((c[0] + i, c[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1)):
+                        if q not in seen:
+                            seen.add(q)
+                            if there := fits(new, at(q), layer):
+                                if there == 'joined':
+                                    return True
+                                heapq.heappush(heap, (far(at(q)), q))
+                            else:
+                                walls.add(q)
+                return len(seen) >= WHOLE or any(fits(via, at(c), None) for c in seen - walls)
+            if not any(leads_out(m, end, layer) for m, end in zip(ms, ends) for layer in m.layers):
+                out.append(ms[0].item.number)
+        return out
+
+    def spots(self, f, parts, point, within, angles, flips=(False,), pads=(), lead=None, few=1, copper=True, known=None):
+        """[Spot]: the free places for a part nearest to a point, the nearest first, each as far from the others at least as the part is wide. Those with a pad that no track
+        gets out of (`shut_in`) only where there are not enough others, and after them. Free: by the
         rules its pads are clear of tracks, vias, drawings and the pads of others (judged as a track would be), no via's hole is beside its solder paste, all of
         it is on the board, its courtyard on no other of that side, nothing in a keep-out that is meant for it. Zones don't count, they are filled anew.
         parts: as for `upset`; pads: ids of those of its pads of which one is to be near, else its middle; lead: a track (New) from the point, its layers all
-        those it can be on, for `Spot.straight`; copper=False: only courtyards, edges and keep-outs count, the rest is told (`Spot.over`)"""
-        if within > NEAR and len(found := self.spots(f, parts, point, within / 2, angles, flips, pads, lead, few, copper)) == few:
+        those it can be on, for `Spot.straight`; copper=False: only courtyards, edges and keep-outs count, the rest is told (`Spot.over`); known: for this itself, what it found of places"""
+        known = {} if known is None else known
+        if within > NEAR and len(found := self.spots(f, parts, point, within / 2, angles, flips, pads, lead, few, copper, known)) == few and not found[-1].shut:
             return found
         x0, y0 = xy(f.position)
         mine = self._pads_of(f)
@@ -781,13 +854,13 @@ class Room:
             less = lambda a, b: (a[0] - b[2], a[1] - b[3], a[2] - b[0], a[3] - b[1])
             out, box = [(ROUND, less(around(core), around(line)), (yard, k)) for k, (layers, core) in enumerate(solids) if on in layers], things and around([p for m in things for p in m.core], max(m.r for m in things))
             return out + [(asked[k], less(around(t.core), box), (finer, k)) for k, t in enumerate(there) if box and (copper or isinstance(t.rule, set) or t.rule[0] == EDGE)]
-        out = []
+        out, round_ = [], []
 
         def look(way, at, corner, left):
             _, line, _, middle, _ = ways[way]
             place = lambda p: (at[0] + p[0], at[1] + p[1])
             left, sure = (coarse(way), (False,)) if left is None else left
-            if any(math.dist(place(middle), m) + corner < spread for _, m in out):
+            if any(math.dist(place(middle), m) + corner < (spread / 2 if s.shut else spread) for s, m in out):  # beside one that is shut in may be one that is not
                 return None
             sure = within_all([(outline, border)] * bool(outline), sure, place(line[0]), corner)
             if sure is None:
@@ -815,17 +888,20 @@ class Room:
             if outline and not all(outline.has(place(p)) for m in things for p in m.core):  # beyond the edge without crossing it: they lie outside its courtyard
                 continue
             pad, end = min(ends, key=lambda e: math.dist(place(e[1]), point))
-            straight = None
+            straight, there_ = None, [Thing(m.item, m.name, m.rule, m.net, m.layers, [place(p) for p in m.core], m.r, m.hole) for m in things]
             if lead and pad:
                 line, both = lead.at(point, place(end)), lead.layers & {x for m in things if m.item is pad and not m.hole for x in m.layers}
                 line.layers = frozenset([on if on in both else min(both)] if both else ())
-                there_ = [Thing(m.item, m.name, m.rule, m.net, m.layers, [place(p) for p in m.core], m.r, m.hole) for m in things]
                 straight = bool(both) and not self.hits(line, [t for t in self.near(self.reaches(line)) if id(t.item) not in own] + there_)
             over = () if copper else list(dict.fromkeys(called(t.item) if id(t.item) in news else t.name for k, t in enumerate(there) if any(need - apart([at], line)[0] > 1e-9 for need, line, _ in finer(way, k, at, 0))))
-            out.append((Spot(at, *way, pad and pad.number, gap, math.dist(place(middle), point), straight, over), place(middle)))
-            if len(out) == few:
+            if copper and (at, way) not in known:
+                round_ = round_ or [t for t in self.near(around([area[:2], area[2:]], OUT + 1)) if id(t.item) not in own]
+                known[at, way] = self.shut_in(there_, round_, [place(p) for p in ways[way][1]])
+            out.append((Spot(at, *way, pad and pad.number, gap, math.dist(place(middle), point), straight, over, known.get((at, way), [])), place(middle)))
+            shut = sum(bool(s.shut) for s, _ in out)
+            if len(out) - shut == few or shut == SHUT:
                 break
-        return [s for s, _ in out]
+        return sorted((s for s, _ in out), key=lambda s: bool(s.shut))[:few]
 
     def bare(self, thing):
         """How far round it there is no solder mask, where a via would drink the solder"""

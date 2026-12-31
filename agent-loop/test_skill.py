@@ -111,8 +111,8 @@ with pcb.edit('The zone') as e: e.zone(V, ['F.Cu', 'B.Cu'], area, priority=5)
 with pcb.edit('then its vias') as e: in_new(e)
 theirs = [v for v in pcb.api.get_vias() if v.net.name == V and 150 < v.position.x / 1e6 < 165 and v.position.y / 1e6 > 125]
 z = next(i for i in pcb.api.get_zones() if not i.is_rule_area() and i.net.name == V)
-spokes = z.proto.copper_settings.connection.thermal_spokes
-print('in two', len(theirs), spokes.gap.value_nm, spokes.width.value_nm)
+joins = z.proto.copper_settings.connection
+print('in two', len(theirs), joins.zone_connection, joins.thermal_spokes.gap.value_nm, joins.thermal_spokes.width.value_nm)
 with pcb.edit('Away') as e:
     for i in (*theirs, z): e.delete(i)
 print('far from pads and others', len(new) > 10 and all(math.dist(p, q.at) > 0.8 for p in at for x in pcb.parts() for q in x.pads) and all(math.dist(p, q) > 9 for p in at for q in at if p != q))
@@ -1001,7 +1001,7 @@ def steps(run, step):
     says('by a pad', made['pads'], 'R8 to 150,110.16 90°, pad 2 at 150,100', 'pad (150.0, 100.0) 90.0', 'pad (150.0, 100.0)\n', 'pad (151.0, 102.0)')
     meet = []
     step('meet', 'Schematic', lambda: meet.append(kc('py', stdin=MEET)))
-    says('a wire meets the open ends on its way', meet[0], 'it meets open ends on the way: 121.92,175.26', 'nets 1')
+    says('a wire meets the open ends on its way', meet[0], 'it meets on the way: open end at 121.92,175.26', 'nets 1')
     freed, repeated = [], []
     step('free', 'PCB', lambda: freed.append(kc('py', stdin=FREE)))
     run.check('references to the first free place, or told that there is none', ' texts of parts: ' in freed[0] and 0 < freed[0].count('no room for its reference') < 14, freed[0])
@@ -1691,12 +1691,30 @@ part = pcb.part('C503')
 part.item.position = vec((x, y))
 with pcb.edit('And there again') as e: e.update(part.item)
 '''
+BY_THE_SCRIPT = '''
+of = lambda net: [t for t in pcb.api.get_tracks() if t.net.name == net]
+mine = lambda: sorted((t for t in of('/CC1') if t.start.y >= 95e6 and t.start.x >= 85e6), key=lambda t: t.start.y)
+nets = [n for n, k in __import__('collections').Counter(t.net.name for t in pcb.api.get_tracks()).most_common(12)]
+with pcb.edit('Laid') as e:
+    for y in range(3): e.track((85, 95 + y), (95, 95 + y), net='/CC1', width=0.2)
+with pcb.edit('Changed') as e:
+    a, b, c = mine()
+    a.width, b.width = 300000, 300000
+    c.start = c.end + (c.start - c.end) * 0.5
+    for t in (a, b, c): e.update(t)
+with pcb.edit('Changed and put back, which is no change') as e: e.update(mine()[0])
+with pcb.edit('Over it') as e: e.track((85, 95), (95, 95), net='/CC1', width=0.5)
+with pcb.edit('Deleted') as e:
+    for t in mine()[:3]: e.delete(t)
+with pcb.edit('One') as e: e.remove(mine()[0])
+with pcb.edit('Many nets') as e: e.remove([t for n in nets for t in of(n)])
+'''
 ROOM_FOR = '''
 import math
 pin = next(q for q in pcb.part('U1').pads if q.net in [x.net for x in pcb.part('C503').pads])
 found = pcb.room_for('C503', near=str(pin), side='both')
 print(*found, sep='\\n')
-print('apart', all(math.dist(a[:2], b[:2]) > 0.4 for a in found for b in found if a is not b), 'sorted', found == sorted(found, key=lambda p: p.spot.gap))
+print('apart', all(math.dist(a[:2], b[:2]) > 0.4 for a in found for b in found if a is not b), 'sorted', found == sorted(found, key=lambda p: (bool(p.spot.shut), p.spot.gap)))
 p = next(p for p in found if p.spot.flip)
 with pcb.edit('There') as e:
     e.move('C503', to=p, angle=p.angle)
@@ -1813,6 +1831,13 @@ def six_layers(out):
         r = run.kc('py', code=1, stdin=ROOM_FOR)
         run.says('where there is room for a part', r, 'apart True sorted True', 'as said True True', 'no free place for U1 within 0.2 mm of C101.1')
         run.check('it is free there', '!' not in r.partition('no free place')[0] and 'overlaps' not in r, r)
+        r = run.kc('py', stdin=BY_THE_SCRIPT)
+        block = lambda name: r.partition(f': {name}\n')[2].partition('\nboard: ')[0]
+        run.says('tracks that a script changes itself are told: how many of which net, what about them, where', block('Changed'), '~ 2 tracks of /CC1: 0.2 -> 0.3 mm, at 85,9', '~ 1 track of /CC1: moved, at ')
+        run.check('  but not what is as it was', '~' not in r.partition('no change')[2].partition('Over it')[0], r)
+        run.says('a wider track over one that is there says that this one stays', block('Over it'), "1 track of /CC1 that lay there before", "e.remove_double('/CC1')")
+        run.says('what it deletes is told by net, one with its place', block('Deleted') + block('One'), '- 3 tracks of /CC1, at ', '- track /CC1 ')
+        run.check('  and of many nets a few lines and a sum', block('Many nets').count('\n  - ') + block('Many nets').startswith('  - ') == 6 and re.search(r'and \d+ tracks more, deleted or changed, of ', block('Many nets')), block('Many nets'))
         run.says('a new outline names what is beyond it', run.kc('py', stdin=VIA_NARROWER), "! beyond the board's edge or too near to it: ", 'pad H103.1 (GND) at ')
         run.kc('stop', '--discard')
         for path in [f'{d}/{f}' for d, _, files in os.walk(f'{directory}/files') for f in files if f.endswith('.kicad_sch')]:
@@ -1992,7 +2017,7 @@ def headless(out):
         run.kc('py', stdin=f"with sch.edit('Out', sheet=1) as e: e.remove({refs!r})")
         r = run.kc('py', stdin=SMALL_ONES)
         run.says('stacked pin numbers, places as seen from a chip, vias between two fills', r, "pads ['7'] ['1', '2'] ['A1', 'A2', 'A3', 'B7'] ['1,2', '3']", 'of True', 'far from pads and others True',
-                 'refused: nothing done: via /pic_sockets/VCC_PIC at 155,130', 'whose net KiCad would give', 'in two 2 500000 500000')
+                 'refused: nothing done: via /pic_sockets/VCC_PIC at 155,130', 'whose net KiCad would give', 'in two 2 3 500000 500000')
         run.kc('export', 'pdf', '-o', f'{out}/framed')
         run.check('the pdf has the frame with the title block', 'Title:' in subprocess.run(['pdftotext', f'{out}/framed/pic_programmer.pdf', '-'], capture_output=True, text=True).stdout)
         r = run.kc('py', stdin=BAD_FOOTPRINT)
@@ -2226,6 +2251,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument('--gui', action='store_true')
 p.add_argument('--headless', action='store_true')
 p.add_argument('--locks', action='store_true', help='only the rule about lock files')
+p.add_argument('--layers', action='store_true', help='only the dense board: what is told of tracks, vias and places on it')
 p.add_argument('--film', action='store_true')
 p.add_argument('--out', default=f'{tempfile.gettempdir()}/kicad-skill-test')
 a = p.parse_args()
@@ -2245,8 +2271,8 @@ def one(kind):
         raise
 
 
-kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless or a.locks)]
-threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks', 'layers', 'cuts'] * ('headless' in kinds) + ['locks'] * a.locks]
+kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless or a.locks or a.layers)]
+threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks', 'layers', 'cuts'] * ('headless' in kinds) + ['locks'] * a.locks + ['layers'] * a.layers]
 for t in threads:
     t.start()
 for t in threads:

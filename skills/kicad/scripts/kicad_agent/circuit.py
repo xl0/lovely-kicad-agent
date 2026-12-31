@@ -2,7 +2,10 @@
 import collections
 import math
 
-from .schematic import mm, natural
+from kipy.proto.schematic import schematic_types_pb2 as st
+from kipy.schematic_types import BusEntry, GlobalLabel, HierarchicalLabel, LocalLabel, SchematicLine, SchematicSymbolInstance, SheetSymbol
+
+from .schematic import Part, mm, natural, sheet_key
 
 
 def circuit(document):
@@ -93,6 +96,133 @@ class Wiring:
                     found[q] = p, key
                     todo.append(q)
         return found
+
+
+class Joined:
+    """What the sheet of a block joins, by its wires, by names and by the nets there are: as it was, with all that the block makes but its wires; after the block, as it is.
+    What is new at a place joins what is there, but for the ends of the block's wires: `join` says so. `things` {point: [(kind, in words, made by the block)]}: where something
+    connects, kind 'pin', 'power' or 'label', nothing for the end of a wire."""
+
+    def __init__(self, edit, drawn=()):
+        """`drawn`: the wires that the block draws, each a list of corners"""
+        document, scope, key, made = edit.document, edit._scope, sheet_key(edit.sheet), {}
+        every = {i.id.value: i for i in scope.get_items()}
+        on_net, nets = document.net_pins() if edit._open else {}, document.nets()
+        if edit._open:
+            made = {i.id.value: i for s, i in (*edit.new.values(), *edit.created) if s is scope}
+            every |= {i.id.value: i for s, i in (*edit.touched.values(), *edit.updated.values()) if s is scope} | made
+            every = {k: i for k, i in every.items() if k not in edit.removed and not (k in made and isinstance(i, SchematicLine))}
+        self.things, self._up, links, pins = {}, {}, [], []  # links: [(what is at a point, (kind, name) of what else is joined to it)]
+
+        def add(p, i, kind, words, id, name=None):
+            there = self.things.setdefault(p, [])
+            at = (p, len(there)) if i.id.value in made else p  # what is new is apart at first
+            there.append((kind, words, i.id.value in made))
+            if kind == 'pin':
+                pins.append((at, words if words != 'bus entry' else id))
+            if name:
+                links.append((at, name))
+            was(at, id)
+
+        def was(at, id):
+            if (net := nets.get((key, id))) and not net.startswith('unconnected-'):
+                links.append((at, ('net', net)))
+        for i in every.values():
+            if isinstance(i, (LocalLabel, GlobalLabel, HierarchicalLabel)):
+                add(mm(i.position), i, 'label', f'label {i.text.value!r}', i.id.value, ('global' if isinstance(i, GlobalLabel) else 'local', i.text.value))
+            elif isinstance(i, SchematicSymbolInstance):
+                part = Part(document, edit.sheet, i)
+                for pin in part.pins:
+                    if part.power:
+                        add(pin.at, i, 'power', part.value, pin.id, None if part.lib.endswith(':PWR_FLAG') else ('global', part.value))
+                    else:
+                        add(pin.at, i, 'pin', str(pin), pin.id)
+            elif isinstance(i, SheetSymbol):
+                for pin in i.pins:
+                    add(mm(pin.position), i, 'pin', f'sheet pin {pin.text.value!r}', pin.id.value)
+            elif isinstance(i, BusEntry):
+                for p in mm(i.position), mm(i.position + i.size):
+                    add(p, i, 'pin', 'bus entry', i.id.value)
+        lines = [i for i in every.values() if isinstance(i, SchematicLine)]
+        self.buses, wires = [(mm(i.start), mm(i.end)) for i in lines if i.type == st.SLT_BUS], [i for i in lines if i.type == st.SLT_WIRE]
+        for i in wires:
+            for p in mm(i.start), mm(i.end):
+                self.things.setdefault(p, [])
+            was(mm(i.start), i.id.value)
+        self._drawn = collections.Counter(p for line in drawn for ends in zip(line, line[1:]) for p in ends)
+        self._wiring = Wiring(wires, [p for p, there in self.things.items() if not there or not all(made for *_, made in there)])
+        self._lines = collections.defaultdict(list), collections.defaultdict(list)  # the points with one x, with one y
+        self._at = {}  # {point: all that is there, joined or not}
+        for p in {*self.things, *self._drawn}:
+            for axis in 0, 1:
+                self._lines[axis][p[axis]].append(p)
+            old = [self._wiring.of[p]] if p in self._wiring.of else {self._wiring.of[a] for a, b in self._wiring.lines.values() if touches(p, a, b)}
+            self._at[p] = [*old, *((p, n) for n, (*_, new) in enumerate(self.things.get(p, ())) if new)] or [(p, 0)]
+            if p not in self._drawn:
+                self.join(p)
+        for at, name in links:
+            if name[0] != 'net' or not edit._open or not (edit.removed or edit.updated or edit.touched):  # else the block may have parted what was one
+                self._up[self._root(at)] = self._root(name)
+        self._names = {at for at, name in links if not name[1].startswith('Net-(')}
+        self._pins = pins + [(at, str(pin)) for at, (kind, net) in links if kind == 'net' for pin in on_net.get(net, ())]
+
+    def _root(self, k):
+        k = self._wiring.of.get(k, k)
+        while self._up.get(k, k) != k:
+            k = self._up[k]
+        return k
+
+    def nets(self, p):
+        """All that is at a point: one, if it is joined. The same for all points that are joined"""
+        return {self._root(k) for k in self._at[p]}
+
+    def join(self, *points):
+        for p in points:
+            for k in self._at[p]:
+                self._up[self._root(k)] = self._root(self._at[points[0]][0])
+
+    def one(self, *points):
+        """Whether all that is there is joined"""
+        return len(set().union(*map(self.nets, points))) == 1
+
+    def by_wires(self, p, q):
+        """Whether wires join them already"""
+        return p == q or p in self._wiring.of and self._wiring.of[p] == self._wiring.of.get(q)
+
+    def on(self, a, b):
+        """The points on a wire along x or y"""
+        axis = 0 if a[0] == b[0] else 1
+        return [p for p in self._lines[axis].get(a[axis], ()) if touches(p, a, b)]
+
+    def ways(self, p):
+        """How many wires lead away from there"""
+        return (len(self._wiring.edges[p]) if p in self._wiring.of else 2 * sum(isinstance(k, int) for k in self._at.get(p, ()))) + self._drawn[p]
+
+    def pins(self, p):
+        """Those of its net, here and elsewhere"""
+        return {name for at, name in self._pins if self._root(at) in self.nets(p)}
+
+    def named(self, p):
+        """Whether its net has a name, by a label or a power symbol"""
+        return any(self._root(at) in self.nets(p) for at in self._names)
+
+    def is_pin(self, p):
+        return any(kind != 'label' for kind, *_ in self.things.get(p, ()))
+
+    def others(self, p):
+        """Whether there is something that the block has not put there for its wires: a pin, a wire, or what was there before"""
+        return self.ways(p) > self._drawn[p] or any(kind == 'pin' or not made for kind, _, made in self.things.get(p, ()))
+
+    def on_bus(self, p):
+        return any(touches(p, a, b) for a, b in self.buses)
+
+    def is_open(self, p):
+        """What waits for a wire: the end of one that leads to one pin at most, or a label at no pin or wire whose name no pin has"""
+        return self.ways(p) < 2 and not self.is_pin(p) and not self.on_bus(p) and len(self.pins(p)) < (1 if self.named(p) else 2)
+
+    def words(self, p):
+        what = ' and '.join(dict.fromkeys(words for _, words, _ in self.things.get(p, ()))) or ('open end' if self.ways(p) == 1 else 'wire')
+        return f'{what} at {p[0]:g},{p[1]:g}'
 
 
 def touches(p, a, b):

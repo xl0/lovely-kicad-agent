@@ -49,7 +49,7 @@
 //   open NET LINES no-way|no-room|no-time X Y ...   no-way: not even across the others' new lines. X Y: where a search began in vain
 //                                  no-time: not looked for to the end
 //   far NET MM VIAS STRAIGHT           with far=TIMES: a line whose way was longer than so many times the straight one, and by 30 mm at least: left open
-//   unfit NET                         what was `laid` of it does not fit past what is fixed, or does not join it: it was laid anew
+//   unfit NET [X Y]                   what was `laid` of it does not fit past what is fixed, first at X Y, or does not join it on the grid: it was laid anew
 //   clash X Y NAME NAME ...           there the first had no room, as the others wanted it too
 //   crossed GROUP X Y NAME ...        the group has to go, for these nets; X Y: a place of the first one
 //   vias NET HAS LEAST MM             with the others as they lie the net could do with LEAST vias, and MM more of track
@@ -1362,7 +1362,7 @@ int main( int argc, char** argv )
         erase_if( order, [&]( int i ) { return !there.count( i ); } ); poured.clear();
     }
     // What was laid before and still leads from one end to the other past all that is fixed stays, till others need the room
-    vector<int> fresh; int kept = 0; ostringstream unfit;
+    vector<int> fresh; int kept = 0; ostringstream unfit; map<int, Cell> stuckAt;   // by index: where a path does not fit
     map<int, pair<vector<Path>, int>> start;   // by index: what lay there, also of nets with a line open, and how many are
     for( auto& [i, corners] : laid )
     {
@@ -1378,7 +1378,7 @@ int main( int argc, char** argv )
                 if( ok && layerRoutable[l] ) if( const int o = owner[trackMap( n.cls, l )][was], v = owner[trackMap( n.cls, l )][x + y * NX]; n.passes( o, v ) && n.passes( v, o ) ) ok = false;   // from one pad to another
                 p.states.push_back( x + y * NX + l * NXY ); }
         }
-        if( ok ) n.paths.push_back( move( p ) );
+        if( ok ) n.paths.push_back( move( p ) ); else stuckAt.insert( { i, x + y * NX } );
     }
     for( int i : order )
     {
@@ -1396,7 +1396,7 @@ int main( int argc, char** argv )
         }
         set<int> pieces; for( size_t k = 0; k < n.terms.size(); k++ ) pieces.insert( top( k ) );
         const bool whole = pieces.size() < 2; start[i] = { n.paths, (int) pieces.size() - 1 };
-        if( !whole ) { n.paths.clear(); fresh.push_back( i ); unfit << "unfit " << n.id << "\n"; } else { mark( n ); kept++; }
+        if( !whole ) { n.paths.clear(); fresh.push_back( i ); unfit << "unfit " << n.id; if( stuckAt.count( i ) ) unfit << " " << cx( stuckAt[i] % NX ) << " " << cy( stuckAt[i] / NX ); unfit << "\n"; } else { mark( n ); kept++; }
     }
     if( talk && !laid.empty() ) cerr << kept << " nets stay as they were, " << fresh.size() << " to lay\n";
     const bool gentle = P["gentle"] > 0;   // no negotiation: what finds no room at once makes some in the tidy pass, by few others giving way

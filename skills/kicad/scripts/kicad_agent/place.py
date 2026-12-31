@@ -1399,7 +1399,7 @@ def moved(board, made, message, more=''):
                 labelled(now[x['id']], x['texts'])
                 e.update(now[x['id']])
         for i in made['removed']:
-            e.delete(left[i])
+            e.delete(left[i], say=False)
         for x in made.get('add', ()):
             e.create(unwrap(Any.FromString(base64.b64decode(x))), say=False)
         e.changes.append(f'{len(made["parts"])} part{"s" * (len(made["parts"]) != 1)} moved' + (f', {len(made["removed"])} tracks and vias taken up' if made['removed'] else '') + (f', {len(made["add"])} laid as they were' if made.get('add') else ''))

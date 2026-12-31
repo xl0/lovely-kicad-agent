@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -88,6 +88,11 @@ t.locked = True
 pcb.api.update_items([t])
 print(t.id.value)'''
 
+GROUP = '''
+from kipy.board_types import Group
+g = Group()
+g.items = [t for t in pcb.api.get_tracks() if t.net.name == sys.argv[1]]
+pcb.api.create_items([g])'''
 
 def check(what, ok, more=''):
     print(f'{"ok  " if ok else "FAIL"}  {what}' + (f'\n{more}' if not ok else ''), flush=True)
@@ -278,6 +283,18 @@ print(json.dumps({n: sorted(v) for n, v in out.items()}))""", f'{os.path.dirname
     code, out = board.kc('route', '--from', '9')
     check('  no such plan: told', code and 'no such plan' in out, out)
     board.kc('stop', '--discard')
+    # A lies in the middle of the only gap of a fence: B gets through if it moves, C is as the plan before had it
+    board = Small('going2', {'A': ((15, 10), (45, 10)), 'B': ((15, 14), (45, 14)), 'C': ((15, 30), (15, 45))},
+                  [*((layer, (30, a), (30, b), None) for layer, a, b in (('F.Cu', 5.7, 9.25), ('F.Cu', 10.75, 49.3), ('B.Cu', 5.7, 49.3))), ('F.Cu', (15, 10), (45, 10), 'A')])
+    board.kc('start', '--convert')
+    code, out, first, d = board.route('B', 'C', checked=False)
+    was = laid(board, d)
+    code, out, plan, d = board.route('--from', '1', '--may-move', 'A')
+    check('  with --may-move: what lay there gives way, the rest stays as the plan had it', first and first['open'] == 1 and not code and plan and not plan['open'] and re.search(r'^moved to make room: A$', out, re.M)
+          and [w for w in was if w[0] == 'C'] == [w for w in laid(board, d) if w[0] == 'C'], out)
+    code, out, plan, then = board.route('--from', '2', '--may-move', 'A')
+    check('  and from that plan on: what it moved begins where it put it', not code and plan and not plan['open'] and sorted(laid(board, d)) == sorted(laid(board, then)), f'{sorted(laid(board, d))}\n{sorted(laid(board, then))}\n{out}')
+    board.kc('stop', '--discard')
 
 
 def pushing():
@@ -411,6 +428,22 @@ def in_the_way():
           and 'lay on something else or too near to it: 1 tracks and vias of A' in out, out)
     board.kc('stop', '--discard')
 
+    # Each net of --may-move that stays is told with its own reason
+    lies = {'LOCKED': 22, 'GROUPED': 25, 'GRID': 28.013, 'KEPT': 31, 'NEAR': 34, 'FREE': 37}
+    board = Small('stays', {'A': ((15, 12), (45, 12)), 'OPEN': ((15, 40), (45, 40)), **{n: ((15, y), (45, y)) for n, y in lies.items()}},
+                  [('F.Cu', (15, y), (45, y), n) for n, y in lies.items() if n not in ('GRID', 'NEAR')] + [('F.Cu', (15, 40), (30, 40), 'OPEN')] + [('F.Cu', (x, lies[n]), (x + 10, lies[n]), n) for n in ('GRID', 'NEAR') for x in (15, 25, 35)])
+    board.kc('start', '--convert')
+    board.py(LOCK, 'LOCKED')
+    board.py(GROUP, 'GROUPED')
+    code, out, plan, _ = board.route('A', '--may-move', '*', '--leave', 'KEPT', '--keep-off', '20,33.5,24,34.5', checked=False)
+    why = {n: line for line in re.findall(r'^could not be moved, .*', out, re.M) for n in re.findall(r'\b[A-Z]{4,}\b', line.partition(': ')[2])}
+    says = {'LOCKED': 'locked', 'GROUPED': 'in a group', 'GRID': "not on the router's grid of 0.05 mm", 'KEPT': 'kept by --leave', 'NEAR': 'too near to something', 'OPEN': 'open themselves'}
+    check('--may-move: which nets could not be moved, and for each of them why', not code and plan and set(why) == set(says) and all(what in why[n] for n, what in says.items()), out)
+    check('  where, and what to do about it', 'LOCKED (30,22)' in why.get('LOCKED', '') and 'GRID (30,28.01)' in why.get('GRID', '') and '--again' in why.get('GRID', '') and re.search(r'NEAR \((19|2[34])(\.\d+)?,34\)', why.get('NEAR', '')), out)
+    code, out, plan, _ = board.route('A', 'GRID', '--again', checked=False)
+    check('  and that does it: named with --again it is laid anew', not code and plan and not plan['open'] and plan['removed'], out)
+    board.kc('stop', '--discard')
+
     # F.Cu has a wall, so A has to go down and up again
     wall = [('F.Cu', (30, 5.7), (30, 49.3), None)]
     board = Small('through', {'A': ((20, 20), (40, 20))}, wall, 2)
@@ -422,6 +455,44 @@ def in_the_way():
     code, out, *_ = board.route('A', '--keep-off', '6,6,59,49:In1.Cu:vias')
     check('  another word there is refused', code and ':tracks' in out, out)
     board.kc('stop', '--discard')
+
+
+def on_time():
+    """Far more lines than get through the gaps of two fences: the last ones are pushed for one by one, and all that has to end with the seconds asked for"""
+    nets = {f'N{k}': ((8 + k % 3 * 1.5, 8 + k * 2), (57 - k % 3 * 1.5, 8 + (k * 7) % 20 * 2)) for k in range(20)}
+    fences = [(layer, (x, a), (x, b), None) for x, gap in ((25, 15), (40, 35)) for layer in ('F.Cu', 'B.Cu') for a, b in ((5.7, gap), (gap + 3.2, 49.3))]
+    board = Small('on_time', nets, fences)
+    board.kc('start', '--convert')
+    t = time.time()
+    code, out, plan, _ = board.route('--all', '--seconds', '12', checked=False)
+    took, said = time.time() - t, re.search(r'(\d+) s, (\d+) of them searching', out)
+    check('--seconds holds for all searches together, and the answer tells how long they took', not code and plan and plan['open'] > 3 and said and 8 <= int(said[2]) <= 15 and took < 12 + 12, f'{took:.0f} s: {out}')
+    board.kc('stop', '--discard')
+
+
+def ways_out():
+    """pcb.room_for: a place in a ring of track, where the part fits: no way out of it but by a via"""
+    ring = [(32, 18.5), (35, 18.5), (35, 21.5), (32, 21.5), (32, 18.5)]
+    ask = '''
+import time
+t = time.time()
+for within in (6, 0.5):
+    found = pcb.room_for('N0', near=(33.5, 20), within=within)
+    print(within, [32 < p.x < 35 and 18.5 < p.y < 21.5 for p in found], [p.spot.shut for p in found], *found, sep=' | ')
+with pcb.edit('There') as e: e.move('N0', near=(33.5, 20))
+print('stands', 32 < pcb.part('N0').at[0] < 35)
+print(f'took {time.time() - t:.1f} s')'''
+    for name, below in (('ring', ()), ('ring2', [('B.Cu', (27, 14 + .7 * k), (40, 14 + .7 * k), None) for k in range(18)])):  # so near to each other that no via fits between
+        board = Small(name, {'N': ((50, 40), (15, 20))}, [*(('F.Cu', a, b, None) for a, b in zip(ring, ring[1:])), *below])
+        board.kc('start', '--convert')
+        out = board.py(ask)
+        far, near = (re.search(rf'^{w} \| (.*?) \| (.*?) \| (.*)', out, re.M) for w in (6, 0.5))
+        if not below:
+            check('room_for: a place in a ring of track is good if a via fits there', far and far[1].startswith('[True') and 'SHUT IN' not in out and 'stands True' in out, out)
+        else:
+            check('  if none does, others come first', far and far[1].startswith('[False') and far[2].startswith('[[]') and 'stands False' in out, out)
+            check('  and where there is no other it is told, with the pad; all three in seconds', float(re.search(r'took (\S+) s', out)[1]) < 15 and near and 'False' not in near[1] and near[2].startswith("[['1']") and '[]' not in near[2] and 'SHUT IN: no track gets out of pad 1' in near[3], out)
+        board.kc('stop', '--discard')
 
 
 def currents():

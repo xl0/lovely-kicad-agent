@@ -46,8 +46,11 @@ One block works on one sheet: `sheet=` (page number, name or path; refused if se
 - `wire`: KiCad draws all wires of a block together, round symbols and texts, so put what belongs together in one block. An end
   may also be a label or a sheet's pin (an object: what `e.label` returns, or from `e.scope`). With an (x, y) among the points
   it goes just there, through whatever is in the way: only where KiCad finds no good way.
-  Between two pins in line it goes straight, through the open ends of other wires that lie on the way (of a net with no other pin, or the same
-  net) and says so; KiCad's own way would go round them and leave them open. An end of a net with other pins is not met: that would be a short.
+  Between two pins in line it goes straight through what lies there to be met, and says so (`it meets on the way`): a label that hangs on nothing and whose name no pin
+  has yet, an open end of a wire, a label or pin of the same net. It goes round all else.
+- Read the lines with `!`. `NOT joined`: a label, open end or pin on the way was left out, as it may be another net's; if it is meant, name its place among
+  the points. `also joins what lies on it`: a wire you drew by places, or a stub, runs over another net or ends on it, mostly a short: put it elsewhere.
+  `is on no wire or pin`: a label that names nothing yet. Safest is a label at a pin (`e.label('SDA', 'U2.4')`) or an end of the wire (`e.wire('U2.4', label)`).
 - Pins that touch are joined, and so is a pin or a wire's end on a wire. Two wires that only cross are not. Junctions come and go
   by themselves; the no-connect of a pin goes when it gets a wire, label, power symbol or a new part's pin.
 - A stub leads out of the pin, and `power` points that way: ground stands upright only at a pin that points down. Elsewhere wire

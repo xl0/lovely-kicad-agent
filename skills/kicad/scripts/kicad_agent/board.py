@@ -20,7 +20,7 @@ from kipy.common_types import Text
 from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
 from kipy.proto.board.board_rules_pb2 import DRCET_OVERLAPPING_FOOTPRINTS
-from kipy.proto.board.board_types_pb2 import ZCS_FULL, ZT_RULE_AREA, PadType
+from kipy.proto.board.board_types_pb2 import ZCS_FULL, ZCS_THERMAL, ZT_RULE_AREA, PadType
 from kipy.proto.common.commands.editor_commands_pb2 import GetItemsResponse, ItemStatusCode
 from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
 from kipy.proto.common.types.base_types_pb2 import KIID
@@ -39,6 +39,8 @@ F_CU, B_CU = BoardLayer.BL_F_Cu, BoardLayer.BL_B_Cu
 OTHER = {'front': 'back', 'back': 'front'}
 FAR = 3  # mm: if the nearest free place for a part is farther away, what a nearer one costs is told
 FEW = 20  # so many places are told
+GROUPS = 6  # and so many lines about tracks and vias that a script deleted or changed itself
+COPPER = Track, ArcTrack, Via
 POWER = (8, 9)  # EPT_POWER_INPUT, EPT_POWER_OUTPUT: pins of supplies
 
 
@@ -207,7 +209,8 @@ class Place(collections.namedtuple('Place', 'x y angle side spot ref near')):
         s, near = self.spot, self.near if isinstance(self.near, str) else 'there'
         return f'{self.ref} at {self.x:g},{self.y:g} {self.angle:g}°' + (f', then flipped to the {self.side}' if s.flip else '') + ': ' + (f'pad {s.pad} {s.gap:.2f} mm from {near}, ' if s.pad else '') + \
             f'its middle {s.far:.2f}' + ('' if s.pad else f' mm from {near}') + {True: ', a straight track fits', False: ', no straight track', None: ''}[s.straight] + \
-            (f'; it would lie on {", ".join(s.over[:FEW])}' + f' and {len(s.over) - FEW} more' * (len(s.over) > FEW) if s.over else '')
+            (f'; it would lie on {", ".join(s.over[:FEW])}' + f' and {len(s.over) - FEW} more' * (len(s.over) > FEW) if s.over else '') + \
+            (f'; SHUT IN: no track gets out of pad{"s" * (len(s.shut) > 1)} {", ".join(s.shut[:FEW])}, nor is there room for a via' if s.shut else '')
 
     __repr__ = __str__
 
@@ -325,7 +328,8 @@ class Board(Setup, Document):
     def room_for(self, ref, near, within=10, angle=None, side=None, pad=None, few=5):
         """The free places for a part nearest to `near`, a pad or a point: [Place], the nearest first, each at least the part's width from the others. Free of
         courtyards on that side, tracks, vias, keep-outs, the pads of others and the edge, by the board's rules. Near is that pad of its own that is of
-        the same net, or `pad`, else its middle. angle: this one only, else as it is and turned by 90, 180 and 270; side: 'front', 'back' or 'both', else that where it is."""
+        the same net, or `pad`, else its middle. angle: this one only, else as it is and turned by 90, 180 and 270; side: 'front', 'back' or 'both', else that where it is.
+        Places where no track gets out of one of its pads (`spot.shut`) come last."""
         from .room import Room
         if side not in (None, 'front', 'back', 'both'):
             raise Problem(f"side is 'front', 'back' or 'both', not {side!r}")
@@ -659,6 +663,7 @@ class BoardEdit(Edit):
         self._tracks = document.api.get_tracks()
         calllog.note(tracks=len(self._tracks))
         self._gone = set()  # ids of what is deleted
+        self._by_script = {}  # id: (track or via that the script itself deleted or changed, whether deleted), see _told_copper
         self._around = None  # (the Room, of what state), see _room
         self._texts = None  # the texts of their own, once `text` has read them
 
@@ -734,9 +739,17 @@ class BoardEdit(Edit):
     def _point(self, p):
         return self._pad(p).at if isinstance(p, str) else mm(p.position) if isinstance(p, Via) else (p[0], p[1])
 
-    def delete(self, item, scope=None):
+    def delete(self, item, scope=None, say=True):
+        """The report tells which tracks and vias go, by net, unless `say` is False: for calls that tell it themselves"""
         super().delete(item, scope)
         self._gone |= {item.id.value} - {''}  # none: made in this block
+        self._note(item, True, say)
+
+    def _note(self, item, gone, say):
+        if isinstance(item, COPPER) and item.id.value:
+            self._by_script.pop(item.id.value, None)
+            if say:
+                self._by_script[item.id.value] = item, gone
 
     def _edges(self):
         """The board's edge as the block leaves it so far"""
@@ -1013,14 +1026,14 @@ class BoardEdit(Edit):
                     p = mm(getattr(t, end))
                     setattr(t, end, vec((x(p[0]), p[1])))
             t.layer = swap[t.layer]
-            self.update(t)
+            self.update(t, say=False)
         vias = self.document.api.get_vias()
         if blind := [v for v in vias if v.type != ViaType.VT_THROUGH]:
             raise Problem(f'{len(blind)} vias are blind or buried (at {places(blind)}): not turned here. Nothing was done')
         for v in vias:
             p = mm(v.position)
             v.position = vec((x(p[0]), p[1]))
-            self.update(v)
+            self.update(v, say=False)
         zones = self.document.api.get_zones()
         for z in zones:
             for ring in (z.outline.outline, *z.outline.holes):
@@ -1073,13 +1086,14 @@ class BoardEdit(Edit):
         self._flips.append(self._part(ref))
         self._placed.add(self._flips[-1].item.id.value)
 
-    def update(self, item, scope=None):
+    def update(self, item, scope=None, say=True):
         if any(p.item is item for p in self._flips):
             raise Problem(f'{item.reference_field.text.value}: flip it after its other edits, or in a block of its own')
         if isinstance(item, Field):  # has no id of its own to send it by; a pad or shape kicad-python refuses at the end
             raise Problem(f'the field {item.name} is in the coordinates of its footprint: update the footprint, or use e.text()')
         if isinstance(item, FootprintInstance):
             self._part(Footprint(item))
+        self._note(item, False, say)
         return super().update(item, scope)
 
     def _ends_at(self, part):
@@ -1094,7 +1108,10 @@ class BoardEdit(Edit):
         nearer = [p for p in self.document._spots(*what, copper=False) if p.spot.over] if not found or found[0].spot.gap > FAR else []
         if not found:
             raise Problem(f'no free place for {part.ref} within 50 mm of {near}' + (f'. But for copper: {nearer[0]}' if nearer else ''))
-        return found[0], f'  nearer only on copper of others: {nearer[0]}' if nearer else ''
+        shut = found[0].spot.shut
+        words = [f'  nearer only on copper of others: {nearer[0]}'] if nearer else []
+        words += [f'  SHUT IN: no track gets out of its pad{"s" * (len(shut) > 1)} {", ".join(shut)}, nor is there room for a via; no better place was found near there'] if shut else []
+        return found[0], '\n'.join(words)
 
     def track(self, *points, layer=None, width=None, net=None):
         """Track from point to point, straight, on one layer: that of the first pad named if it is on one copper layer only, else F.Cu. The net is
@@ -1398,8 +1415,10 @@ class BoardEdit(Edit):
                 setattr(zone.proto.rule_area_settings, f'keepout_{k}', True)
         else:
             zone.net = net = self._net([], net)
-            spokes = zone.proto.copper_settings.connection.thermal_spokes  # left out they are 0: KiCad cuts such pads off, or not, by chance
-            spokes.gap.value_nm, spokes.width.value_nm = (round(v * 1e6) for v in thermal)
+            connection = zone.proto.copper_settings.connection
+            # Left out, an older KiCad joins the pads solidly, and by spokes once the file is read again (kicad-cli)
+            connection.zone_connection = ZCS_FULL if solid else ZCS_THERMAL
+            connection.thermal_spokes.gap.value_nm, connection.thermal_spokes.width.value_nm = (round(v * 1e6) for v in thermal)  # left out they are 0
         for attribute, value in (('clearance', clearance), ('min_thickness', min_width)):
             if value is not None:
                 setattr(zone, attribute, round(value * 1e6))
@@ -1407,8 +1426,6 @@ class BoardEdit(Edit):
             zone.priority = priority
         if name:
             zone.name = name
-        if solid:
-            zone.proto.copper_settings.connection.zone_connection = ZCS_FULL
         self.changes.append(f'+ {"keep-out " + keepout if keepout else "zone " + net.name} {" ".join(layers)}{", solid to its pads" if solid else ""}: {len(corners)} corners ' +
                             ' - '.join(f'{x:g},{y:g}' for x, y in corners))
         return self.create(zone, say=False)
@@ -1475,8 +1492,8 @@ class BoardEdit(Edit):
         with self.document.fills.outlines():
             items = [i for i in self.document.api.get_items_by_net(n) if isinstance(i, what)]
         for i in items:
-            self.delete(i)
-        self.changes.append(f'- {len(items)} tracks and vias of {n.name}')
+            self.delete(i, say=False)
+        self.changes.append(f'- {counted(items) or "no tracks or vias"} of {n.name}' + (f', at {places(items)}' if items else ''))
 
     def _copper(self, nets):
         """Tracks and vias, all that have a net or those of `nets` (names, globs)"""
@@ -1517,7 +1534,7 @@ class BoardEdit(Edit):
         self.changes.append(f'{"would remove" if dry else "-"} {len(gone)} tracks and vias that lie in others of their net' + (': ' + ', '.join(f'{n} {k}' for n, k in count.most_common(8)) if gone else ''))
         if not dry:
             for i in gone.values():
-                self.delete(i)
+                self.delete(i, say=False)
 
     def remove_loose(self, nets=None, area=None, dry=False):
         """Removes tracks and vias that lead nowhere: of all nets or `nets` (names, globs), all over or inside `area` (x1, y1, x2, y2).
@@ -1624,7 +1641,7 @@ class BoardEdit(Edit):
         items, net = list(items), self._net([], net)
         for i in items:
             i.net = net
-            self.update(i)
+            self.update(i, say=False)
         self.changes.append(f'{counted(items)} to {net.name}')
 
     def remove(self, what, stubs=False):
@@ -1638,7 +1655,8 @@ class BoardEdit(Edit):
         if part:
             self._leave(part, stubs)
         self.delete(part.item if part else what)
-        self.changes.append(f'- {part.ref if part else describe(what)}')
+        if not isinstance(what, COPPER):
+            self.changes.append(f'- {part.ref if part else describe(what)}')
 
     def _leave(self, part, stubs):
         pads = [(p.at, reach(p.item), p.net, on_layers(p.item), str(p)) for p in part.pads]
@@ -1727,12 +1745,13 @@ class BoardEdit(Edit):
         told = {}
         for item, ref, stubs in self._hanging() if self._left else ():
             if stubs:
-                self.delete(item)
+                self.delete(item, say=False)
             told.setdefault((ref, stubs, item.net.name), []).append(item)
         for (ref, stubs, net), items in told.items():
-            self.changes.append(f'  removed with {ref}: {counted(items)} of {net}' if stubs else
+            self.changes.append(f'  removed with {ref}: {counted(items)} of {net}, at {places(items)}' if stubs else
                                 f'  left hanging by {ref}: {counted(items)} of {net}, at {places(items)} (stubs=True takes them along)')
         self._judged()
+        self._told_copper()
         self._each_once()
         self._on_old_fill()
         self._too_near()
@@ -1761,10 +1780,29 @@ class BoardEdit(Edit):
             raise Problem(f'nothing done: {", ".join(drawn(i) for i in lost[:6])}{" ..." if len(lost) > 6 else ""}: only a zone of this block joins {"it" if len(lost) == 1 else "them"} to {lost[0].net.name}, and the copper of another net lies there '
                           'still, whose net KiCad would give. The zone in a block of its own first, then these; or a track to a pad of the net with them')
 
+    def _told_copper(self):
+        """Tells what the script itself deleted or changed of tracks and vias: how many of which net, where, and what is another"""
+        groups = collections.defaultdict(list)
+        for i, gone in self._by_script.values():
+            if gone:
+                groups[i.net.name, ''].append(i)
+            elif i._as_read and (was := self.document.api._item_from_message(i._as_read)).proto != i.proto:
+                size = lambda x: f'{x.diameter / 1e6:g}/{x.drill_diameter / 1e6:g}' if isinstance(x, Via) else f'{x.width / 1e6:g}'
+                on = lambda x: '' if isinstance(x, Via) else layer_name(x.layer)
+                at = lambda x: [(p.x, p.y) for p in ([x.position] if isinstance(x, Via) else [x.start, x.end])]
+                words = [f'{f(was)} -> {f(i)}{unit}' for f, unit in ((size, ' mm'), (on, ''), (lambda x: x.net.name or 'no net', '')) if f(was) != f(i)] + ['moved'] * (at(was) != at(i))
+                groups[was.net.name, ', '.join(words) or 'changed'].append(i)
+        lines = [describe(items[0]) if len(items) == 1 and not what else f'{counted(items)} of {net or "no net"}{what and ": " + what}, at {places(items)}' for (net, what), items in groups.items()]
+        lines = [f'{"~" if what else "-"} {line}' for line, (_, what) in zip(lines, groups)]
+        self.changes += lines[:GROUPS]
+        if rest := list(groups.items())[GROUPS:]:
+            nets = list(dict.fromkeys(net or 'no net' for (net, _), _ in rest))
+            self.changes.append(f'and {counted([i for _, items in rest for i in items])} more, deleted or changed, of {", ".join(nets[:GROUPS])}' + f' and {len(nets) - GROUPS} more nets' * (len(nets) > GROUPS))
+
     def _each_once(self):
         """Leaves out new tracks and vias that lie there already"""
-        from .boardio import once
-        copper = lambda i: isinstance(i, (Track, ArcTrack, Via))
+        from .boardio import distance, once
+        copper = lambda i: isinstance(i, COPPER)
         if new := [i for _, i in self.created if copper(i)]:
             changed = {i.id.value for _, i in (*self.updated.values(), *self.touched.values())} | set(self.removed)
             there = [i for i in (*self.document.api.get_tracks(), *self.document.api.get_vias()) if i.id.value not in changed]
@@ -1773,6 +1811,14 @@ class BoardEdit(Edit):
             if len(kept) < len(new):
                 self.created = [(s, i) for s, i in self.created if not copper(i) or id(i) in kept]
                 self.changes.append(f'  {len(new) - len(kept)} of the new tracks and vias lie there already, as wide or wider: not laid again')
+            over = collections.defaultdict(list)
+            for t in new:
+                if isinstance(t, Track) and id(t) in kept:
+                    over[t.net.name, t.layer].append((mm(t.start), mm(t.end), t.width))
+            under = [o for o in there if over and isinstance(o, Track) and not o.locked and any(
+                all(distance(mm(p), a, b) <= (width - o.width) / 2e6 + 1e-6 for p in (o.start, o.end)) for a, b, width in over.get((o.net.name, o.layer), ()))]
+            for net in dict.fromkeys(o.net.name for o in under):
+                self.changes.append(f'  {counted([o for o in under if o.net.name == net])} of {net} that lay there before lie wholly in the new, and stay: e.remove_double({net!r}) takes them')
 
     def _too_near(self):
         """Tells what the new tracks and vias come too near to, and what new keep-outs, edges and places of parts do"""

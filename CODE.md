@@ -77,6 +77,9 @@
   items were when read; if one is another now, KiCad does nothing and says what differs. What KiCad works out itself (`MoveItems`)
   is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
   as they take account of each other; pins of a part made in the block have other ids in KiCad (`Edit.made`).
+  KiCad leads each round all that connects to anything. So before that, `SchematicEdit._lead` draws those itself that are in line and have on their way only what is to be met.
+  `circuit.Joined` judges it: the sheet's nets as the block leaves them, where ends of drawn wires join only what the call named, so that the rest can be told. Afterwards
+  `_alone` tells what is still loose, and pairs that are not joined though KiCad said so (an older KiCad's router lost such).
   After a schematic block, `_lying` tells what the placed things lie on (lines with `!`); `Schematic.free` finds free space.
   `kc reload` (`session.reload`): with a window it waits for `LIVE_FILES` and has the project's own libraries read again (KiCad sees
   a library's new content by itself, but not a second write within the same second); without one it ends
@@ -132,7 +135,9 @@
   as moved even where it stood (`_placed`), else a bad place that it has already would pass. `allow` goes by names and kinds. Pads are judged as tracks (`Room.from_pad`):
   KiCad's table has no rows from pad to pad. `test_clean.py` holds it against the DRC.
   Places for parts (`Board.room_for`, `e.move(near=)`) come from the same search (`room.nearest`): `Room.spots` turns each pair of a pad and a thing there into a polygon
-  that the part's origin has to keep from (`shadows`), pads that are near only once the squares are small. Parts that move in a block are followed (`Room.shift`), not read anew.
+  that the part's origin has to keep from (`shadows`), pads that are near only once the squares are small.
+  Each place found is asked for its pads' ways out (`Room.shut_in`, some 10 ms: step by step the nearest way to 2 mm beyond the courtyard; a pocket
+  without one is searched for a place for a via), lenient where in doubt. Parts that move in a block are followed (`Room.shift`), not read anew.
   A block judges its own objects of parts (`BoardEdit._every`): one that the script read itself takes the place of the block's (`BoardEdit._part`).
   Overlaps of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
@@ -166,6 +171,8 @@
     goes along the one before it, so that none takes the gap another needs, then all as short as they go, then apart where there is room.
     Equal pieces: KiCad takes any number at one place and no check tells. The router writes necks and last bits to pads once, where a line ends there, and
     nothing its input has; `boardio.once` does the same for what is read and laid, `BoardEdit._each_once` for edits.
+    `--seconds` is a budget for all searches (`spent`, `until`): three quarters for the first, each later one half of what is left, KiCad's router the rest; the room for others' vias
+    comes on top. Where that time goes: `agent-loop/routing/route_times.py`.
     `--from N`: what plan N laid goes in as `laid` lines, so does what the first search laid where it has to be done again for the room of others' vias: with
     `laid` and without `gentle` the router lays what is new past the rest if it can, and negotiates only for what is left, at the highest price from the start (at the
     low one of a new search all moves, and more was open in the end than before); if more is open in the end than in what it went on from, it gives that back.
@@ -196,7 +203,8 @@
     that is shut in shows after some thousand cells, not after all of the board's.
     Vias are moved off pads with solder paste (`toll`) only after all is laid: from the start that cost lines on dense boards.
     No custom rule ends a plan: what the router can't go by is named and left to the DRC on the copy. Lines that may move, but don't fit
-    the router's map as they lie (`unfit`), are left alone. Where the new way tears a line that was whole, that is put back, and with it only
+    the router's map as they lie (`unfit X Y`, off the grid without a place), are left alone,
+    each told with its reason (`held`, `STAYS`). Where the new way tears a line that was whole, that is put back, and with it only
     what can't lie beside it (`in_the_way`, `cost`); what is open then gets one more search in the room that is left. `--apply` refuses a plan that leaves joined lines open, unless `--anyway`.
   - `apply.py` (`--apply`) sends a plan as one `ApplyEdits`. If the board's revision or the custom rules on disk are others by
     then, it is tried on a fresh copy first. A via that it takes up is sent as KiCad has it now if it is still the same
@@ -380,6 +388,8 @@ them goes into it.
   container builds wxWidgets 3.4 itself: upstream no longer compiles with Ubuntu's 3.2. GTK, GL
   and `libwebkit2gtk-4.1-0` come from the machine it runs on, all else is bundled.
   `wxCHECK2( x, continue )` does not skip in wx 3.4.0: patched in our image, and by a header on `schedit` for other builds.
+- A zone's file has no word for "inherited" pad connections: `ZONE::SetPadConnection` makes thermal reliefs of it, as the reader does. A state that only KiCad's
+  memory has shows as fills that differ between the open KiCad and kicad-cli (check `zones`).
 - Library footprints: the `Footprint` that GetItemsFromLibrary gives and SaveLibraryItem takes carries what a board keeps in
   `FootprintInstance` (fields, attributes, overrides...); its items keep the file's identifiers. Saved again it is the file
   KiCad writes, but for rectangle corners and net tie spaces. `kicad-cli api-server` loads both kifaces at the start, so

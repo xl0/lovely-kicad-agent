@@ -59,9 +59,12 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
+- [ ] Reported from use on 31 Dec, two dense boards routed (340 parts with a BGA in half an hour, none open); none blocks:
+      `kc route` of a few nets also lays open supplies that have a zone, and took up 0.4 mm supply tracks where areas join already; `kc fanout` planned three clearance errors
+      under a BGA; `kc route --width` broke clearances at fine pads; `--keep-off` counts vias that are there and makes their nets unreachable; `kc look` cuts pictures at the
+      page's edge; `[1-8]` in a net class pattern matches nothing without a word; `pcb.first` is very slow from 50 places on; `remove_loose` takes minutes on a large
+      board; `kp power --draft` reads the board only, not the schematic; `kb check` missed a part whose live stock was 0
 - [ ] KiCad's command line tests (`agent-loop/kicad_cli_tests.sh`) run by hand, not in `all.sh`: the test image has no `PIL`
-- [ ] Reported from use on 27 Dec, not looked at again: fills that differ between the open KiCad and kicad-cli, `--seconds` overrun with `--may-move`, `e.no_connect` of size 0,
-      `e.wire` round a label
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
   a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
@@ -80,7 +83,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       tuning patterns, a way that keeps off pads for nets that need meanders.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
 - [ ] From a trial of `kc steer` on a dense board (309 parts, one agent each; words did not get more lines laid: 21 open, 19 without any; the agent that led out the fine-pitch
-      part first left 5): `could not be moved` names all its reasons instead of the one; a picture of the search as it stands; `--from` with `--may-move`
+      part first left 5): a picture of the search as it stands. `--may-move` where most of the board is off the router's grid, as in older or imported ones: nothing of that can move
 - [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
 - [ ] PROJECT.power.toml: `kc route` lays supplies without a zone as wide as their amps want; vias side by side, and a width for each branch, are still to do
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only. (An early word whether a run beats the last plan: nets in conflict at half time are right in 66 % of pairs of

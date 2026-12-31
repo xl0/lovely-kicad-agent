@@ -141,6 +141,11 @@ end with `kc undo`: the documents must then be what they were before it, and the
 tables, saving, renaming nets, sync, older formats; on cm5_minima (6 layers) what new tracks and vias come too near to, places for vias.
 Pictures of every step in DIR. Four KiCads at once, three with `--headless`, one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
 
+    agent-loop/test_wires.py [--only cases|random] [--seeds 1:300]
+
+What wires, labels and stubs of the skill join and what is said of it, on an empty sheet, a minute. `random`: resistors, labels and wires at random; the circuit is
+the judge: what was asked for is joined, and nothing else unless the answer says so. After a change to `_lead` or `circuit.Joined`, or to KiCad's `SCH_WIRE_ROUTER`, some hundred seeds.
+
     agent-loop/test_sheets.py [--only demo|random|bed] [--out DIR]
     agent-loop/test_sheets.py --only random --demo video --seeds 1:300
 
