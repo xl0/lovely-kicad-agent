@@ -43,7 +43,7 @@ from .children import State, clients, how, needed, tidied, unbroken
 
 PREFIX = os.environ['KICAD_AGENT_PREFIX']  # set by scripts/kc; the bindings in use are those of this install
 if not hasattr(editor_commands_pb2, 'GetChangesSince'):
-    sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch `lovely-kicad`')
+    sys.exit(f'kc: the KiCad at {PREFIX} is older than this skill: it needs one built from the branch that README.md names')
 STOCK = os.environ.get('KICAD_LIBRARY_DATA') or '/usr/share/kicad-nightly'  # KiCad's own libraries, as in build/build.sh
 SOCKETS = f'{tempfile.gettempdir()}/kicad'
 CLIENT = 'kicad-agent'  # how the names of our clients begin in KiCad; then comes that of the agent, see `me`

@@ -28,7 +28,7 @@ Decisions (user, 2026-12-23):
 
 ## Finish line (user, 25 Dec: "at some point, it's good enough to use")
 
-Reached: `lovely-kicad` has it all. The agent hears what the person did meanwhile, `kc route --apply` lays nets, pairs and equal lengths on
+Reached: our branch of KiCad has it all. The agent hears what the person did meanwhile, `kc route --apply` lays nets, pairs and equal lengths on
 the open board, and whole jobs were tried on copies of two real boards. From here on only what use of it shows.
 
 All other open points below: only if they turn up in use. Next rebase: newer upstream, together with the bug-fix project.
@@ -58,7 +58,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [x] Skill: `kc place`, places for parts by the netlist, routed as a proof (`router/placer.cpp`). To do: places from nothing that a person
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
-- [x] One branch with everything, `lovely-kicad`, on top of the bug-fix project's `fixes`, tested as a whole before each publication (`agent-loop/all.sh`)
+- [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
       Until then its new `fixes` is not merged into ours
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
@@ -77,7 +77,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       zones anew from nothing, instead of only what was cut; meanders as
       tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
-- [ ] `kc steer`: whether an agent really uses it well on a dense board
+- [x] `kc steer` tried by agents on a dense board (309 parts, three runs each): words did not get more lines laid (21 open, 19 without any); leading out the fine-pitch part
+      first did (5). To do from that: `could not be moved` names all its reasons instead of the one; a picture of the search as it stands; `--from` with `--may-move`
 - [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
 - [ ] PROJECT.power.toml: `kc route` lays supplies without a zone as wide as their amps want; vias side by side, and a width for each branch, are still to do
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only. (An early word whether a run beats the last plan: nets in conflict at half time are right in 66 % of pairs of

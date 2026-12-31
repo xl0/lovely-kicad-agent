@@ -26,7 +26,7 @@ There are two parts:
 
 1. **A patched KiCad.** KiCad 11 (in development) has an API for other programs. It was missing a lot of what this needs: telling what is
    selected, undo that fits in with yours, drawing wires the way the editor does, taking pictures. We added that, on
-   [a branch of our own](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad). A stock KiCad won't do.
+   [a branch of our own](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad-2026-12-31-83bc97c545). A stock KiCad won't do.
 2. **A skill for the agent**, in [`skills/kicad`](skills/kicad/SKILL.md): instructions, and one command, `kc`. Any agent that can
    read a file and run a command can use it. It was made with Claude Code.
 3. **A second skill for the physics**, in [`skills/kicad-physics`](skills/kicad-physics/SKILL.md): the impedance of tracks and pairs,
@@ -105,7 +105,7 @@ symbol and footprint libraries. There are no ready-made packages, so KiCad is bu
 ```bash
 git clone https://github.com/xl0/lovely-kicad-agent
 cd lovely-kicad-agent
-git clone --depth 1 --branch lovely-kicad https://github.com/xl0/kicad-source-mirror kicad-lovely
+git clone --depth 1 --branch lovely-kicad-2026-12-31-83bc97c545 https://github.com/xl0/kicad-source-mirror kicad-lovely
 git clone --branch agent https://github.com/xl0/kicad-python
 
 # where your libraries are: the directory that has symbols/ and footprints/
@@ -210,5 +210,5 @@ None of this is part of the KiCad project, nor endorsed by it. Please report fau
 ## License
 
 This repository is under the [MIT license](LICENSE). KiCad and our changes to it are under the GPL, version 3 or later. The board in the pictures is
-[StickHub](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad/demos/stickhub) by [Stefan Hamminga](https://rbts.co), one of KiCad's demo projects, under CC BY-NC-SA 4.0; so are
+[StickHub](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad-2026-12-31-83bc97c545/demos/stickhub) by [Stefan Hamminga](https://rbts.co), one of KiCad's demo projects, under CC BY-NC-SA 4.0; so are
 the pictures.

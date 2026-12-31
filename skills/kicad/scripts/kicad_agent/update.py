@@ -25,7 +25,7 @@ def update(session, patterns, every=False, symbols=True, footprints=True, dry=Fa
     """Updates the parts that fit `patterns`, or `every` one that differs from its library; `dry`, or if none are named, only tells what that
     would do. A locked part goes along only by its own name, not for a `*`. `fields` get the library's text also where it was changed here. Returns the lines to print, and whether all went through."""
     if not hasattr(schematic_commands, 'UpdateSymbolsFromLibrary'):
-        raise Problem('this KiCad can\'t do that yet: it needs a newer build of the branch `lovely-kicad`. The person can: Tools > Update Symbols '
+        raise Problem('this KiCad can\'t do that yet: it needs a newer build of our branch of it. The person can: Tools > Update Symbols '
                       'from Library in the Schematic Editor, Tools > Update Footprints from Library in the PCB Editor')
     lines, good = [], True
     dry = dry or not (patterns or every)

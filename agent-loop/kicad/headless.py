@@ -136,16 +136,30 @@ def sheets(project):
             s.save()
             same("a label's shape changed, dropped: the pins of its name keep theirs", plain, h.sheets())
 
-        write(f'{h.dir}/stranger.kicad_sch', read(child))
-        refused('a sheet on a file that is no part of the schematic', lambda: s.create_items(new_sheet('STRANGER', 'stranger.kicad_sch', 540)))
+        def shown(name):
+            return len(s.for_sheet(next(i for i in s.iter_sheets() if i.name == name)).get_symbols())
+
+        stranger = f'{h.dir}/stranger.kicad_sch'
+        write(stranger, read(child))
+        s.create_items(new_sheet('STRANGER', 'stranger.kicad_sch', 540))
+        ok('a sheet on a file that was no part of the schematic: it shows what is there', shown('STRANGER') == shown('AGAIN'), (shown('STRANGER'), shown('AGAIN')))
         s.save()
-        same('  the file is as it was', read(child), read(f'{h.dir}/stranger.kicad_sch'))
+        ok('  saved: the file keeps it', len(re.findall(rb'^\t\(symbol$', read(stranger), re.M)) == parts)
         inside = s.for_sheet(next(i for i in s.iter_sheets() if i.name == 'AGAIN'))
         refused('a sheet on the file it is in', lambda: inside.create_items(new_sheet('LOOP', file, 540)))
         refused('a sheet on the root file', lambda: inside.create_items(new_sheet('LOOP', os.path.basename(h.schematic), 540)))
         sheet = next(x for x in s.get_sheet_symbols() if x.proto.filename_field.text.text == file)
         sheet.proto.filename_field.text.text = 'other.kicad_sch'
-        refused('a sheet given another file', lambda: s.update_items(sheet))
+        c = s.begin_commit()
+        refused('a sheet given another file, in a commit', lambda: s.update_items(sheet))
+        s.drop_commit(c)
+        name = sheet.proto.name_field.text.text
+        s.update_items(sheet)
+        files = [x.proto.filename_field.text.text for x in s.get_sheet_symbols() if x.proto.name_field.text.text == name]
+        ok('  without one: a new file takes the content along', shown(name) == shown('AGAIN') and files == ['other.kicad_sch'], (shown(name), files))
+        sheet.proto.filename_field.text.text = file
+        s.update_items(sheet)
+        ok('  and its own again', shown(name) == shown('AGAIN'), (shown(name), shown('AGAIN')))
 
         def in_each_other():
             s.create_items([new_sheet('X', 'x.kicad_sch', 540), new_sheet('Y', 'y.kicad_sch', 540, 500)])

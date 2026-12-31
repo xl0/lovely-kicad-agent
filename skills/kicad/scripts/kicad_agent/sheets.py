@@ -5,6 +5,7 @@ import fnmatch
 import heapq
 import itertools
 import math
+import os
 import re
 import uuid
 
@@ -164,6 +165,8 @@ def new_sheet(e, name, at, size, file, inside):
     file = file or re.sub(r'[^\w.-]+', '_', name).lower() + '.kicad_sch'
     if any(file == s.filename for s in [*e.new_sheets.values(), *(s for *_, s in e.document.sheets())]):
         raise Problem(f'{file} is the file of another sheet: give this one a `file=`')
+    if os.path.exists(os.path.join(os.path.dirname(e.document.session.project), file)):
+        raise Problem(f'{file} is in the project\'s folder, though no sheet uses it: the new sheet would show what is in it. Give it another `file=`')
     s = SheetSymbol()
     s.proto.id.value = str(uuid.uuid4())
     s.position, s.size = (vec([round(v / 2.54) * 2.54 for v in some]) for some in (at, size))

@@ -52,6 +52,12 @@ print(json.dumps({'ids': {f'{p.ref} {p.unit}': p.item.id.value for p in sch.part
                   'globals': sum(isinstance(l, GlobalLabel) for *_, s in sch.sheets() for l in sch.api.for_sheet(s).get_labels()),
                   'board': sorted((p.ref, p.item.id.value, *p.at, p.angle) for p in pcb.parts())}))
 '''
+STRAY = '''
+import os
+open(os.path.join(os.path.dirname(sch.session.project), 'stray.kicad_sch'), 'w').close()
+with sch.edit('x', sheet=1) as e:
+    e.new_sheet('Stray', at=(30.48, 20.32))
+'''
 TEXT = "print('\\n'.join(sch.api.for_sheet(s).get_as_string() for *_, s in sch.sheets()))"
 TRIES = '''
 import collections, contextlib, io, random, sys
@@ -138,6 +144,7 @@ def redrawn(kc):
     check('the same circuit', 'the same circuit' in kc('circuit', '--compare', circuit) and 'the same circuit' in said, said)
     check('the same errors of ERC', faults == errors(kc), (faults, errors(kc)))
     check('labels lie on nothing new', said.count('\n  ! ') <= 4, said)
+    check('no new sheet on a file that nobody uses', 'no sheet uses it' in kc('py', stdin=STRAY, code=None))
     dry = kc('sync', '--dry', code=None)
     check('sync says that parts moved, not that they go', '120 parts are on another sheet now' in dry and 'Remove unused' not in dry and '42 nets have another name' in dry, dry)
     kc('sync', code=None)

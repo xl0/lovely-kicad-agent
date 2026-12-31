@@ -32,7 +32,7 @@ What this is in harness terms:
 - **Selection as context.** With `/ide`, Claude Code gets the selection with each message, as from a code editor: what it is, where in mm, and the path of a picture of it. Elsewhere the agent runs `kc selection`.
 - **Several agents** have names (`KC_AGENT=routing`). They see each other's edits in the same lines, under these names.
 
-This needs a KiCad of our own: [a branch](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad) with the requests above, files saved and read again by themselves, and rule checks that leave the person's markers
+This needs a KiCad of our own: [a branch](https://github.com/xl0/kicad-source-mirror/tree/lovely-kicad-2026-12-31-83bc97c545) with the requests above, files saved and read again by themselves, and rule checks that leave the person's markers
 alone. The file format is KiCad 11's.
 
 ### Two ways it is used

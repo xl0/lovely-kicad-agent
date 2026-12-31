@@ -4,7 +4,7 @@
   `origin/master` a4429efdb0; the other branches start from it or join it.
   Remote `fork`: github.com/xl0/kicad-source-mirror, a fork of KiCad's GitHub mirror, where
   each branch goes as it is committed. Published commits are not rewritten.
-  A branch that is being worked on has a worktree `kicad-<branch>/`; one that is merged into `lovely-kicad` has none any more.
+  A branch that is being worked on has a worktree `kicad-<branch>/`; one that is merged into ours has none any more.
 - Branch `ide`, for `/ide`, on top of `agent`. `IDE_SERVER`
   (`common/api/ide_server.cpp`) belongs to `KICAD_API_SERVER`; each editor has an `IDE_TOOL` with its own text. Setting
   `api.enable_ide_server`, off by default; variables `KICAD_IDE_SERVER` and `KICAD_AGENT_DIR`. Clearing a selection takes an
@@ -55,8 +55,9 @@
     (`TOOL_DISPATCHER::isLateClick`). Moves, drags and keys go by the pointer as it is, as upstream.
   - Reads always go in but while the document is loaded, or an operation yields from inside its work (fill, check).
   - The 3D plugins link `eda_draw_frame.cpp` and are unloaded again: what it calls must not pull in wxAny types (properties panel).
-- `kicad-lovely/`: branch `lovely-kicad`: all of our work, commit by commit on top of `fixes` of the bug-fix project (on our
-  fork). What is built from it is the KiCad to use. Later fixes: merge `fork/fixes`. Issue 25366 stays out (check `zone-priority`).
+- `kicad-lovely/`: branch `lovely-kicad-2026-12-31-83bc97c545`: all of our work, commit by commit: the fixes of the bug-fix project, then ours.
+  What is built from it is the KiCad to use. The name has the date and the commit of upstream that it stands on: a rebase makes a new branch, and nothing published is
+  rewritten; README.md and `docs/internals/bridges.md` name it too. Issue 25366 stays out (check `zone-priority`).
   The branches named below went into it; `next` is the same as it was before, with an older form of the fixes.
 - `kicad-python/`: the Python bindings, likewise ignored; branch `agent`.
 - `build/`: container and scripts that build KiCad into `dist/` (ignored), and run the tests of `agent-loop/` on the build host

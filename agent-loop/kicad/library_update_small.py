@@ -258,7 +258,8 @@ def board_copper(_):
     opening, new = case('pad 2 gets the number 1', pair, [(1, -1, 0), (1, 1, 0)], type='through_hole')
     with opening as (h, b):
         r = update(b, h, new)
-        ok('  it is told that the nets of its pads don\'t agree', any('Pads 1 are on different nets' in d for d in r.differences), r)
+        got = [p.net.name for f in b.get_footprints() for p in f.definition.pads]
+        ok('  it gets the net of that number, and that is told', got == ['IN', 'IN'] and [(p.old_net, p.new_net) for p in r.pads] == [('GND', 'IN')], (got, r))
         ok('  the type is still the board\'s, and that is told', any('type' in k for k in r.kept) and r.still_differs, r)
         ok('  asked for, the library\'s', footprints(b, reset_fabrication_attributes=True).footprints[0].status == library.LUS_UPDATED and b'(attr through_hole)' not in raw(b))
         group = Group()
