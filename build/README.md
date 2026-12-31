@@ -118,5 +118,6 @@ in a container of its own (`ctl/Dockerfile.test`: KiCad's runtime and what the t
 ## QA tests
 
 Off in normal builds. `--test t1,t2` turns them on, builds just those targets and runs them with
-ctest under Xvfb in the container (e.g. `qa_api`, `qa_common`, `qa_pcbnew`, `qa_eeschema`, `qa_cli`), with `LC_ALL=C.UTF-8`, in
-its own build dir `build/<name>-qa`. Nothing is installed or fetched back.
+ctest under Xvfb in the container (e.g. `qa_api`, `qa_common`, `qa_pcbnew`, `qa_eeschema`), with `LC_ALL=C.UTF-8`, in
+its own build dir `build/<name>-qa`. Nothing is installed or fetched back. KiCad's command line tests (`qa_cli`) are no build
+target: `agent-loop/kicad_cli_tests.sh` runs them against an install.

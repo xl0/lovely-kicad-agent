@@ -59,8 +59,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
-- [ ] Four ERC tests of KiCad's command line suite (`qa/tests/cli`) fail with ours, before the rebase as after: why? The test image lacks `cairosvg` and `PIL`, so its comparisons
-      of pictures don't run; `build/README.md` names a target `qa_cli` that there is not
+- [ ] KiCad's command line tests (`agent-loop/kicad_cli_tests.sh`) run by hand, not in `all.sh`: the test image has no `PIL`
 - [ ] Reported from use on 27 Dec, not looked at again: fills that differ between the open KiCad and kicad-cli, `--seconds` overrun with `--may-move`, `e.no_connect` of size 0,
       `e.wire` round a label
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window

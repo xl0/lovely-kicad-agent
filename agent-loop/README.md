@@ -15,6 +15,13 @@ if the connection goes: start it again (`build/README.md` has how). `--here`: on
 suites at a time, 15 to 30 minutes.
 One command instead of the suites, in such a container: `RUN='$python agent-loop/X.py "$build" ...' agent-loop/all.sh BUILD SOURCE LOGS`.
 
+## kicad_cli_tests.sh: KiCad's own command line tests
+
+    agent-loop/kicad_cli_tests.sh [INSTALL] [pytest arguments]     # default dist/lovely-kicad; here, 3 to 4 minutes
+
+`qa/tests/cli` of kicad-lovely (`SOURCE=` another tree) with the suite's own settings and libraries, from a copy. Don't set
+`KICAD_CONFIG_HOME` for the suite by hand: it then sets up neither, and ERC reports 8 libraries missing. Not part of `all.sh`.
+
 ## remote_review.sh: what can be computed for a review, on the build host
 
     agent-loop/remote_review.sh https://HOST/REPO.git COMMIT FOLDER OUT [--drops FILE]
