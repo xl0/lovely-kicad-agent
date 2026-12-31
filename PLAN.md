@@ -31,7 +31,7 @@ Decisions (user, 2026-12-23):
 Reached: our branch of KiCad has it all. The agent hears what the person did meanwhile, `kc route --apply` lays nets, pairs and equal lengths on
 the open board, and whole jobs were tried on copies of two real boards. From here on only what use of it shows.
 
-All other open points below: only if they turn up in use. Next rebase: newer upstream, together with the bug-fix project.
+All other open points below: only if they turn up in use. Rebased on upstream of 31 Dec; each rebase makes a new branch (CODE.md).
 Beyond KiCad itself, one repository with several skills (user, 25 Dec), each published after the user has seen it:
 - [x] `skills/kicad-physics`: impedance, crosstalk, voltage drop; reviewed twice with independent solvers
 - [x] `kp calc`: the few sums agents get wrong from memory, no collection of everything; on the board: `kp drop --dt`
@@ -59,7 +59,10 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
-      Until then its new `fixes` is not merged into ours
+- [ ] Four ERC tests of KiCad's command line suite (`qa/tests/cli`) fail with ours, before the rebase as after: why? The test image lacks `cairosvg` and `PIL`, so its comparisons
+      of pictures don't run; `build/README.md` names a target `qa_cli` that there is not
+- [ ] Reported from use on 27 Dec, not looked at again: fills that differ between the open KiCad and kicad-cli, `--seconds` overrun with `--may-move`, `e.no_connect` of size 0,
+      `e.wire` round a label
 - [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
   stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
   a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
@@ -75,10 +78,10 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] Routing by an agent: our own router (`router/`), with pairs that make way, nets of one length, buses side by side (`--bundle`)
       and lines that choose their pad on an FPGA (`--swap`). To do: speed, which pays where threads don't: half of the time each round lays the nets with
       zones anew from nothing, instead of only what was cut; meanders as
-      tuning patterns, a way that keeps off pads for nets that need meanders, widths by current.
+      tuning patterns, a way that keeps off pads for nets that need meanders.
       `GetRoutingRules` with hundreds of rules that name single nets: 150 take 2 s, 400 take 29 s
-- [x] `kc steer` tried by agents on a dense board (309 parts, three runs each): words did not get more lines laid (21 open, 19 without any); leading out the fine-pitch part
-      first did (5). To do from that: `could not be moved` names all its reasons instead of the one; a picture of the search as it stands; `--from` with `--may-move`
+- [ ] From a trial of `kc steer` on a dense board (309 parts, one agent each; words did not get more lines laid: 21 open, 19 without any; the agent that led out the fine-pitch
+      part first left 5): `could not be moved` names all its reasons instead of the one; a picture of the search as it stands; `--from` with `--may-move`
 - [ ] `kc widen`: arcs stay as they are; lines for an impedance are known by names of classes and rules only
 - [ ] PROJECT.power.toml: `kc route` lays supplies without a zone as wide as their amps want; vias side by side, and a width for each branch, are still to do
 - [ ] `kc route`, from the same board: `--cost LAYER=` for some nets only. (An early word whether a run beats the last plan: nets in conflict at half time are right in 66 % of pairs of
@@ -87,7 +90,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] Small: tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models; rows of labels on silkscreen
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
 - [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
-      (worked around in `apply.py`; a fix with its test is ready, for the next version)
+      (worked around in `apply.py`; not in the version of 31 Dec either)
 - [ ] API: a request to delete a rule check's markers; after `kc drc --show`/`kc erc --show` with findings `kc look` can only plot
 - [ ] Clicks count where they were made, also when KiCad is late, and edits wait for the person's hand. To do: a click whose
       release KiCad gets to after the next press is lost; touchpads and Wayland were not tried
