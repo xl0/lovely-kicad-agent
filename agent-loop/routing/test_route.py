@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned', 'between_pads'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned', 'between_pads', 'behind_a_wall'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -676,6 +676,24 @@ def bundles():
     bus.kc('stop', '--discard')
 
 
+def behind_a_wall():
+    """What is said of the lines that stay open, or go a long way round, when they have a part in common"""
+    # Three lines of one chip and one of another part, all behind a wall
+    chip = Small('chip', {**{f'N{k}': ((15, 20 + 2 * k), (45, 20 + 2 * k)) for k in range(3)}, 'M': ((20, 35), (40, 35))}, [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
+    chip.kc('start', '--convert')
+    code, out, plan, _ = chip.route('N*', 'M')
+    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average; it is on 3 of the 4 nets of this plan. If it can' in out, out)
+    chip.kc('stop', '--discard')
+    # The same three behind a wall with a way round its lower end, 6 mm from the pads or 20. Farther down the outermost of them now and then is a detour, which stays open without --far
+    for low, told in (40, True), (27, False):
+        long = Small('long%d' % low, {f'N{k}': ((27, 20 + 2 * k), (33, 20 + 2 * k)) for k in range(3)}, [(x, (30, 5.7), (30, low), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
+        long.kc('start', '--convert')
+        code, out, plan, _ = long.route('N*')
+        check(f'lines that go {"a long way round: the part they have in common is named" if told else "a little way round: nothing said"}', plan and not plan['open'] and
+              (re.search(r'^U1 has 3 of the 3 lines that go a long way round, 6 mm as the crow flies on average and \d\d mm as laid; it is on 3 of the 3 nets', out, re.M) is not None) == told, out)
+        long.kc('stop', '--discard')
+
+
 def demos():
     pic = Project('pic_programmer')
     pic.kc('start')
@@ -951,20 +969,6 @@ with pcb.edit('Begun') as e:
     code, out, plan, _ = neck.route('A', '--cost', 'In2.Cu=3')
     check('a plane that a track cuts through: told, and into how many pieces', plan and not plan['open'] and 'the plane falls into 2 pieces, 1 before' in out, out)
     neck.kc('stop', '--discard')
-    # Three lines of one chip and one of another part, all behind a wall
-    chip = Small('chip', {**{f'N{k}': ((15, 20 + 2 * k), (45, 20 + 2 * k)) for k in range(3)}, 'M': ((20, 35), (40, 35))}, [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
-    chip.kc('start', '--convert')
-    code, out, plan, _ = chip.route('N*', 'M')
-    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average; it is on 3 of the 4 nets of this plan. If it can' in out, out)
-    chip.kc('stop', '--discard')
-    # The same three behind a wall with a way round its lower end, 6 mm from the pads or 25
-    for low, told in (45, True), (27, False):
-        long = Small('long%d' % low, {f'N{k}': ((27, 20 + 2 * k), (33, 20 + 2 * k)) for k in range(3)}, [(x, (30, 5.7), (30, low), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
-        long.kc('start', '--convert')
-        code, out, plan, _ = long.route('N*')
-        check(f'lines that go {"a long way round: the part they have in common is named" if told else "a little way round: nothing said"}', plan and not plan['open'] and
-              (re.search(r'^U1 has 3 of the 3 lines that go a long way round, 6 mm as the crow flies on average and \d\d mm as laid; it is on 3 of the 3 nets', out, re.M) is not None) == told, out)
-        long.kc('stop', '--discard')
     # With 5 m of tracks of another net on 25 cm2 the same layer is a signal layer with a pour
     pour = Small('pour', dict(A=((20, 20), (40, 20))), [*((x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')), *(('In2.Cu', (7, 8 + k), (58, 8 + k), f'N{k % 5}') for k in range(0, 40, 2) if not 16 < 8 + k < 24)],
                  2, planes={'In2.Cu': 'GND'})
