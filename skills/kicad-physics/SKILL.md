@@ -111,7 +111,7 @@ by the copper at their ends: no fault of their own. `make it X mm` is the width 
 
 `PROJECT.power.toml`, beside the project, says what carries current: `way` (net, part, net ...), source, loads with amps (continuous, and peak with
 its time), cases. Checked for each path: drop, heat, vias, single vias, and the same for its way back through ground, without being asked; the
-ground of protection diodes; and that the names in the file still fit the board.
+ground of protection diodes; the copper at a fuse before a plug, for a short there until it trips; what hangs behind a part that passes current on and is in no path; and that the names in the file still fit the board.
 
 - **Begin it as soon as the schematic stands**, before the layout: widths and vias follow from it. While the board lacks parts, or there is none, the draft comes from the schematic and says so. Check every source the draft chose, against the
   schematic. Never overwrite a file that is there: add lines, keep the person's comments.

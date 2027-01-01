@@ -17,6 +17,7 @@ from .advice import fills
 from .board import layer_name
 from .advice import no_via_between
 from .boardio import FILLED, MM, PAD, TRACK, Rules, alike, distance, inside, once, ratsnest, refill, snapshot
+from .exits import lead_out
 from .facts import names as some, short, violations
 from .room import New, Room
 from .route import BETTER, PASTE, SEEDS, VIA, box_of, copper, judged, keep_off, matching, other_of_pair, picture, power_layers, router, wishes, wrong_in
@@ -430,12 +431,14 @@ def fan(c, a, d):
     if vias:
         moved, lost = f.put_again(vias)
         refill(api)
-    return report(c, a, d, f, told, got, [(p, q) for p, q, _ in f.hung.values() if p.id in laid], ringed, moved, lost, before, was_open, errors_before, rules_with, [p for p in open_pins if p.id not in laid], open_pins, anew, back)
+    led = lead_out(board, [x for i, x in copper(api).items() if i not in before])
+    told += led.in_short()
+    return report(c, a, d, f, led, told, got, [(p, q) for p, q, _ in f.hung.values() if p.id in laid], ringed, moved, lost, before, was_open, errors_before, rules_with, [p for p in open_pins if p.id not in laid], open_pins, anew, back)
 
 
-def report(c, a, d, f, told, got, mates, ringed, moved, lost, before, was_open, errors_before, rules_with, left, open_pins, anew, back):
+def report(c, a, d, f, led, told, got, mates, ringed, moved, lost, before, was_open, errors_before, rules_with, left, open_pins, anew, back):
     board, api = c.pcb, c.pcb.api
-    after, errors_after, edges = copper(api), judged(board), ratsnest(api)
+    after, errors_after, edges = copper(api), judged(board) if led.errors is None else led.errors, ratsnest(api)
     new, removed = [x for i, x in after.items() if i not in before], [x for i, x in before.items() if i not in after]
     still = collections.Counter(e.net.name for e in edges)
     name = lambda p: f'{p.number} [{short(p.net)}]'

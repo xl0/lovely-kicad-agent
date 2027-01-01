@@ -42,7 +42,7 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
 from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlignment  # noqa: E402
 
 from .board import crossing, layer_name, on_layers, within as in_zone  # noqa: E402
-from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, alike, as_laid, bare_places, distance, flat, inside, lay, once as each_once, ratsnest, refill, simple, snapshot  # noqa: E402
+from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, alike, as_laid, bare_places, distance, flat, grid_steps, inside, lay, once as each_once, ratsnest, refill, simple, snapshot  # noqa: E402
 from . import advice, bundle, current, steer as steering  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
@@ -149,8 +149,11 @@ def copied(s, path):
     """Writes the open board as it is now, its settings and rules as a new project `path`. Returns KiCad's revision of it, which is never a
     later one than what was written"""
     progress.at('copying the open board')
+    mark = '' if s.headless else s.pcb.api.get_changes_since('').now
     s.pcb.api.save_as(path + '.kicad_pcb')
     revision = s.pcb.api.revision()  # saving a copy raises it, so it is asked for now, and the board read again after that
+    if mark and (since := s.pcb.api.get_changes_since(mark)).complete and not since.changes:
+        return revision  # not read again, which holds up the person's window for longer than saving it
     with open(path + '.kicad_pcb', 'w') as f:
         f.write(s.pcb.api.get_as_string())
     return revision
@@ -733,7 +736,7 @@ def lay_open(c, a, d):
         return any(any(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] for p in line) or any(crossing([p, q], [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]) for p, q in zip(line, line[1:])) for b in boxes)
     stays = {i for i, x in before.items() if x.net.name in of_them or in_a_box(x)}
     loosen = lambda nets, within=None: free(api, nets, within) - stays
-    gone, laid = loosen(names | of_pairs, within) if a.again else set(), []
+    gone, laid, head = loosen(names | of_pairs, within) if a.again else set(), [], ''
     if exchange:
         laid = exchange.paths
         api.create_items(each_once(exchange.items(), copper(api).values()))
@@ -755,7 +758,7 @@ def lay_open(c, a, d):
             if x.net.name in give and i not in may:
                 held.setdefault(x.net.name, ('kept by --leave' if i in stays else 'locked at least in part' if x.locked else 'in a group at least in part', middle(x)))
         give -= set(held)
-        laid = as_laid(api, [x for x in (*before.values(), *begin) if x.net.name in give and x.id.value not in replaced], job(gone)[0][:4000], strange)
+        laid = as_laid(api, [x for x in (*before.values(), *begin) if x.net.name in give and x.id.value not in replaced], head := job(gone)[0][:4000], strange)
         held |= {n: ('an arc' if hasattr(x, 'mid') else OFF_GRID, middle(x)) for n, x in strange.items()}
         # Those that the router can't take as they lie stay where they are: it would have to find another way for them, and might not
         text, numbers, _ = job(gone | loosen({n for n, _ in laid}), names - of_groups | {n for n, _ in laid})
@@ -767,13 +770,16 @@ def lay_open(c, a, d):
         give = {n for n, _ in laid}
         gone |= loosen(give)
 
+    came = {x.id.value: x for x in (*before.values(), *begin) if x.id.value not in replaced}.values()
     if begin:
         begin = [x for x in begin if x.net.name in names]
         cut = advice.lies_in({(k, n): v for (k, n), v in supplies.items() if n in costly}, begin)
         anew = {n for n, mm in cut.items() if mm >= CUT_ANEW}
-        begun = as_laid(api, [x for x in begin if x.net.name not in anew], job()[0][:4000])
+        begun = as_laid(api, [x for x in begin if x.net.name not in anew], head := job()[0][:4000])
         laid = laid + begun
         told.append(f'FROM PLAN {a.start}: {len({n for n, _ in begun})} of {len(names)} nets begin as they lie there' + (f'; anew, as they cut what --spare names: {some(sorted(anew, key=lambda n: -cut[n]), 12)}' if anew else ''))
+
+    came = [x for x in came if x.net.name in {n for n, _ in laid}] if head else []  # the nets that are `laid`, as they lie
 
     # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
     # tried again: the first round's copper is fixed then
@@ -1148,7 +1154,37 @@ def lay_open(c, a, d):
     if bundled and (left := {e.net.name for e in ratsnest(api)} & names - bundled):
         text, numbers, _ = job({i for i, x in copper(api).items() if i not in before and x.net.name in bundled}, left)
         barred = left - {numbers[int(w[1])] for w in search('-without', text, max(LEAST, min(a.seconds / 4, until - spent[0])), 1) if w[0] == 'open'}
-    after, errors_after = copper(api), judged(board)
+    # The router knows a line that lies a little beside its grid, as `lead_out` leaves it at a pad, only as lying on it. Whom it left alone stays as it was, to the nm
+    lies = lambda x: (alike(x), x.diameter if isinstance(x, Via) else x.width)
+    if came:
+        state = copper(api)
+        was, now = grid_steps(api, came, head), grid_steps(api, state.values(), head)
+        instead = {}  # {net: (what the router made of it, as it was)}
+        for n, there in was.items():
+            one, other = ([x for x in items if x.net.name == n] for items in (state.values(), came))
+            if there == now.get(n) and set(map(lies, one)) != set(map(lies, other)):
+                instead[n] = one, other
+
+        def put(nets, k):
+            """These nets one way or the other"""
+            api.remove_items([x for x in copper(api).values() if x.net.name in nets])
+            api.create_items([x for n in nets for x in instead[n][k]])
+            refill(api)
+        if instead:
+            put(instead, 1)
+            of = {i: x.net.name for i, x in copper(api).items()}
+            # What is new was laid past the line on the grid, and may be too near to the real one
+            if near_ := {of[i] for key, ms in judged(board).items() if len(ms) > len(errors_before.get(key, ())) for i in key[2] if of.get(i) in instead}:
+                put(near_, 0)
+    from .exits import lead_out  # it needs this module
+    led = lead_out(board, [x for i, x in copper(api).items() if i not in before], same=of_groups)
+    told += led.in_short()
+    now = copper(api)
+    anew = {lies(x): x for i, x in now.items() if i not in before and not isinstance(x, Via)}
+    if as_before := {i: anew[lies(x)] for i, x in before.items() if i not in now and not isinstance(x, Via) and lies(x) in anew}:  # what came to lie where it was keeps its id
+        api.remove_items(list(as_before.values()))
+        api.create_items([before[i] for i in as_before])
+    after, errors_after = copper(api), judged(board) if as_before or led.errors is None else led.errors
     api.save()
 
     names |= of_pairs

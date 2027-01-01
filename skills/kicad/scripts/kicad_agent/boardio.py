@@ -16,6 +16,7 @@ ROUND = 0.01  # mm: KiCad's rule check takes round openings in the solder mask b
 VERSION = 3  # of the snapshot, as router/router.cpp has it
 
 
+BESIDE = 5  # pieces of a line from its pad on that may lie beside the router's grid
 # Kinds of rules that the router keeps to where KiCad can't say in a table where they hold. All others are left to the DRC
 APART = {'CLEARANCE', 'PHYSICAL_CLEARANCE', 'EDGE_CLEARANCE', 'HOLE_CLEARANCE', 'PHYSICAL_HOLE_CLEARANCE', 'HOLE_TO_HOLE'}
 LIMITS = {'TRACK_WIDTH', 'VIA_DIAMETER', 'HOLE_SIZE', 'ANNULAR_WIDTH'}
@@ -842,7 +843,8 @@ def inside(polygon, p):
 
 
 def as_laid(board, items, head, strange=None):
-    """[(net, corners)] of these tracks and vias, for `laid`: of those nets only that lie on the router's grid but for their ends on pads.
+    """[(net, corners)] of these tracks and vias, for `laid`: of those nets only that lie on the router's grid but for their ends on pads: a few pieces from a pad
+    on that lie beside it, as `exits.lead_out` leaves them, are taken as if they lay on the grid's next lines, if one of them does or they end there.
     head: the first lines of a snapshot. strange: a dict that gets the other nets, with the first item of each that does not"""
     lines = [x.split() for x in head.split('\n')]
     step, x0, y0 = map(float, lines[1][1:4])
@@ -853,8 +855,37 @@ def as_laid(board, items, head, strange=None):
     def cell(p):
         x, y = (p.x / MM - x0) / step, (p.y / MM - y0) / step
         return (round(x), round(y)) if abs(x - round(x)) < 1e-3 and abs(y - round(y)) < 1e-3 else None
+
+    def on_line(p, q):
+        """Whether a piece between these places, in nm, lies on a line of the grid"""
+        ways = ((u * (p[0] / MM - x0) + v * (p[1] / MM - y0)) / step for u, v in ((1, 0), (0, 1), (1, 1), (1, -1)) if abs(u * (p[0] - q[0]) + v * (p[1] - q[1])) < 10)
+        return any(abs(x - round(x)) < 1e-3 for x in ways)
+    off = collections.defaultdict(list)  # {(net, layer, place): the tracks that end there}, of those that do not lie on it
+    for t in items:
+        if not isinstance(t, Via) and not hasattr(t, 'mid') and not (cell(t.start) and cell(t.end)):
+            for p in (t.start, t.end):
+                off[t.net.name, t.layer, p.x, p.y].append(t)
+    beside = set()
+    for (net, on, x, y), there in off.items():
+        for t in there if (net, x, y) in pads else ():
+            row, p = [], (x, y)
+            while t and len(row) < BESIDE:
+                row.append((p, p := next(q for q in ((t.end.x, t.end.y), (t.start.x, t.start.y)) if q != p), t))
+                more = off.get((net, on, *p), ())
+                t = None if (net, *p) in pads or len(more) != 2 else more[more[0] is t]
+            if len(row) > 1 and (cell(Vector2.from_xy(*p)) or (net, *p) in pads and any(on_line(*x[:2]) for x in row)) and not any(id(t) in beside for *_, t in row):
+                beside |= {id(t) for *_, t in row}
+                near = lambda p: (round((p[0] / MM - x0) / step), round((p[1] / MM - y0) / step))
+                layer = index[bt.BoardLayer.Name(on)[3:-3]]
+                for p, q, _ in row:
+                    (i, j), (k, l) = near(p), near(q)
+                    slant = min(abs(k - i), abs(l - j))  # 45 degrees first, in the pad, then straight
+                    m, n = i + (slant if k > i else -slant), j + (slant if l > j else -slant)
+                    out[net] += [f'2 {a} {b} {layer} {c} {d} {layer}' for a, b, c, d in ((i, j, m, n), (m, n, k, l)) if (a, b) != (c, d)]
     for t in items:
         if not isinstance(t, Via):
+            if id(t) in beside:
+                continue
             a, b, layer = cell(t.start), cell(t.end), index[bt.BoardLayer.Name(t.layer)[3:-3]]
             if a and b and not hasattr(t, 'mid') and (a[0] == b[0] or a[1] == b[1] or abs(a[0] - b[0]) == abs(a[1] - b[1])):
                 out[t.net.name].append(f'2 {a[0]} {a[1]} {layer} {b[0]} {b[1]} {layer}')
@@ -867,6 +898,17 @@ def as_laid(board, items, head, strange=None):
             else:
                 strange.setdefault(v.net.name, v)
     return [(net, x) for net, xs in out.items() if net not in strange for x in dict.fromkeys(xs)]
+
+
+def grid_steps(board, items, head):
+    """{net: the steps from cell to cell, and the places of vias, that the router knows these tracks and vias by}, of the nets that `as_laid` has"""
+    out = collections.defaultdict(set)
+    for net, corners in as_laid(board, items, head):
+        _, i, j, layer, k, l, _ = map(int, corners.split())
+        n = max(abs(k - i), abs(l - j))
+        places = [(i + (k - i) * m // n, j + (l - j) * m // n) for m in range(n + 1)] if n else [(i, j)]
+        out[net] |= {(layer, *sorted(x)) for x in zip(places, places[1:])} if n else {(i, j)}
+    return out
 
 
 def spokes(pad, joined, net, at):

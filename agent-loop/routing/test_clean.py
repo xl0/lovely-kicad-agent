@@ -107,7 +107,7 @@ def tried(name, rules, a):
                         refused = e.against
             if refused is not None:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    e = s.pcb.edit('try')
+                    e = s.pcb.edit('try', clean=True, allow='*')
                     with e:
                         make(e)
             now = markers(api)

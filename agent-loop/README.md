@@ -14,6 +14,7 @@ minutes, and it waits while two builds run there; a FAIL line as soon as a part 
 if the connection goes: start it again (`build/README.md` has how). `--here`: on this machine, on a copy of the build, three
 suites at a time, 15 to 30 minutes.
 One command instead of the suites, in such a container: `RUN='$python agent-loop/X.py "$build" ...' agent-loop/all.sh BUILD SOURCE LOGS`.
+What fails now and then, eight times at once: `RUN='agent-loop/many.sh 8 $python agent-loop/routing/test_route.py --part between_pads'`, the words of each in `LOGS/run/it/run/K.txt`.
 
 ## kicad_cli_tests.sh: KiCad's own command line tests
 
@@ -115,7 +116,9 @@ failed, and opens no window on your display.
   tool's name and the way out, reads go in). `drawn`: what is drawn after an edit under the tool is what it would have been.
   `late`: KiCad's process is stopped while the person clicks and goes on, with and without an edit, or goes on while the
   button is down again: clicks must land where they were made.
-  `quick`: quick hands on a KiCad that is at work, such as a click just after `m`, or Escape in a drag: as at leisure. `waits`: an edit
+  `quick`: quick hands on a KiCad that is at work, such as a click just after `m`, or Escape in a drag: as at leisure.
+  `slow`: drags, boxes and clicks while KiCad gets a quarter of its time (stopped 60 of every 80 ms) or stands: they count in full. No loaded
+  machine needed; `--times 10` for how often of 10. `waits`: an edit
   lets the person's hand go first. `box`: what is begun while a selection box is open. `chance`: random order under heap checks. `busy.py --check table --build dist/X` only prints what KiCad answers. A new tool: a row in `TOOLS`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
   the person moves something, the point editor's handles, tools on nested groups. `chance` makes random edits of groups and
@@ -133,13 +136,14 @@ failed, and opens no window on your display.
 
 ## Tests
 
-    agent-loop/test_skill.py [--gui | --headless] [--out DIR] [--film]
+    agent-loop/test_skill.py [--gui | --headless | --dialog] [--out DIR] [--film]
 
 The skill step by step on scratch copies of KiCad demos (pic_programmer; complex_hierarchy, whose one sheet is used
 twice), about 3 minutes. In a bed the person takes part (selects, turns a part, presses ctrl+z), and each step is undone at the
 end with `kc undo`: the documents must then be what they were before it, and the files untouched. Without a window: library
 tables, saving, renaming nets, sync, older formats; on cm5_minima (6 layers) what new tracks and vias come too near to, places for vias.
-Pictures of every step in DIR. Four KiCads at once, three with `--headless`, one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
+`--dialog`, a minute: a KiCad that stands at a question while it starts, or does nothing at all: what `kc` says of it, and that another project's start doesn't wait for it; and a
+KiCad with a window ended by `kc stop --asked`. Pictures of every step in DIR. Four KiCads at once, three with `--headless`, one with `--gui`; needs nothing but `kicad/demos` and the stock libraries. For KiCads that have all of `lovely-kicad`.
 
     agent-loop/test_wires.py [--only cases|random|moves] [--seeds 1:300]
 
@@ -184,10 +188,11 @@ For KiCads without a window on a machine that others work on: waits until none r
 keeps its turn until that has ended. It ends a KiCad that COMMAND left behind, never another's. It helps only as far as all go through it:
 the KiCads of those who don't are waited for, but may start in the middle.
 
-    agent-loop/test_fills.py [headless|window|random ...] [--demo DEMO] [--seeds 1:3]
+    agent-loop/test_fills.py [headless|window|steps|random|random-window ...] [--demo DEMO] [--seeds 1:3]
 
 Does `kc` know when zones are filled (fills.py)? After each kind of change, by a client, by the person, on disk, it must look again; a script that fills once
-at its end, or is killed before it, must leave the board as one that fills after each block. 2 to 4 minutes each.
+at its end, or is killed before it, must leave the board as one that fills after each block. `steps`: in a window, undo and redo of all or some of its blocks, by `kc`
+and by the person, bring back the board to the byte; and `kc drc`, on a copy, says what a check in the window does. 2 to 4 minutes each.
 
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 
@@ -254,6 +259,19 @@ A board of 12 MB, an edit every 5 s, each saved and put into the history: CPU ti
 KiCad killed while it packs, and a project closed with a history over its limit. No state may be missing. Not in `all.sh`: it takes a
 quarter of an hour. Memory differs with the number of CPUs: measure it on a large machine.
 
+### memory_test.py: what KiCad takes in memory, and what each kind of work adds
+
+    agent-loop/memory_test.py PROJECT.kicad_pro [--window] [--libraries] [--work move,move-fill,drc:5] [--times 50] [--batches 4] [--out DIR]
+    agent-loop/files/heapnames.py NAME DIR/ACCOUNT [--less DIR/ACCOUNT] [--least 20] [--flat]     # who holds it, by function, for dist/NAME
+
+One line after opening each editor, then one after each batch: resident size, what is in use on the heap, what is free there, KB in use for each time. Read, move a part
+or lay tracks with and without a fill, fill, save, checks, pictures, sync, undo: `WORK` in the script. Growth in use has an owner: heapnames.py tells it, from samples of
+call stacks (`files/heapprof.c`, preloaded). Growth of the resident size alone is freed memory that malloc keeps.
+`--pings`: another client asks all the time, and the line says how long the answers took. Where KiCad calls `malloc_trim` the line says how often, how long, and how long
+the main thread waited for memory meanwhile; `HEAP_NO_TRIM=1` leaves it out, to see what it is worth.
+On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills` and `window-undo-fills-dropped` hold what was mended.
+Whisper-cam's array (14 MB, 790 parts), window, stock libraries: 4.2 GB when opened, of which 1.4 GB are the stock footprints and 1.0 GB the symbols; without a window 0.5 GB.
+
 ## After a merge of KiCad branches
 
     python3 agent-loop/qa_cmake_check.py MERGED_TREE BASE_TREE
@@ -294,6 +312,15 @@ The tests of `skills/freecad`, with FreeCAD in containers on the build host: `fr
 The everyday commands on a small, a middle and a large demo, on the build host: seconds, CPU of `kc` and of KiCad, memory, and
 whether the answers are the same. Without a window unless `--window`: as a person has KiCad, which answers small requests
 in a tenth of the time. `--tree` measures another working copy, `--build` another KiCad, `--ops read,edit --demos small` some of it.
+
+`speed/lag.py` asks the other question: for how long does the person's window stand still while an agent works in it?
+
+    agent-loop/speed/lag.py run before.json some/board.kicad_pro;  ...  agent-loop/speed/lag.py run after.json some/board.kicad_pro --build dist/NAME
+    agent-loop/speed/lag.py table before.json after.json
+
+In a bed that saves by itself a hand moves the pointer over the board all the time, while `kc` reads, edits, checks: each wait over 0.1 s, by step and by what
+KiCad was asked for then. To judge by: none over 0.5 s in ordinary edits, none over 0.1 s in reads. Measure before and after at the same time, on `--cpus` of
+their own, as the host has other work. `LAG_SAID=1` prints what the commands say, `LAG_LOG=1` KiCad's own log.
 
 ## routing/
 

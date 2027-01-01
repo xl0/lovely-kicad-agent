@@ -177,6 +177,22 @@ for 8000 tracks, two minutes for 25 000.
 - What sliding gains: 1 to 40 % more track gets wider than with `--no-move`, most on dense boards; with `--apart 0` it matters only where lines are packed (a VME board of
   12 layers: 38 m instead of 24). `--no-move` leaves the person's own drawing in place.
 
+## Tracks in the gap between two pads: `kc exits`
+
+    kc exits                                        # all pads; `kc exits U3 'SPI_*'`: of these parts and nets; --leave NET
+    kc exits --apply 6                              # the plan on the open board, one undo step
+
+Where a pad of another net stands within 0.6 mm beside a pad, a track that leaves sideways, or sticks out over the long edge, fits the rules, but lies where solder bridges. This
+lays the first pieces of such tracks anew: out over the pad's end, then on to the old line; a track wider than its pad is as narrow as the pad for that long. `kc route` and
+`kc fanout` do it themselves with what they lay (`tracks lay in the gap between their pad and the one beside it`), and `kc widen` makes nothing wider into such a gap: the command
+is for tracks that lie already. A plan as with `kc route`. A preference: what would come nearer to anything than the rules ask, or cost a via, a sharp bend or more than 1 mm, stays
+and is counted with the reason.
+
+- Not looked at: pads with nothing beside them, round pads and those with a hole, the gap between the two pads of one small part.
+- Off the middle is fine: a track within its pad's width is left alone.
+- Locked and grouped tracks and arcs stay. The two lines of a pair move alike or not at all; nets with meanders or a rule for lengths keep theirs within 0.05 mm.
+- Before `kc widen`. `kc route --may-move` and `--from` can still take such lines up: only the pieces next to a pad lie beside the router's grid.
+
 ## Reading the answer
 
 - `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.

@@ -4,18 +4,24 @@ needed takes a second KiCad.
 Proven are fills if one request of ours filled all zones, or a fill of a copy changed nothing (`Board.outdated`), and all that a fill goes by (`basis`)
 is what it was then. KiCad's own marks prove nothing: they miss a fill that was cancelled, and a zone that a part only comes near to.
 
-Owed are they, in a KiCad without a window, after an edit: a script's edits are filled once, before the first request whose answer hangs on
-fills or copper that could take its net from one (`lands_on`), else when the command ends. A file says so before the first such edit is sent,
-so that the next command makes up for one that was killed. Not on a board with teardrops. With a window each edit fills what it touches, as the fill is to be a part of its undo step."""
+Owed are they after an edit: a script's edits are filled once, before the first request whose answer hangs on fills or copper that could take its net
+from one (`lands_on`), else when the command ends. Not on a board with teardrops. Without a window a file says so before the first such edit is sent, so
+that the next command makes up for one that was killed, and all zones are filled. With a window KiCad marks the zones that each edit touches
+(`ApplyEdits.mark_zones`), as a part of its undo step: so it knows itself what is owed, also after an undo of some of the steps. The fill of those becomes a
+part of the last step. As the window stands still during a fill, one that takes long is made in a copy, in a KiCad of its own, and only its result is put in,
+for the zones that were not marked again meanwhile."""
 import atexit
 import contextlib
 import hashlib
 import json
 import os
 import sys
+import time
 
+from google.protobuf.empty_pb2 import Empty
 from kipy.board_types import BoardLayer
-from kipy.proto.board import board_rules_pb2, board_types_pb2 as bt
+from kipy.errors import ApiError, ConnectionError
+from kipy.proto.board import board_commands_pb2, board_rules_pb2, board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as ec
 from kipy.proto.common.types.base_types_pb2 import DocumentType
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType
@@ -23,10 +29,12 @@ from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 from . import session as sessions
 
 LONG = 1800  # seconds that a fill may take
+SHORT = 0.3  # and that the person's window may stand still for one
 # Requests about a board that go the same way whatever its fills are. All others wait for them. GetItems and the like: see `hangs`
 APART = {'ApplyEdits', 'RefillZones', 'Ping', 'GetVersion', 'GetOpenDocuments', 'GetDocumentModifiedState', 'GetUnsavedChanges', 'GetChangesSince', 'GetNets', 'GetNetClassForNets',
          'GetBoardEnabledLayers', 'GetBoardLayerByName', 'GetBoardLayerName', 'GetBoardDesignRules', 'GetCustomDesignRules', 'GetRoutingRules', 'GetTextAsShapes', 'GetTextExtents',
-         'GetBoundingBox', 'GetPadShapeAsPolygon', 'GetBoardStackup', 'GetTextVariables', 'GetVariants', 'GetCurrentVariant', 'GetItemsById', 'GetEditorView', 'QuitServer'}
+         'GetBoundingBox', 'GetPadShapeAsPolygon', 'GetBoardStackup', 'GetTextVariables', 'GetVariants', 'GetCurrentVariant', 'GetItemsById', 'GetEditorView', 'QuitServer',
+         'SetClientActivity', 'UndoCommit', 'RedoCommit', 'AddToSelection', 'RemoveFromSelection', 'ClearSelection', 'FocusOnItems', 'SetActiveLayer', 'SetVisibleLayers'}
 COPPER = [getattr(KiCadObjectType, f'KOT_PCB_{x}') for x in ('PAD', 'TRACE', 'ARC', 'VIA', 'ZONE', 'SHAPE', 'TEXT', 'TEXTBOX')]
 READING = 'Get', 'Ping', 'Check', 'Expand'  # how the names of requests begin that change nothing
 DRAWN = {f'type.googleapis.com/{m.DESCRIPTOR.full_name}': m for m in (bt.BoardText, bt.BoardTextBox, bt.BoardGraphicShape)}
@@ -39,19 +47,24 @@ class Fills:
         self.board, self.session, self.client = board, board.session, board.session.client._client
         self.proof, self.debt = board.run_file('filled'), board.run_file('unfilled')
         self.outlines_only = False  # who reads zones now doesn't look at their fills
-        if self.session.headless:
-            self.ask, self.client.send = self.client.send, self._send
+        self.ours = False  # with a window: whether this command did what fills may be owed for
+        self.settling = False
+        self.seconds = board.run_file('fill-seconds')  # what the last one took in a copy, without opening it
+        self.marks = not self.session.headless and 'mark_zones' in ec.ApplyEdits.DESCRIPTOR.fields_by_name  # else an older KiCad, which fills after each edit
+        if self.session.headless or self.marks:
+            self.ask, self.client.send = self.client.send, self._send if self.session.headless else self._beside
             atexit.register(self._at_the_end)
 
     def basis(self):
         """All that a fill goes by: the board, the rules in KiCad (these two are its revision) and on disk, the texts that may stand in copper.
         The items are looked at besides: what the person is moving counts in no revision until they put it down."""
-        project, items = self.session.project, ec.GetItems(types=COPPER)
-        items.header.document.CopyFrom(self.board.api.document)
-        digest = hashlib.sha1()
+        project, digest = self.session.project, hashlib.sha1()
         with self.outlines():
-            for item in self.client.send(items, ec.GetItemsResponse).items:
-                digest.update(item.value)
+            for kind in COPPER:  # one by one, for the person's window to go on in between. What changes meanwhile makes it a basis of nothing
+                items = ec.GetItems(types=[kind])
+                items.header.document.CopyFrom(self.board.api.document)
+                for item in self.client.send(items, ec.GetItemsResponse).items:
+                    digest.update(item.value)
         revision = self.board._ask(ec.GetDocumentModifiedState(), ec.GetDocumentModifiedStateResponse).revision
         return [revision, digest.hexdigest(), *(sessions.rules_digest(project + x) for x in sessions.RULE_FILES), self.board.variant(),
                 self.board.api.get_project().get_text_variables().proto.SerializeToString(deterministic=True).hex()]
@@ -79,7 +92,12 @@ class Fills:
         return done, basis if since.complete and all(c.step.value == step for c in since.changes) else None
 
     def owed(self):
-        return self.session.headless and os.path.exists(self.debt)
+        if self.session.headless:
+            return os.path.exists(self.debt)
+        return self.marks and bool(self.state().stale_zones)
+
+    def state(self):
+        return self.ask(ec.GetDocumentModifiedState(document=self.board.api.document), ec.GetDocumentModifiedStateResponse)
 
     def _left(self):
         """Whether they are owed by a command that is no more"""
@@ -90,9 +108,38 @@ class Fills:
         """Fills all zones if that is owed"""
         if not self.owed():
             return
+        if not self.session.headless:
+            self.settling = True
+            try:
+                return self._settle_beside()
+            finally:
+                self.settling = False
         if self._left():
             print('(the zones were not filled after the last edits, as that command was ended before it: done now)', file=sys.stderr)
         self.note(self.after(lambda: self.board.api.refill_zones(poll_interval_seconds=0.01, max_poll_seconds=LONG))[1])
+
+    def _settle_beside(self):
+        """The same with a window"""
+        for _ in range(2):  # twice, if something came in between
+            state = self.state()
+            if not state.stale_zones or self._short():
+                break
+            with self.board.aside(self.board.api.save_as) as copy:
+                t = time.time()
+                copy.refill_zones(state.stale_zones, poll_interval_seconds=0.01, max_poll_seconds=LONG)
+                sessions.note(self.seconds, time.time() - t)
+                filled = [z._proto for z in copy.get_items_by_id(state.stale_zones)]
+            self.ask(board_commands_pb2.RefillZones(board=self.board.api.document, marked_only=True, filled=filled, marks=state.zone_marks), Empty)
+        if self.owed():
+            self.ask(board_commands_pb2.RefillZones(board=self.board.api.document, marked_only=True), Empty)
+            if self.owed():
+                print('(the zones are not filled after the last edits: the person has cancelled that. `kc refill` does it)', file=sys.stderr)
+
+    def _short(self):
+        if not os.path.exists(self.seconds):
+            return False
+        with open(self.seconds) as f:
+            return json.load(f) < SHORT
 
     @contextlib.contextmanager
     def outlines(self):
@@ -132,6 +179,28 @@ class Fills:
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(self.debt)
             return found
+
+    def _beside(self, command, answer):
+        """And to one with a window"""
+        if self.settling:
+            return self.ask(command, answer)
+        name = type(command).__name__
+        if name == 'ApplyEdits' and command.refill_zones:
+            if self.owed() and self.lands_on(command):
+                self.settle()
+            command.refill_zones, command.mark_zones = False, True
+            found = self.ask(command, answer)
+            self.ours |= found.zones_stale
+            found.zones_stale = False  # not for good
+            return found
+        self.ours |= name in ('UndoCommit', 'RedoCommit')
+        if self.hangs(command, name) and self.owed():
+            self.settle()
+        found = self.ask(command, answer)
+        if name == 'GetItemsById' and not self.outlines_only and any(i.Is(bt.Zone.DESCRIPTOR) for i in found.items) and self.owed():
+            self.settle()
+            found = self.ask(command, answer)
+        return found
 
     def hangs(self, command, name):
         """Whether what a request does or says may hang on fills"""
@@ -189,7 +258,13 @@ class Fills:
 
     def _at_the_end(self):
         """Of the command: fills what it owes, or one that is no more"""
-        if not self.owed() or self.session.socket in sessions.STOPPED or not sessions.is_there(self.session.client):
+        if self.session.socket in sessions.STOPPED or not (self.session.headless or self.ours) or not sessions.is_there(self.session.client) or not self.owed():
+            return
+        if not self.session.headless:
+            try:
+                self.settle()
+            except (ApiError, ConnectionError, sessions.Busy, KeyboardInterrupt) as e:  # the person is at something, or has closed the board
+                print(f'(the zones are not filled after the last edits: {str(e) or "stopped"}. The next command that asks for them does it)', file=sys.stderr)
             return
         with open(self.debt) as f:
             ours = json.load(f) == os.getpid()

@@ -29,10 +29,32 @@ MEMORY = 3e9      # bytes that a net of the most cells takes
 GROUND = 'the way to ground'
 LEAD = 0.5        # mm: a part's plated hole above this has a lead in it, which carries the current; below it is a via
 
-# what one path (or surge) puts through a net: kind 'path' or 'surge'; cases: () for all; into, out: contacts (indices of pads)
+# what one path (or surge) puts through a net: kind 'path', 'surge', 'short' (until a fuse trips) or 'gap' (1 A, to find the thinnest copper on a way that the file lacks); cases: () for all; into, out: contacts (indices of pads)
 Hop = namedtuple('Hop', 'who load kind cases into out amps limits budget')     # budget: V that the whole path may drop, or None
 # kind: open, drop, via, alone, track, pulse; paths: [(name, part of the current)]; over: how many times the limit
 Fault = namedtuple('Fault', 'kind net case paths over at text')
+
+
+def beyond(d, names, fuses, gaps, limits):
+    """{net: [Hop]} behind the parts that pass current on: a short at each plug through the fuse before it, and 1 A over each way that the file lacks"""
+    out = {}
+
+    def along(who, kind, way, to, amps):
+        for net, a, b in zip(way[1::2], way[::2], [*way[2::2], to]):
+            into, off = names.pads(a, net), names.pads(b, net)
+            if into and off:
+                out.setdefault(net, []).append(Hop(who, to, kind, (), (into,), (off,), amps, limits, None))
+    for x in fuses:
+        if x['surge']:
+            amps = powerfile.Amps(0, x['surge'].amps, x['surge'].seconds)
+            for plug, way in x['plugs']:
+                along(x['ref'], 'short', (x['ref'], *way), plug, amps)
+            if x['before'] and (own := names.pads(x['ref'], x['near'])) not in x['before']:
+                out.setdefault(x['near'], []).append(Hop(x['ref'], x['plugs'][0][0], 'short', (), tuple(x['before']), (own,), amps, limits, None))
+    for g in gaps:
+        for ref, net in g['plugs'] or [(r, n) for r in g['chips'] for n in g['ways'] if r in names.takers(n)[1]]:
+            along(g['net'], 'gap', (g['parts'][0], *g['ways'][net]), ref, powerfile.Amps(0, 1.0, 0))
+    return out
 
 
 def hops_of(bound, diodes):
@@ -78,8 +100,8 @@ class Net:
                 if any(h.amps.peak > h.amps.cont for h in on):
                     self.runs[c, 'peak'] = on
         for h in hops:
-            if h.kind == 'surge':
-                self.runs['surge', h.who, h.load] = [h]
+            if h.kind != 'path':
+                self.runs['surge', h.who, h.load, h.kind] = [h]
 
     def amps(self, run, only=None):
         """{contact: A drawn} of a run, or of one path in it"""
@@ -196,8 +218,9 @@ def beside(net, at):
 
 
 def judged(net, r, strong):
-    """([Fault], {(diode, plug or 'back'): what its way hangs on}); strong: the diodes whose ground must not hang on one via"""
-    d, faults, hangs = net.d, [], {}
+    """([Fault], {(diode, plug or 'back'): what its way hangs on}, [{kind, who, load, net, and the place}]: the hottest in a short, the thinnest of a gap);
+    strong: the diodes whose ground must not hang on one via"""
+    d, faults, hangs, places = net.d, [], {}, []
     drills = net.drills
     total = lambda run: sum(a for a in net.amps(run).values() if a > 0)
     spot = lambda p: f'({p[0]:.2f}, {p[1]:.2f})'
@@ -205,6 +228,15 @@ def judged(net, r, strong):
         if not any(net.amps(run).values()):
             continue
         case, kind = run[:2]
+        if run[3:] in (('short',), ('gap',)):
+            h = net.runs[run][0]
+            if run[3] == 'short':
+                spots = calc.pulse(seen(net, r, run), d, net.net, h.limits['pulse'], h.amps.seconds, total(run))
+            else:
+                spots = sorted(calc.crowded(seen(net, r, run), d, net.net, lambda area: sums.amps_2152(area, h.limits['rise']), total(run))[1], key=lambda s: -s['load'])
+            places += [dict(kind=run[3], who=h.who, load=h.load, net=net.net, **{k: s[k] if k == 'layer' else tuple(map(float, s[k])) if k == 'at' else float(s[k])
+                                                                               for k in ('layer', 'at', 'w', 'amps', 'heat', 'want') if k in s}) for s in spots[:1]]
+            continue
         vias, v = {}, net.volts(r, run)
         for at, _, _, na, nb, g in r['cells'].vias:
             k = tuple(np.round(at, 3))
@@ -279,7 +311,7 @@ def judged(net, r, strong):
                 if alone(net, r, run, k) and (who := blame(k)):
                     faults.append(Fault('alone', net.net, case, who, vias[k] / limits['alone'], k,
                                         f"{vias[k]:.3g} A at {spot(k)}{beside(net, k)}"))
-    return faults, hangs
+    return faults, hangs, places
 
 
 def settled(net):
@@ -307,13 +339,14 @@ def net_job(job):
         r = drop.refined(d, name, net.at, rho, plating, long=options['long'], limit=options['seconds'], start=2, first=CELLS, clear=settled(net), say=lambda text: None)
     except drop.Problem as e:
         return dict(net=name, problem=str(e), seconds=time.time() - t0)
-    faults, hangs = judged(net, r, options['strong'])
+    faults, hangs, places = judged(net, r, options['strong'])
     apart, refs = {}, lambda cs: {d['pads'][c[0]]['ref'] for c in cs}
-    for h in net.apart:                                    # a line for each path, whichever of its ends is the one that all share
+    for h in (h for h in net.apart if h.kind in ('path', 'surge')):      # a line for each path, whichever of its ends is the one that all share
         ends = apart.setdefault(h.who, (set(), set()))
         ends[0].update(refs(h.into)), ends[1].update(refs(h.out))
     for who, (into, to) in apart.items():
         faults.append(Fault('open', name, '', [(who, 1.0)], math.inf, None, f"no copper joins {', '.join(sorted(into))} to {', '.join(sorted(to))} yet"))
+    places += [dict(kind='not laid', who=h.who, load=h.load, net=name) for h in net.apart if h.kind == 'short']
     drops = [dict(run=run[0], who=who, load=load, volts=float(v), err=float(r['err'][run, who, load, k])) for (run, who, load, k), v in r['drop'].items() if run[0] != 'surge']
     pictures = {}
     budget = net.budgets()
@@ -334,7 +367,7 @@ def net_job(job):
                 png = os.path.join(out, f'{slug(name)}{"-" + slug(case) if case else ""}-drop.png')
                 picture.draw_drop(seen(net, r, run), 'drop', [title, 'Voltage below its highest point' + (', at the peak' if kind == 'peak' else '')], ['Grey: no copper of the net.'], [], png)
                 pictures[png] = ('drop', case, much)
-    return dict(net=name, faults=faults, hangs=hangs, drops=drops, cell=float(r['cell_mm']), note=r['note'] and r['note'].replace('a smaller --cell MM or ', ''), unknowns=r['nodes'], pictures=pictures, odd=len(odd), seconds=time.time() - t0)
+    return dict(net=name, faults=faults, hangs=hangs, places=places, drops=drops, cell=float(r['cell_mm']), note=r['note'] and r['note'].replace('a smaller --cell MM or ', ''), unknowns=r['nodes'], pictures=pictures, odd=len(odd), seconds=time.time() - t0)
 
 
 def slug(name):
@@ -366,6 +399,49 @@ def verdicts(bound, results, limits_of):
             faults.append(Fault('drop', net, case, [(who, 1.0)], v / may, None, f'{v * 1000:.0f} mV ±{err * 1000:.0f} lost on the way to {load} and back{part}, limit '
                                 f'{may * 1000:.0f} mV ({limits_of[who]["drop"]}): wider or more copper there, or the parts nearer' + (' (close: --long for finer cells)' if v - err < may else '')))
     return faults, best
+
+
+def shorts(fuses, results, limit):
+    """([Fault], [question]) of the copper that gets too hot by a short at a plug until the fuse before it trips; each fuse gets its `state`"""
+    faults, asked, places = [], [], [p for r in results for p in r.get('places', ())]
+    unsolved = {r['net'] for r in results if 'problem' in r}
+    for x in fuses:
+        ref, plugs = x['ref'], ', '.join(dict.fromkeys(p for p, _ in x['plugs']))
+        mine = [p for p in places if p['who'] == ref and p['kind'] in ('short', 'not laid')]
+        worst = max((p for p in mine if p['kind'] == 'short'), key=lambda p: p['heat'], default=None)
+        x['state'] = ('fails' if not x['typical'] else 'open') if worst else 'unclear' if not x['surge'] else 'not laid' if mine else 'unsolved' if unsolved & {n for _, way in x['plugs'] for n in (x['near'], *way[::2])} else 'holds'
+        through = x['surge'] and f"{x['surge'].amps:g} A for {x['surge'].seconds:g} s"
+        x['through'] = through
+        if worst:
+            # from a second on heat leaves the copper: then the chart has the word, and it ends at 100 K
+            over = next((k for k in (100 if x['surge'].seconds >= 1 else 500, 500) if worst['heat'] >= k), None)
+            hot = f"{last(worst['net'])}, {calc.place(worst)}: " + (f"over +{over} K" if over else f"+{worst['heat']:.0f} K") + f", limit {limit:g}: make it {worst['want']:.2f} mm"
+            if x['typical']:
+                asked.append(('', f'what does {ref} let through in a short at {plugs} until it trips (time to trip in its data sheet; [protect] {ref} = "{through}")? With that, typical of {x["typical"]} at its slowest: {hot}'))
+            else:
+                faults.append(Fault('pulse', worst['net'], '', [(ref, 1.0)], worst['heat'] / limit, worst['at'], f"a short at {plugs if worst['net'] == x['near'] else worst['load']}, {through} until {ref} trips: {hot.split(', ', 1)[1]}"))
+        elif not x['surge']:
+            asked.append(('', f'what does {ref} let through in a short at {plugs} until it trips (time to trip in its data sheet; [protect] {ref} = "8 A for 0.15 s")? Its value says too little for a typical figure'))
+    return faults, asked
+
+
+def gap_words(gaps, results, names, d, rise):
+    """The questions about nets that the file lacks: (a line for each with a plug, one line for all others)"""
+    thick, name = {s['layer']: s['t'] for s in d['stackup'] if s['kind'] == 'copper'}, lambda n: last(names.name(n))
+    lines, rest = [], []
+    for g in gaps:
+        thin = min((p for r in results for p in r.get('places', ()) if p['kind'] == 'gap' and p['who'] == g['net']), key=lambda p: p['w'] * thick[p['layer']], default=None)
+        by = ', '.join(g['parts'])
+        if g['plugs']:
+            carries = thin and sums.amps_2152(thin['w'] * thick[thin['layer']], rise)
+            way, plugs = g['ways'][g['plugs'][0][1]], list(dict.fromkeys(r for r, _ in g['plugs']))
+            way = [names.name(x) if i % 2 == 0 else x for i, x in enumerate((g['near'], ','.join(g['parts']), *way))]
+            lines.append(('', f"{by} {'passes' if len(g['parts']) == 1 else 'pass'} the current of {name(g['near'])} on to {name(g['net'])}, which is in no path. It goes to {', '.join(plugs)}, where a cable can be shorted"
+                          + (f"; the thinnest copper, {thin['w']:.2f} mm on {thin['layer']} at ({thin['at'][0]:.2f}, {thin['at'][1]:.2f}), carries {carries:.2g} A at +{rise:g} K" if thin else '')
+                          + f". How many amps? A path with way = [..., {', '.join(json.dumps(x, ensure_ascii=False) for x in way)}] and loads = {{ {plugs[0]} = ... }}, or [skip] with the reason"))
+        else:
+            rest.append(f"{by} to {name(g['net'])} ({', '.join(g['chips'][:3])}{' ...' if len(g['chips']) > 3 else ''}" + (f"; {thin['w']:.2f} mm" if thin else '') + ')')
+    return lines, [('', f"these pass current on to nets that are in no path: {'; '.join(rest)} (what it feeds; its thinnest copper). Each a path, or [skip] with the reason")] if rest else []
 
 
 def merged(faults, limits_of):
@@ -411,9 +487,14 @@ def check(d, power, out, only=(), long=False, jobs=None, temp=None, plating=None
     diodes = [dict(x, limits=power['limits']) for x in names.diodes(power['protect'])]
     broken = bound.broken + [(ref, f'no part {ref} on the board, which [protect] names') for ref in power['protect'] if ref not in names.of]
     bound.questions.extend((p.name, q) for p in power['paths'] for q in names.misread(p))
+    gaps = names.gaps(bound, power)
+    fuses = names.fuses(bound, power, gaps)
+    gaps = [g for g in gaps if g['told'] and not only]
     hops = hops_of(bound, diodes)
+    for net, hs in beyond(d, names, fuses, gaps, power['limits']).items():
+        hops.setdefault(net, []).extend(hs)
     if only:
-        known = {p.name for p in power['paths']} | {x['ref'] for x in diodes}
+        known = {p.name for p in power['paths']} | {x['ref'] for x in diodes + fuses}
         if odd := [o for o in only if o not in known]:
             raise Problem(f"no path {', '.join(odd)} in the file; there are {', '.join(sorted(known))}")
         # the others still load the nets that these use
@@ -433,9 +514,11 @@ def check(d, power, out, only=(), long=False, jobs=None, temp=None, plating=None
             results.append(f.result())
             if results[-1]['seconds'] > 5:
                 print(f"  {last(results[-1]['net'])}: {results[-1]['seconds']:.0f} s", file=sys.stderr, flush=True)
-    limits_of = {p.name: p.limits for p in power['paths']} | {x['ref']: x['limits'] for x in diodes}
+    limits_of = {p.name: p.limits for p in power['paths']} | {x['ref']: x['limits'] for x in diodes} | {x['ref']: power['limits'] for x in fuses}
     dropped, best = verdicts(bound, results, limits_of)
-    faults = merged([f for r in results for f in r.get('faults', ())] + dropped, limits_of)
+    fuses = [x for x in fuses if not only or x['ref'] in only]
+    shorted, asked = shorts(fuses, results, power['limits']['pulse'])
+    faults = merged([f for r in results for f in r.get('faults', ())] + dropped + shorted, limits_of)
     if only:
         faults = [f for f in faults if any(n in only for n, _ in f.paths)]
     bad = {n for f in faults for n, _ in f.paths}
@@ -444,6 +527,9 @@ def check(d, power, out, only=(), long=False, jobs=None, temp=None, plating=None
             if not any((f.kind == 'drop') == (what == 'drop') and f.case == case and f.net == r['net'] and {n for n, _ in f.paths} & set(who) for f in faults):
                 os.remove(png)
     missing, stale = names.missing(bound, power) if not only else ([], [])
+    lacking = gap_words(gaps, results, names, d, power['limits']['rise'])
+    missing = [(n, why) for n, why in missing if n not in {names.name(x) for g in gaps for x in g['ways']}]
+    bound.questions[:] = asked + lacking[0] + bound.questions + lacking[1]
     broken += [('[skip]', f'{s} is no net any more') for s in stale]
     unsolved = {r['net']: r['problem'] for r in results if 'problem' in r}
     lost = {w for w, _ in bound.broken}
@@ -453,8 +539,10 @@ def check(d, power, out, only=(), long=False, jobs=None, temp=None, plating=None
         states[b.path.name] = 'fails' if b.path.name in bad else 'unsolved' if nets & set(unsolved) else 'open' if b.open or powerfile.drop_limit(b) is None else 'holds'
     guarded = {x['ref']: 'fails' if x['ref'] in bad else 'unclear' if x['why'] else 'unsolved' if {n for n, *_ in x['lines']} & set(unsolved) or x['ground'][0] in unsolved else 'holds'
                for x in diodes if not only or x['ref'] in only}
-    return dict(board=d['board'], paths=states, cases=[c for c in bound.cases if c], diodes=guarded, faults=faults, broken=broken, questions=bound.questions, missing=missing, unsolved=unsolved,
-                best=best, results=sorted(results, key=lambda r: -r['seconds']), power=power, bound=bound, why={x['ref']: x['why'] for x in diodes if x['why']},
+    return dict(board=d['board'], paths=states, cases=[c for c in bound.cases if c], diodes=guarded, fuses=fuses,
+                gaps=[dict(net=g['net'], by=g['parts'], of=g['near'], plugs=[r for r, _ in g['plugs']], chips=g['chips']) for g in gaps], faults=faults, broken=broken, questions=bound.questions, missing=missing, unsolved=unsolved,
+                best=best, results=sorted(results, key=lambda r: -r['seconds']), power=power, bound=bound, why={x['ref']: x['why'] for x in diodes if x['why']}
+                | {r: 'no plug behind it on a way from a supply' for r in power['protect'] if supplies.FUSE.match(r) and r in names.of and r not in {x['ref'] for x in fuses} and not only},
                 assumed=bound.assumed, options=options, given=dict(temp=temp, plating=plating), seconds=time.time() - t0, jobs=n,
                 pictures=sorted(p for r in results for p in r.get('pictures', {}) if os.path.exists(p)))
 
@@ -486,8 +574,8 @@ def groups(questions):
 def text(a, path, folder, everything=False):
     p, g = a['paths'], a['diodes']
     count = lambda s, of: sum(v == s for v in of.values())
-    total = f"{len(p)} path{'s' * (len(p) != 1)}" + (f", {len(a['cases'])} cases" if a['cases'] else '') + (f", {len(g)} protection diodes" if g else '')
-    states = {**p, **g}
+    total = f"{len(p)} path{'s' * (len(p) != 1)}" + (f", {len(a['cases'])} cases" if a['cases'] else '') + (f", {len(g)} protection diodes" if g else '') + (f", {len(a['fuses'])} fuse{'s' * (len(a['fuses']) != 1)} before a plug" if a['fuses'] else '')
+    states = {**p, **g, **{x['ref']: 'unsolved' if x['state'] == 'not laid' else x['state'] for x in a['fuses']}}
     out = [f"kp power: {a['board']}, {os.path.basename(path)}: {total}: " + ', '.join(f"{n} {w}" for s, w in (('fails', 'FAIL'), ('unsolved', 'not solved'), ('unclear', 'not clear yet'), ('open', 'open'), ('holds', 'hold'))
                                                                                      if (n := count(s, states)) or s in ('fails', 'holds'))
            + (f", {len(a['broken'])} BROKEN" if a['broken'] else '') + f" ({len(a['results'])} nets, {a['seconds']:.0f} s)"]
@@ -518,8 +606,12 @@ def text(a, path, folder, everything=False):
         out.append('Protection diodes of signals whose ground hangs on one via (enough if it is right at the pad, two are better): ' + '; '.join(f'{x} ({at[0]:.2f}, {at[1]:.2f})' for x, at in one.items()))
     if held := [x for x, s in g.items() if s == 'holds' and x not in one]:
         out.append(f"Protection diodes with more than one via or no need of one on their way to ground: {', '.join(held)}")
+    if held := [x for x in a['fuses'] if x['state'] == 'holds']:
+        out.append('Copper that stands a short at the plug until the fuse trips: ' + '; '.join(f"{x['ref']} ({x['through']}{', typical of ' + x['typical'] if x['typical'] else ''})" for x in held))
+    if left := [x for x in a['fuses'] if x['state'] in ('not laid', 'unsolved')]:
+        out.append('A short behind a fuse not checked: ' + '; '.join(f"{x['ref']} ({x['state']})" for x in left))
     if a['why']:
-        out.append('Protection diodes not checked: ' + '; '.join(f'{ref} ({why})' for ref, why in a['why'].items()))
+        out.append('Protection not checked: ' + '; '.join(f'{ref} ({why})' for ref, why in a['why'].items()))
     known = a['power']
     words = {'drop': lambda v: f'drop {v} there and back', 'rise': lambda v: f'+{v:g} K all the time', 'pulse': lambda v: f'+{v:g} K in a peak', 'alone': lambda v: f'{v:g} A through a via with nothing beside it'}
     assumed = [words[k](known['limits'][k]) for k in known['assumed']]
@@ -550,6 +642,7 @@ def written(a, path, folder):
         f.write('\n'.join(out) + '\n')
     limit = {p.name: p.limits for p in a['power']['paths']}
     data = dict(board=a['board'], file=path, paths={n: dict(state=s, limits=limit[n]) for n, s in a['paths'].items()}, diodes=a['diodes'],
+                fuses={x['ref']: dict(state=x['state'], through=x['through'], typical=x['typical'], plugs=[p for p, _ in x['plugs']]) for x in a['fuses']}, gaps=a['gaps'],
                 faults=[dict(kind=f.kind, net=f.net, case=f.case or None, paths=[dict(path=n, part=round(float(x), 3)) for n, x in f.paths], over=None if math.isinf(f.over) else round(float(f.over), 3),
                              at=f.at and [float(x) for x in f.at], text=f.text) for f in a['faults']],
                 broken=[dict(who=w, why=y) for w, y in a['broken']], questions=[dict(path=w, question=q) for w, q in a['questions']], missing=[dict(net=n, why=w) for n, w in a['missing']],

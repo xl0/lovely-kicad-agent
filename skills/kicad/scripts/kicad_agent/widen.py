@@ -165,7 +165,7 @@ class Lines:
 
     def __init__(self, room, tracks, farther=0):
         """tracks: KiCad's, those that may change; farther: mm to keep beyond the rules"""
-        self.room, self.farther, self.grid, self.keys, self.asking, self.gaps = room, farther, collections.defaultdict(set), {}, [], {}
+        self.room, self.farther, self.grid, self.keys, self.asking, self.gaps, self.pins = room, farther, collections.defaultdict(set), {}, [], {}, {}
         ours, things = {t.id.value: t for t in tracks}, room.near((-math.inf, -math.inf, math.inf, math.inf))
         rule = {}
         self.reach = room.rules.farthest() + max(farther, CLOSE) + SLACK
@@ -418,7 +418,9 @@ class Lines:
         for p in self.pieces:
             if width in p.steps and any(w < width for *_, w in p.parts):
                 long, free = math.dist(p.a, p.b), self.free(p, width)
-                free = [(s, t) for s, t in free if t - s >= max(PIECE, STOUT * width) or t - s >= long]
+                in_pads = self.in_pads(p)
+                beyond = lambda s, t: t - s - sum(max(0, min(t, y) - max(s, x)) for x, y in in_pads)  # what is wide in a pad only leads nowhere
+                free = [(s, t) for s, t in free if beyond(s, t) >= max(PIECE, STOUT * width) or t - s >= long and beyond(s, t) > KEEP * bool(in_pads)]
                 if not free:
                     p.steps = [w for w in p.steps if w < width]  # what is too wide now is so for good
                     continue
@@ -457,12 +459,30 @@ class Lines:
                 s = shadow(x1 * ux + y1 * uy, y1 * ux - x1 * uy, x2 * ux + y2 * uy, y2 * ux - x2 * uy, r + need + other)
                 if s and s[1] > 0 and s[0] < long:
                     bad.append((s[0] - MARGIN, s[1] + MARGIN))
+        for pin in () if more else self.pins_near(p, r):  # nor into the gap to the pad beside its own
+            for gap in pin.gaps:
+                found = [s for q, u in sides(gap) if (s := shadow(*((x[0] - ax) * dx + (x[1] - ay) * dy for x in (q, u) for dx, dy in ((ux, uy), (-uy, ux))), r))]
+                if found and max(t for _, t in found) > 0 and min(s for s, _ in found) < long:
+                    bad.append((min(s for s, _ in found) - MARGIN, max(t for _, t in found) + MARGIN))
         out, at = [], 0
         for s, t in sorted(bad):
             if s > at:
                 out.append((at, s))
             at = max(at, t)
         return out + [(at, long)] * (at < long)
+
+    def pins_near(self, p, r):
+        return {id(x): x for c in cells(*p.a, *p.b, r + CELL) for x in self.pins.get((p.net, p.layer, c), ())}.values()
+
+    def in_pads(self, p):
+        """[(from, to)] of a piece in pads of its net"""
+        (ax, ay), (long, ux, uy), out = p.a, p.across(), []
+        for o in self.near(p.layer, p.a, p.b, 0):
+            if o.net == p.net and o.narrow is not None:
+                found = [s for x1, y1, x2, y2, r in o.sides if (s := shadow(*((x - ax) * dx + (y - ay) * dy for x, y in ((x1, y1), (x2, y2)) for dx, dy in ((ux, uy), (-uy, ux))), max(r, 1e-3)))]
+                if found:
+                    out.append((min(s for s, _ in found), max(t for _, t in found)))
+        return out
 
     # ---- taking back
 
@@ -753,7 +773,9 @@ def widen(c, a, d):
     if wrong := {i for (_, severity, ids, *_) in errors_before for i in ids if severity == RuleSeverity.RS_ERROR} & {t.id.value for t in tracks}:
         told.append(f'left as they are, {len(wrong)} track{'s' * (len(wrong) > 1)} that the rule check had something against before')
         tracks = [t for t in tracks if t.id.value not in wrong]
+    from .exits import ALL, pins_of  # it needs this module
     lines = Lines(Room(api, [p.item for p in board.parts()]), tracks, a.apart)
+    lines.pins = pins_of(lines.room.near(ALL), board.parts())
     rules, capped = lines.room.rules, set()
     general = min((u.value.max / MM for kind, u in rules.limits if kind == 'TRACK_WIDTH' and u.value.HasField('max')), default=math.inf)
 

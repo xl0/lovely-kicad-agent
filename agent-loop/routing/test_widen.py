@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`kc widen` on small boards made here, in KiCads without a window: what it promises. A minute. Ends with 1 if something failed.
+"""`kc widen` and `kc exits` on small boards made here, in KiCads without a window: what it promises. A minute. Ends with 1 if something failed.
 
     KICAD_AGENT_PREFIX=dist/NAME test_widen.py [--source KICAD_SOURCE_TREE] [--part lines]"""
 import argparse
@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PARTS = 'lines', 'left_alone', 'fills', 'rules', 'joints', 'demo'  # each on a board of its own
+PARTS = 'lines', 'left_alone', 'fills', 'rules', 'joints', 'demo', 'exits'  # each on a board of its own
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--source', default=f'{ROOT}/kicad', help="KiCad's source tree, for a demo")
 p.add_argument('--part', choices=PARTS, action='append', help='only this; default: all, one after the other')
@@ -41,14 +41,14 @@ def check(what, ok, more=''):
 
 
 class Board:
-    """pads: {net: places}, 1 x 1 mm on the front, or (x, y, size); lines: {net: corners}, 0.2 mm wide on the front; more: items in KiCad's words, NET for `(net 3)`; classes: {name: (settings, nets)};
+    """pads: {net: places}, 1 x 1 mm on the front, or (x, y, size), or (x, y, width, height); lines: {net: corners}, 0.2 mm wide on the front; more: items in KiCad's words, NET for `(net 3)`; classes: {name: (settings, nets)};
     rules: a .kicad_dru; drops: nets whose pads have teardrops; zones: [(net, layer)] over all of the board"""
     def __init__(self, name, pads, lines, more='', classes={}, rules='', zones=(), drops=()):
         self.dir, self.pro, self.pcb = f'{TMP}/{name}', f'{TMP}/{name}/{name}.kicad_pro', f'{TMP}/{name}/{name}.kicad_pcb'
         os.makedirs(self.dir)
         number = {n: k + 1 for k, n in enumerate(dict.fromkeys([*pads, *lines, *(n for n, _ in zones)]))}
         parts = [f'(footprint "x:P" (layer "F.Cu") (at {x} {y}) (property "Reference" "P{number[n]}{k}" (at 0 0) (layer "F.Fab")) (attr smd) '
-                 f'(pad "1" smd rect (at 0 0) (size {s[0] if s else 1} {s[0] if s else 1}) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}"){TEARDROPS * (n in drops)}))' for n, at in pads.items() for k, (x, y, *s) in enumerate(at)]
+                 f'(pad "1" smd rect (at 0 0) (size {s[0] if s else 1} {s[-1] if s else 1}) (layers "F.Cu" "F.Mask") (net {number[n]} "{n}"){TEARDROPS * (n in drops)}))' for n, at in pads.items() for k, (x, y, *s) in enumerate(at)]
         tracks = [f'(segment (start {a} {b}) (end {c} {d}) (width 0.2) (layer "F.Cu") (net {number[n]}))' for n, line in lines.items() for (a, b), (c, d) in zip(line, line[1:])]
         corners = [(2, 2), (58, 2), (58, 48), (2, 48)]
         edge = [f'(gr_line (start {a} {b}) (end {c} {d}) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))' for (a, b), (c, d) in zip(corners, corners[1:] + corners[:1])]
@@ -79,18 +79,18 @@ class Board:
         assert not code, out
         return out.strip()
 
-    def widen(self, *arguments):
+    def widen(self, *arguments, command='widen'):
         """(what it told, the number of the plan). Checked by KiCad's command line too"""
-        code, out = self.kc('widen', *arguments)
+        code, out = self.kc(command, *arguments)
         d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
         if d:
             new = errors(glob.glob(f'{d}/*.kicad_pcb')[0]) - self.errors
-            check(f'KiCad\'s command line finds nothing new in: widen {" ".join(arguments)}', not code and not new and '0 errors and 0 warnings' in out, f'{new}\n{out}')
+            check(f'KiCad\'s command line finds nothing new in: {command} {" ".join(arguments)}', not code and not new and '0 errors and 0 warnings' in out, f'{new}\n{out}')
         return out, d and os.path.basename(d)
 
-    def applied(self, *arguments):
+    def applied(self, *arguments, command='widen'):
         """(what the plan told, {net: its tracks (width, x, y, x, y)}, open lines) with the plan on the board, which is taken back after that"""
-        out, number = self.widen(*arguments)
+        out, number = self.widen(*arguments, command=command)
         before = self.py(STATE)
         code, told = self.kc('route', '--apply', str(number))
         check('  --apply: as the plan said', not code and 'as the plan said' in told, told)
@@ -216,6 +216,64 @@ def demo():
     b.kc('start', '--convert')
     out, _, left = b.applied()
     check('a real board: nothing open that was not, what went back is told', not left and 'WORSE' not in out and 'the fill of GND' in out, out)
+    b.kc('stop', '--discard')
+
+
+def exits():
+    """Pads of 1.475 x 0.3 mm, 0.5 apart, in threes: the track of the middle one is as each case has it, those beside it leave to the right"""
+    x, w, h = 10.038, 1.475, 0.3
+    ways = {  # y of the pad: its line from the pad on, and where it ends
+        'OUT': (6, [(x, 6), (10, 5.95), (9.9, 5.85), (9.1, 5.85), (9, 5.95), (4.6, 5.95)]),  # the router's grid: it sticks out over the edge
+        'RUN': (10, [(x, 10), (10.2, 9.75), (8.4, 9.75), (4.6, 9.75)]),  # it runs in the gap
+        'SHUT': (14, [(x, 14), (10.2, 13.75), (8.4, 13.75), (4.6, 13.75)]),  # the ends are shut by others
+        'KEPT': (18, []),
+        'FAT': (22, [(x, 22), (4.6, 22)]),
+        'TEE': (26, [(x, 26), (10, 25.95), (9.9, 25.85), (6, 25.85), (4.6, 25.85)]),
+        'LONE': (30, [(x, 30), (10, 29.95), (9.9, 29.85), (9.1, 29.85), (9, 29.95), (4.6, 29.95)]),  # nothing beside it
+        'X_P': (34, [(x, 34), (10, 33.95), (9.9, 33.9), (4.6, 33.9)]), 'X_N': (34.5, [(x, 34.5), (10, 34.45), (9.9, 34.4), (4.6, 34.4)]),
+        'Y_P': (38, [(x, 38), (10, 37.95), (9.9, 37.9), (4.6, 37.9)]), 'Y_N': (38.5, [(x, 38.5), (4.6, 38.5)]),
+        'SPAN': (42, [(x, 42), (10.2, 41.75), (8.4, 41.75), (6, 41.75), (6, 44)])}
+    pads = {n: [(x, y, w, h), *([(*line[-1], 0.25)] if line else [])] for n, (y, line) in ways.items()}
+    pads['TEE'].append((6, 24, 0.3))
+    for n, (y, _) in ways.items():
+        beside = {'X_P': [-0.5, 1], 'Y_P': [-0.5, 1], 'X_N': [], 'Y_N': [], 'LONE': []}.get(n, [-0.5, 0.5])
+        for k, dy in enumerate(beside):
+            pads[f'{n}{k}Z'] = [(x, y + dy, w, h)]
+    pads |= {'WALL1': [(8.9, 14, 0.3)], 'WALL2': [(11.2, 14, 0.3)]}
+    segment = '(segment (start {} {}) (end {} {}) (width {}) (layer "F.Cu") {}NET:{})'
+    more = [segment.format(x, 18, 10, 17.85, 0.2, '(locked yes) ', 'KEPT'), segment.format(10, 17.85, 4.6, 17.85, 0.2, '(locked yes) ', 'KEPT'), segment.format(x, 22, 4.6, 22, 0.5, '', 'FAT'),
+            segment.format(6, 24, 6, 25.85, 0.2, '', 'TEE')]
+    pads['KEPT'].append((4.6, 17.85, 0.25))
+    b = Board('exits', pads, {n: line for n, (_, line) in ways.items() if line and n != 'FAT'}, ' '.join(more), {'fine': (dict(clearance=0.1), ['*'])}, '(rule "same" (constraint length (max 60mm)) (condition "A.NetName == \'SPAN\'"))')
+
+    def over(now, n):
+        """mm that tracks of a net stick out over the long edges of its pad, as long as they are beside it"""
+        y, worst = ways[n][0], 0
+        for wide, a, c, u, v in now[n]:
+            for k in range(1001):
+                p, q = a + (u - a) * k / 1000, c + (v - c) * k / 1000
+                if abs(p - x) < w / 2 - 0.02 and abs(q - y) < 0.4:
+                    worst = max(worst, abs(q - y) + wide / 2 - h / 2)
+        return worst
+    state, was = b.py(STATE), by_net(b.was)
+    check('as made: tracks lie beside their pads', all(over(was, n) > 0.03 for n in ways if n not in ('Y_N',)), {n: over(was, n) for n in ways})
+    out, now, left = b.applied(command='exits')
+    check('exits: a track that sticks out over the edge of its pad, or runs beside it, leaves over the end', all(over(now, n) < 0.011 for n in ('OUT', 'RUN', 'TEE', 'FAT')), f'{ {n: over(now, n) for n in ways} }\n{out}')
+    check('  nothing is open, what joins it on the way stays joined', not left, out)
+    check('  the pad at its other end keeps its place', all(any(ways[n][1][-1] in ((a, c), (u, v)) for _, a, c, u, v in now[n]) for n in ('OUT', 'RUN', 'TEE', 'FAT')), dict(now))
+    check('  no piece lies within a pad alone', not [t for n in ('OUT', 'RUN', 'TEE') for t in now[n] if all(abs(p - x) < w / 2 and abs(q - ways[n][0]) < h / 2 for p, q in (t[1:3], t[3:]))], dict(now))
+    check('  a track wider than its pad is as narrow as that beside it, and as wide as it was after it', {t[0] for t in now['FAT']} == {0.3, 0.5} and long(now['FAT'], 0.5) > 4, now['FAT'])
+    check('  a pad with nothing beside it, one that is shut in, a locked track stay as they are, the last two with a word why', all(now[n] == was[n] for n in ('LONE', 'SHUT', 'KEPT')) and
+          re.search('left, .* in the way: .*SHUT', out) and re.search('locked.*: 1: ', out), out)
+    grown = {n: long(now[n], 0) - long(was[n], 0) for n in ways}
+    check('  a pair moves alike', over(now, 'X_P') < 0.011 and over(now, 'X_N') < 0.011 and abs(grown['X_P'] - grown['X_N']) < 0.03, f'{grown}\n{out}')
+    check('  or not at all', now['Y_P'] == was['Y_P'] and now['Y_N'] == was['Y_N'] and 'alike: 1' in out, out)
+    check('  a net of a rule for lengths keeps its length', abs(grown['SPAN']) < 0.051, f'{grown}\n{out}')
+    out, now, _ = b.applied('OUT', 'FAT', 'LONE')
+    check('widen: no wider than the pad beside its neighbour, wide beyond that', long(now['OUT'], 0.4) > 3 and over(now, 'OUT') <= over(was, 'OUT') + 1e-6 and over(now, 'FAT') <= over(was, 'FAT') + 1e-6, f'{now["OUT"]}\n{out}')
+    check('the open board has not changed for a plan', b.py(STATE) == state)
+    out, now, _ = b.applied('RUN', 'P1*', command='exits')
+    check('with nets or parts named only these', over(now, 'RUN') < 0.011 and over(now, 'OUT') < 0.011 and now['TEE'] == was['TEE'], out)
     b.kc('stop', '--discard')
 
 

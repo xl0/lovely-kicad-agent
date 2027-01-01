@@ -7,6 +7,7 @@ import functools
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -21,10 +22,10 @@ from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vecto
 from kipy.proto.board.board_commands_pb2 import FlipItemsResponse
 from kipy.proto.board.board_rules_pb2 import DRCET_OVERLAPPING_FOOTPRINTS
 from kipy.proto.board.board_types_pb2 import ZCS_FULL, ZCS_THERMAL, ZT_RULE_AREA, PadType
-from kipy.proto.common.commands.editor_commands_pb2 import GetItemsResponse, ItemStatusCode
+from kipy.proto.common.commands.editor_commands_pb2 import GetItems, GetItemsResponse, ItemStatusCode
 from kipy.proto.common.commands.library_commands_pb2 import GetItemsFromLibrary
 from kipy.proto.common.types.base_types_pb2 import KIID
-from kipy.proto.common.types.enums_pb2 import KiCadObjectType
+from kipy.proto.common.types.enums_pb2 import KiCadObjectType, PathType
 from kipy.proto.common.types.library_types_pb2 import LibraryType
 
 from . import calllog
@@ -139,14 +140,30 @@ def reach(pad):
     return max(sizes, default=0) / 2
 
 
+def as_at_home(session, d):
+    """Around a copy of the board in the directory `d` all that a rule check reads besides: the project's other files, its library tables and the person's"""
+    home = os.path.dirname(os.path.realpath(session.project))
+    for name in os.listdir(home):
+        if name in ('fp-lib-table', 'sym-lib-table'):
+            with open(f'{home}/{name}') as f, open(f'{d}/{name}', 'w') as g:
+                g.write(re.sub(r'\$[{(]KIPRJMOD[})]', lambda _: home, f.read()))
+        elif not name.startswith('.') and not name.endswith(('.lck', '.kicad_prl', '-cache')) and not os.path.lexists(f'{d}/{name}'):
+            os.symlink(f'{home}/{name}', f'{d}/{name}')
+    settings = session.client.get_paths()[PathType.PATH_USER_SETTINGS].rstrip('/')
+    os.makedirs(copy := f'{d}/.aside/settings/{os.path.basename(settings)}')
+    for name in os.listdir(settings):
+        if os.path.isfile(f'{settings}/{name}') and not name.endswith('.lck'):
+            shutil.copyfile(f'{settings}/{name}', f'{copy}/{name}')
+
+
 @contextlib.contextmanager
-def opened_aside(path, d):
+def opened_aside(path, d, home=False):
     """kicad-python's Board of a file, in a KiCad without a window that ends with the block. Its settings are in the
-    directory `d`; the fonts are the person's, as text in copper has its place in the fill."""
-    env = {k: v for k, v in os.environ.items() if k != 'KICAD_API_SOCKET'} | {
-        'KICAD_CONFIG_HOME': f'{d}/settings', 'KICAD_DOCUMENTS_HOME': f'{d}/data', 'KICAD_CACHE_HOME': f'{d}/cache'}
+    directory `d`; the fonts are the person's, as text in copper has its place in the fill. It leaves the person's window the first turn. home: what the person has installed for KiCad is there, too."""
+    env = {k: v for k, v in os.environ.items() if k != 'KICAD_API_SOCKET'} | {'KICAD_CONFIG_HOME': f'{d}/settings', 'KICAD_CACHE_HOME': f'{d}/cache'} | (
+        {} if home else {'KICAD_DOCUMENTS_HOME': f'{d}/data'})
     with open(f'{d}/log', 'w') as log:
-        process = start([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', f'{d}/sock'], env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        process = start([f'{PREFIX}/bin/kicad-cli', 'api-server', '--socket', f'{d}/sock'], lambda: os.nice(10), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     try:
         while not listens(f'{d}/sock'):
             if process.poll() is not None:
@@ -222,9 +239,10 @@ class Board(Setup, Document):
     def __init__(self, session, api):
         super().__init__(session, api)
         self.fills = Fills(self)
+        self._before = None  # the block that ended last, for what it had read
 
-    def parts(self):
-        found = sorted(map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
+    def parts(self, found=None):
+        found = sorted(found or map(Footprint, self.api.get_footprints()), key=lambda p: natural(p.ref))
         self._known = {p.ref: p.item.id for p in reversed(found)}  # of two the first, as `part` takes it
         calllog.note(parts=len(found))
         return found
@@ -367,16 +385,17 @@ class Board(Setup, Document):
         """with pcb.edit('Place C9') as e: ... One undo step; see BoardEdit. `clean`: nothing at all is done if anything speaks against what the block
         moves or makes: what it tells with a `!`, or that parts overlap. `allow`: what may all the same: names of what may be that near ('GND', 'U5', 'U5.3',
         a keep-out's), with * and ?, or kinds of reasons: overlap, paste, edge, keep-out, size, layer, net."""
-        return BoardEdit(self, message, clean, allow)
+        before, self._before = self._before, None
+        return BoardEdit(self, message, clean, allow, before and before.read.after(before))
 
     def first(self, message, *options, allow=()):
         """for e, at in pcb.first('Place C9', (100, 80), (100, 90)): e.move('C9', to=at). The block is judged with each option in turn as with `clean=True`:
         the first that nothing speaks against is made, and the loop ends. If there is none, nothing is done."""
         if not options:
             raise Problem(f'{message!r}: no options to try')
-        refused, e = [], None
+        refused = []
         for k, option in enumerate(options, 1):
-            e = BoardEdit(self, message, True, allow, e and e.read.after(e))
+            e = self.edit(message, True, allow)
             with contextlib.suppress(Unclean):
                 with e:
                     judged = False
@@ -398,32 +417,46 @@ class Board(Setup, Document):
                       (f'\nStill on the board, from before it in this script: {", ".join(map(repr, made[-3:]))}' + f' and {len(made) - 3} more' * (len(made) > 3) +
                        ('' if self.session.headless else ', `kc undo` takes that back') if made else ''))
 
-    def outdated(self):
+    def outdated(self, check=None):
         """Whether filling the zones would change the copper. KiCad does not know: its marks miss a fill that was cancelled and a
         footprint that was moved. So a copy is filled, not the open board, where a fill makes an undo step, ends the redo list and
         counts as a change even if all stays as it was. A board that is filled can still be written otherwise: see `copper`. Not looked
-        for if nothing has changed since it was seen last (`Fills.proven`)."""
+        for if nothing has changed since it was seen last (`Fills.proven`). check: called with the copy, its zones filled."""
         self.fills.settle()
-        if self.fills.proven():
+        filled = self.fills.proven() or all(z.is_rule_area() for z in self.api.get_zones())
+        if filled and not check:
             return False
-        if all(z.is_rule_area() for z in self.api.get_zones()):
-            return False
-        with tempfile.TemporaryDirectory(prefix='kc-') as d:
-            path = f'{d}/copy.kicad_pcb'
-            _, basis = self.fills.after(lambda: self.api.save_as(path))
-            with end_with_us(), opened_aside(path, d) as board:
+        stale, saved = False, []
+        with self.aside(lambda path: saved.append(self.fills.after(lambda: self.api.save_as(path))), bool(check)) as board:
+            if not filled:
                 before, was = board.get_as_string(), board.get_zones()
                 board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
                 stale = board.get_as_string() != before and not same_copper(was, board.get_zones())
+            if check:
+                check(board)
         if not stale:
-            self.fills.note(basis)
+            self.fills.note(saved[0][1])
         return stale
 
+    @contextlib.contextmanager
+    def aside(self, save, home=False):
+        """kicad-python's Board of a copy, which `save` writes to the path it is given, in a KiCad without a window that ends with the block. home: with all that a rule check reads"""
+        with tempfile.TemporaryDirectory(prefix='kc-') as d:
+            path, aside = f'{d}/{os.path.basename(self.session.project)}.kicad_pcb', f'{d}/.aside'
+            os.mkdir(aside)
+            save(path)
+            if home:
+                as_at_home(self.session, d)
+            with end_with_us(), opened_aside(path, aside, home) as board:
+                if variant := self.api.get_current_variant():
+                    board.set_current_variant(variant)
+                yield board
+
     @unbroken()
-    def refill(self, join=False):
+    def refill(self, join=False, stale=None):
         """Fills all zones anew if that changes anything, and tells whether it did. An edit does that for those it touches: this is for
-        after `sync` and for what the person left to do. `join`: `undo` takes it back together with what `kc` did before."""
-        if not self.outdated():
+        after `sync` and for what the person left to do. `join`: `undo` takes it back together with what `kc` did before. `stale`: what `outdated` said."""
+        if not (self.outdated() if stale is None else stale):
             return False
         self.writable()
         step = str(uuid.uuid4())
@@ -435,13 +468,13 @@ class Board(Setup, Document):
         self.session.steps.add(self, step, 'Fill Zone(s)', join)
         return True
 
-    def fill_first(self):
-        """For what judges or draws the copper: fills the zones if they are out of date, as KiCad's own dialogs do. Returns lines to tell."""
+    def fill_first(self, check=None):
+        """For what judges or draws the copper: fills the zones if they are out of date, as KiCad's own dialogs do. Returns lines to tell. check: as for `outdated`"""
         try:
             if self.read_only():
                 return ['WARNING: zones are not as this KiCad fills them, and the board is read-only: what is said or drawn of them can be '
                         'wrong'] if self.outdated() else []
-            return ['(zones were out of date: filled anew)'] if self.refill(join=True) else []
+            return ['(zones were out of date: filled anew)'] if self.refill(join=True, stale=self.outdated(check)) else []
         except Busy as e:
             return [f'WARNING: zones may be out of date, so this can be wrong about them: {e}']
 
@@ -452,7 +485,13 @@ class Board(Setup, Document):
 
     def drc(self, parity=False, show=False):
         """The markers of KiCad's rule check of the board as it stands, its zones filled up to date, and lines to tell about that. `show`: they
-        take the place of those in the person's editor."""
+        take the place of those in the person's editor. Else a copy is checked, as the person's window stands still during a check; not if it is to be compared
+        with a schematic that isn't on disk as it is in the editor."""
+        if not (self.session.headless or show or self.read_only() or parity and (not self.session.sch or self.session.sch.modified())):
+            found = []
+            told = self.fill_first(lambda copy: found.append(copy.run_drc(test_schematic_parity=parity, report_only=True)))
+            if found:  # else the person is at something
+                return found[0], told
         told = self.fill_first()
         proven = self.fills.proven()
         markers, basis = self.fills.after(lambda: self.api.run_drc(test_schematic_parity=parity, report_only=not show))
@@ -647,23 +686,65 @@ class Board(Setup, Document):
 
 
 class Reading:
-    """What blocks read of the board: once for all that `first` tries, as long as the board stays the same."""
+    """What blocks read of the board: once for all of a script, as long as the board stays the same; after a change only what is another now is made anew, as to make
+    kicad-python's objects of KiCad's answers takes far longer than to ask. For `Room` it stands for the board: what it does not have is the API's."""
 
-    def __init__(self, document):
-        self.document, self.revision = document, document.api.revision()
-        self.parts, self.tracks = document.parts(), document.api.get_tracks()
+    def __init__(self, document, before=None, changed=()):
+        """before: an older Reading, its objects of the items with these ids aside"""
+        self.pcb, self.revision = document, document.api.revision()  # first: a change from here on makes it out of date
         self.room = None  # (the Room, of what state, what of it KiCad has not got), see `BoardEdit._room`
         self._pads, self._hulls, self._squares = {}, {}, {}  # by id() of a part; by net
+        self._got, self._nets, self._classes = {}, None, {}
+        self._known = {(m.type_url, m.value): i for items in before._got.values() for i in items if i.id.value not in changed for m in [i._as_read]} if before else {}
+        self._wrapped = {id(p.item): (p, before._pads.get(id(p)), before._hulls.get(id(p))) for p in before.__dict__.get('parts', ())} if before else {}
+
+    def __getattr__(self, name):
+        return getattr(self.pcb.api, name)
+
+    def _items(self, *types):
+        if types not in self._got:
+            command = GetItems(types=types)
+            command.header.document.CopyFrom(self.pcb.api.document)
+            found = self.pcb.api.client.send(command, GetItemsResponse).items
+            self._got[types] = [self._known.get((m.type_url, m.value)) or self.pcb.api._item_from_message(m) for m in found]
+        return self._got[types]
+
+    get_footprints = lambda self: self._items(KiCadObjectType.KOT_PCB_FOOTPRINT)
+    get_tracks = lambda self: self._items(KiCadObjectType.KOT_PCB_TRACE, KiCadObjectType.KOT_PCB_ARC)
+    get_vias = lambda self: self._items(KiCadObjectType.KOT_PCB_VIA)
+    get_pads = lambda self: self._items(KiCadObjectType.KOT_PCB_PAD)
+    get_shapes = lambda self: self._items(KiCadObjectType.KOT_PCB_SHAPE)
+    get_text = lambda self: self._items(KiCadObjectType.KOT_PCB_TEXT, KiCadObjectType.KOT_PCB_TEXTBOX)
+    tracks, vias = property(get_tracks), property(get_vias)
 
     @functools.cached_property
-    def vias(self):
-        return self.document.api.get_vias()
+    def parts(self):
+        out = []
+        for i in self.get_footprints():
+            p, pads, line = self._wrapped.get(id(i)) or (Footprint(i), None, None)
+            out.append(p)
+            if pads:
+                self._pads[id(p)] = pads
+            if line:
+                self._hulls[id(p)] = line
+        return self.pcb.parts(out)
+
+    def net(self, name):
+        self._nets = self._nets or {n.name for n in self.get_nets()}
+        return match_net(name, self._nets)
+
+    def net_class(self, name):
+        if name not in self._classes:
+            net = Net()
+            net.name = name
+            self._classes[name] = self.get_netclass_for_nets(net)[name]
+        return self._classes[name]
 
     @functools.cached_property
     def zones(self):
         """Those of copper, for their outlines"""
-        with self.document.fills.outlines():
-            return [z for z in self.document.api.get_zones() if not z.is_rule_area() and z.net]
+        with self.pcb.fills.outlines():
+            return [z for z in self.get_zones() if not z.is_rule_area() and z.net]
 
     @functools.cached_property
     def ends(self):
@@ -696,20 +777,22 @@ class Reading:
         return self._hulls[id(part)]
 
     def after(self, edit):
-        """What there is to read after a block that was refused: the same, what that one has changed as it was. All anew if the board is another now"""
-        if self.document.api.revision() != self.revision:
-            return Reading(self.document)
+        """What there is to read after a block: the same, what that one has changed as it was, or, if the board is another now, by it or by anybody, that"""
         changed = {i.id.value for _, i in (*edit.touched.values(), *edit.updated.values(), *edit.removed.values())} - {''}
-        for p in self.parts:
-            if p.item.id.value in changed:
-                self._pads.pop(id(p), None), self._hulls.pop(id(p), None)
-        again = lambda items: [self.document.api._item_from_message(i._as_read) if i.id.value in changed else i for i in items]
-        self.parts = [p if p.item.id.value not in changed else Footprint(*again([p.item])) for p in self.parts]
-        if any(i.id.value in changed for i in (*self.tracks, *self.__dict__.get('vias', ()))):
-            self.tracks, vias = again(self.tracks), again(self.vias)
-            for name in 'vias', 'ends', 'nets':
-                self.__dict__.pop(name, None)
-            self.vias, self._squares = vias, {}
+        if self.pcb.api.revision() != self.revision:
+            return Reading(self.pcb, self, changed)
+        again = lambda items: [self._item_from_message(i._as_read) if i.id.value in changed else i for i in items]
+        if parts := self.__dict__.get('parts'):
+            for p in parts:
+                if p.item.id.value in changed:
+                    self._pads.pop(id(p), None), self._hulls.pop(id(p), None)
+            self.parts = [p if p.item.id.value not in changed else Footprint(*again([p.item])) for p in parts]
+        for types, items in self._got.items():
+            if any(i.id.value in changed for i in items):
+                self._got[types] = again(items)
+                if any(isinstance(i, COPPER) for i in items):
+                    self._squares = {}
+                    self.__dict__.pop('ends', None), self.__dict__.pop('nets', None)
         if any(z.id.value in changed for z in self.__dict__.get('zones', ())):
             self.zones = again(self.zones)
         self.room = edit._around
@@ -737,6 +820,7 @@ class BoardEdit(Edit):
         self._gone = set()  # ids of what is deleted
         self._by_script = {}  # id: (track or via that the script itself deleted or changed, whether deleted), see _told_copper
         self._around = self.read.room  # see _room
+        self._sizes = {}  # those that `_new_via` took from a net class, or gave to many at once: {(net, diameter, drill): a via of it}
         self._texts = None  # the texts of their own, once `text` has read them
 
     def repeat(self, src, dst, at, angle, margin=1.0, same_nets=False):
@@ -842,7 +926,8 @@ class BoardEdit(Edit):
         if room and self._around is self.read.room:  # that of the block before this one: without what that made
             if all(isinstance(i, COPPER) for i in (*had, *redrawn, *made)):
                 theirs = {id(i) for i in had}
-                room.entries, room.made = [e for e in room.entries if id(e[2]) not in theirs], {id(i) for i in made}
+                room.entries.without(theirs)
+                room.made = {id(i) for i in made}
                 for i in redrawn + made:
                     room.add(i)
                 known = *known[:3], state[3]
@@ -854,7 +939,7 @@ class BoardEdit(Edit):
                 known = state
         if not room or known[:3] != state[:3] or known[3] != state[3][:len(known[3])] or not all(isinstance(i, (Track, ArcTrack, Via)) for i in (redrawn + made)[len(known[3]):]):
             with self.document.fills.outlines():  # `Room.fills` reads them anew
-                room = Room(self.document.api, parts, moved, state[2], state[0], redrawn + made)
+                room = Room(self.read, parts, moved, state[2], state[0], redrawn + made)
         else:
             for i in (redrawn + made)[len(known[3]):]:
                 room.add(i)
@@ -1269,9 +1354,11 @@ class BoardEdit(Edit):
             self.track(near, mm(v.position), net=net.name)
         return v
 
-    def _new_via(self, net, diameter=None, drill=None):
+    def _new_via(self, net, diameter=None, drill=None, many=False):
         c, v = self._class(net), Via()
         v.net, v.diameter, v.drill_diameter = net, round(diameter * 1e6) if diameter else c.via_diameter, round(drill * 1e6) if drill else c.via_drill
+        if many or not (diameter or drill):
+            self._sizes[net.name, v.diameter, v.drill_diameter] = v
         return v
 
     def vias_in(self, pad, pitch=None, count=None, diameter=None, drill=None, in_paste=False):
@@ -1300,7 +1387,7 @@ class BoardEdit(Edit):
         windows = [outline_of(p, layer) for p in there if on_layers(p) & paste and not on_layers(p) & set(room.copper)]
         v = self._new_via(self._net([], target.net), diameter, drill)
         r, hole, new = v.diameter / 2e6, v.drill_diameter / 2e6, New(v, room.copper)
-        size = set(room.limits(new, None))  # a matter of its size, not of the place: told when the block ends
+        size = room.ever(new)  # judged when the block ends
         a = math.radians(item.padstack.angle.degrees)
         x0, y0 = item.position.x / 1e6, item.position.y / 1e6
         along = [((x - x0) * math.cos(a) - (y - y0) * math.sin(a), (x - x0) * math.sin(a) + (y - y0) * math.cos(a)) for x, y in outline]
@@ -1373,7 +1460,7 @@ class BoardEdit(Edit):
         if not pitch > 0:
             raise Problem(f'pitch={pitch}: mm between the vias')
         room, name = self._room(), self._net([], net).name
-        v = self._new_via(self._net([], net), diameter, drill)
+        v = self._new_via(self._net([], net), diameter, drill, many=True)
         r, new = v.diameter / 2e6, New(v, room.copper)
         fills = {l: areas for l, areas in room.fills(name).items() if l in room.copper}
         if len(fills) < 2:
@@ -1381,7 +1468,7 @@ class BoardEdit(Edit):
         reach = [b for areas in fills.values() for _, b, _ in areas]
         x0, y0, x1, y1 = box or (min(b[0] for b in reach), min(b[1] for b in reach), max(b[2] for b in reach), max(b[3] for b in reach))
         x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
-        size = set(room.limits(new, None))
+        size = room.ever(new)
         self._hulls()
         yards = [(b, hull) for _, b, hull in self._yards.values()]
         there = [(q.position.x / 1e6, q.position.y / 1e6) for q in self.document.api.get_vias() if q.net.name == name]
@@ -1439,7 +1526,7 @@ class BoardEdit(Edit):
         return (f'; the {count} hole{"s" if count > 1 else ""} under paste can take {share} of the solder unless closed: small ones '
                 '(0.2 to 0.3 mm), closed or tented on the other side, or filled by the fab')
 
-    def return_vias(self, *nets, within=1):
+    def return_vias(self, *nets, within=1, diameter=None, drill=None):
         """Where a track of these nets ('CLK*'; '*': all but supplies) changes layers and its return current planes: a via between the two planes,
         if none is `within` mm. Says where there is no room, and where the planes are of two nets, which no via joins."""
         from .room import Area, New
@@ -1466,7 +1553,7 @@ class BoardEdit(Edit):
                     continue
                 if name not in fills:
                     fills[name] = {l: Area([s for *_, a in areas for s in a.all]) for l, areas in room.fills(name).items()}
-                v = self._new_via(self._net([], name))
+                v = self._new_via(self._net([], name), diameter, drill, many=True)
                 at = room.free(New(v, room.copper), c.at, 3 * within, areas=[fills[name][l] for l in layers])
                 if at and math.dist(at, c.at) <= within:
                     v.position = vec(at)
@@ -1565,21 +1652,11 @@ class BoardEdit(Edit):
         if name is None:
             raise Problem('name the net, or a pad to take it from')
         net = Net()
-        net.name = self._full(name)
+        net.name = self.read.net(name)
         return net
 
-    @functools.cache  # each asks KiCad, which takes up to 20 ms
-    def _full(self, name):
-        return self.document.net(name)
-
     def _class(self, net):
-        return self._class_of(net.name)
-
-    @functools.cache
-    def _class_of(self, name):
-        net = Net()
-        net.name = name
-        return self.document.api.get_netclass_for_nets(net)[name]
+        return self.read.net_class(net.name)
 
     def unroute(self, net, what=(Track, ArcTrack, Via)):
         """Removes a net's tracks and vias."""
@@ -1951,6 +2028,7 @@ class BoardEdit(Edit):
                 words.setdefault(f'{of[m[1]]} pads of {m[1]}' if many else what, f' at {at[0][0]:.6g},{at[0][1]:.6g}' + f' and {len(at) - 1} more' * (len(at) > 1 and not many))
             words = [what + where for what, where in words.items()]
             self.changes.append(f'! {cause}: ' + '; '.join(words[:FEW]) + f'; and {len(words) - FEW} more' * (len(words) > FEW))
+        self._sizes_hold(room)
         told, judged, sizes, news = [], set(), collections.defaultdict(list), [New(i, room.copper) for i in self._drawn]
         room.read([room.reaches(new) for new in news])
         for i, new in zip(self._drawn, news):
@@ -1974,6 +2052,23 @@ class BoardEdit(Edit):
         if unseen := room.unseen():
             self.changes.append(f'not looked at, `kc drc` does: {", ".join(unseen)}')
 
+    def _sizes_hold(self, room):
+        """Refuses vias of a size that the board's limits allow nowhere, before any is made, if nobody chose it for them or they are many (`_sizes`): a grid is soon
+        laid, and which other size it is to be is for the person to say, or their fab. With `clean` it is a reason like the others"""
+        from .room import New, number
+        for (net, d, h), v in self._sizes.items():
+            new = New(v, room.copper)
+            if not (wrong := sorted(room.ever(new))) or not any(isinstance(i, Via) and (i.net.name, i.diameter, i.drill_diameter) == (net, d, h) for i in self._drawn):
+                continue
+            c, holding = self.read.net_class(net), [tuple(map(number, x)) for x in room.holding(new)]
+            own = (d, h) == (c.via_diameter, c.via_drill) and (c.constituents or [c.name])[0]
+            words = (f"vias of {number(d / 1e6)} mm with a hole of {number(h / 1e6)}" + f', the size of the net class {own},' * bool(own) + f" break the board's limits (Board Setup > Constraints) wherever they lie: {'; '.join(wrong)}. " +
+                     (f'These hold: {" or ".join(f"diameter={a}, drill={b}" for a, b in holding)}' + f'; for all of the class pcb.net_class({own!r}, via={holding[0][0]}, drill={holding[0][1]})' * bool(own) +
+                      '. Which, is for the person or their fab to say' if holding else 'No size near it holds them all'))
+            if not self._clean:
+                raise Problem(f'nothing done: {words}')
+            self.against.append(Reason('size', set(), words))
+
     def _refuse(self):
         """With `clean`: raises Unclean if anything that is not allowed speaks against the block"""
         room = self._around and self._around[0]
@@ -1993,7 +2088,7 @@ class BoardEdit(Edit):
             return []
         out, todo, new = [], list(self._drawn), {id(i) for i in self._drawn}
         x1, y1, x2, y2 = around([e[0] for e in room.entries if id(e[2]) in new])
-        there = [e[2] for e in room.entries if meet(e[0], (x1 - 0.01, y1 - 0.01, x2 + 0.01, y2 + 0.01)) and isinstance(e[2], COPPER) and id(e[2]) not in new]
+        there = [e[2] for e in room.entries.meeting((x1 - 0.01, y1 - 0.01, x2 + 0.01, y2 + 0.01)) if isinstance(e[2], COPPER) and id(e[2]) not in new]
         pads = self._pads_there({i.net.name for i in todo})
         while todo:
             group, more = [], [todo.pop()]
@@ -2027,10 +2122,21 @@ class BoardEdit(Edit):
                                    f' at {h.at[0]:g},{h.at[1]:g}')
         return list(dict.fromkeys(out))[:FEW]
 
+    def __exit__(self, *why):
+        try:
+            done = super().__exit__(*why)
+        except Unclean:
+            self.document._before = self
+            raise
+        if not why[0]:  # else what it has read may be changed halfway
+            self.document._before = self
+        return done
+
     def report(self):
+        self.read, self._around = self.read.after(self), None
         if self._drawn:  # one that hangs on nothing of its net takes that of the copper it lies on, and no rule check says so
             place = lambda i: (type(i), *([i.position.x, i.position.y] if isinstance(i, Via) else [i.layer, *sorted(((i.start.x, i.start.y), (i.end.x, i.end.y)))]))
-            now = {place(i): i.net.name for i in (*self.document.api.get_tracks(), *self.document.api.get_vias())}
+            now = {place(i): i.net.name for i in (*self.read.tracks, *self.read.vias)}
             for i in self._drawn:
                 if (net := now.get(place(i), i.net.name)) != i.net.name:
                     self.changes.append(f'! {drawn(i)} is of {net or "no net"} now: it joins that, and no pad of {i.net.name}. Join it in the same block')

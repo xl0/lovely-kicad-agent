@@ -155,7 +155,8 @@ def cpu_list(text):
     return [n for part in text.split(',') for a, _, b in [part.partition('-')] for n in range(int(a), int(b or a) + 1)]
 
 
-def on_host(a, main):
+def on_host(a, main, commands, each=4, folders=(), options=''):
+    """{name: its RESULT} of these commands, each in a container of its own on `each` of a.cpus. folders: [(where, name there, path)] they see besides"""
     host, base, run = open(f'{main}/build/host').read().strip(), 'work/projects/lovely-kicad-agent-build/speed', f'{int(time.time())}-{os.getpid()}'
     build, venv = os.path.realpath(a.build), f'{main}/skills/kicad/.venv'
     prefix, uv = open(f'{build}/.prefix').read().strip().rstrip('/'), os.path.dirname(os.path.dirname(os.readlink(f'{venv}/bin/python')))
@@ -179,23 +180,25 @@ def on_host(a, main):
         put('/demos', 'demos', f'{main}/kicad/demos', 'tree', '/demos')
         put(prefix, f'build-{short(build)}', build, 'build')
         put(libraries, 'libraries', libraries, 'libraries')
+        for where, there, path in folders:
+            put(where, f'{run}-{there}', path, there, '', '--exclude=.history', '--exclude=*.lck')
         cpus = cpu_list(a.cpus)
 
         def one(k, name):
-            mine = ','.join(map(str, cpus[4 * k % len(cpus):][:4]))
-            inside = f'mkdir -p $HOME && python3 /r/agent-loop/speed/speed.py inside {name} --ops {",".join(a.ops)} --repeat {a.repeat} --tree /r{" --window" * a.window}'
+            mine = ','.join(map(str, cpus[each * k % len(cpus):][:each]))
+            inside = f'mkdir -p $HOME && {commands[name]}'
             command = f'docker run --rm --init --name kicad-speed-{run}-{name} --cpuset-cpus {mine} --shm-size 1g --user $(id -u):$(id -g) -e HOME=/tmp/home -e LANG=C.UTF-8 ' \
-                      f'-e KICAD_AGENT_PREFIX={prefix} {" ".join(mounts)} {tag} bash -c {shlex.quote(inside)}'
+                      f'-e KICAD_AGENT_PREFIX={prefix} {options} {" ".join(mounts)} {tag} bash -c {shlex.quote(inside)}'
             p = subprocess.Popen([*ssh, command], stdout=subprocess.PIPE, text=True)
             for line in p.stdout:
                 if line.startswith('RESULT '):
                     return json.loads(line[7:])
                 print(line, end='', flush=True)
             sys.exit(f'{name}: no result (container kicad-speed-{run}-{name}, ended with {p.wait()})')
-        with concurrent.futures.ThreadPoolExecutor(max(1, len(cpus) // 4)) as pool:
-            return dict(zip(a.demos, pool.map(one, range(len(a.demos)), a.demos)))
+        with concurrent.futures.ThreadPoolExecutor(max(1, len(cpus) // each)) as pool:
+            return dict(zip(commands, pool.map(one, range(len(commands)), commands)))
     finally:
-        subprocess.run([*ssh, f'docker ps -aq --filter name=^kicad-speed-{run}- | xargs -r docker rm -f > /dev/null; rm -rf {base}/{run}'])
+        subprocess.run([*ssh, f'docker ps -aq --filter name=^kicad-speed-{run}- | xargs -r docker rm -f > /dev/null; rm -rf {base}/{run} {base}/{run}-*'])
 
 
 def table(before, after=None):
@@ -246,7 +249,8 @@ def main():
         os.environ['KICAD_AGENT_PREFIX'] = os.path.realpath(a.build)
         found = {d: measure(d, a.ops, a.repeat, a.tree, f'{main}/kicad/demos', a.window) for d in a.demos}
     else:
-        found = on_host(a, main)
+        more = f'--ops {",".join(a.ops)} --repeat {a.repeat} --tree /r{" --window" * a.window}'
+        found = on_host(a, main, {d: f'python3 /r/agent-loop/speed/speed.py inside {d} {more}' for d in a.demos})
     with open(a.out, 'w') as f:
         json.dump(found, f, indent=1)
     table(a.out)

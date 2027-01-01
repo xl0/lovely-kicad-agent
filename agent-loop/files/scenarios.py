@@ -1511,6 +1511,43 @@ def cancel_recovery(r):
 
 
 @scenario
+def removed_sheet():
+    """The file of a sheet that was removed stays in the history. That is no unsaved work, what is not saved is."""
+    told = []
+
+    def listen(r):
+        """What KiCad answers while it asks at the start"""
+        if 'Recover Unsaved Changes' in r.titles():
+            told.append(str(r.send(ec.GetDocumentModifiedState(), ec.GetDocumentModifiedStateResponse)))
+
+    # The history's timer, 5 s, comes before the save, as it does while the person's hand or a dialog holds that up
+    with Run('removed_sheet', project('removed_sheet', SHEETS), {'system.file_autosave_delay': 9.0}, dialogs=listen) as r:
+        inner = f'{r.dir}/in_out_conn.kicad_sch'
+        r.edit(SCH, 'ON-SHEET', sheet=r.sheet('in_out_conn'))
+        r.check('the sheet is saved, and in the history', r.wait(lambda: 'ON-SHEET' in read(inner), 30) is not None and r.history('ON-SHEET') != [])
+        r.docs[SCH].remove_items([s for s in r.docs[SCH].get_sheet_symbols() if 'in_out_conn' in str(s.proto)])
+        r.check('the sheet is removed', r.wait(lambda: 'in_out_conn' not in r.file(SCH), 30) is not None)
+        os.remove(inner)
+        for kind in (SCH, PCB):
+            r.edit(kind, 'LAST')
+            r.check(f'{EXTENSION[kind]}: in the history before it is saved', r.wait(lambda: r.history('LAST') != [], 20) is not None and 'LAST' not in r.file(kind))
+            r.check(f'{EXTENSION[kind]}: saved', r.saved(kind, 'LAST', 30) is not None)
+        time.sleep(3)
+        r.kill()
+        r.restart()
+        r.check('all was saved: no question', not r.recovery_offered and not os.path.exists(inner), told)
+        r.edit(PCB, 'UNSAVED')
+        r.check('in the history only', r.wait(lambda: r.history('UNSAVED') != [], 20) is not None and 'UNSAVED' not in r.file(PCB))
+        r.kill()
+        told.clear()
+        r.restart()
+        r.check('unsaved work is offered', r.recovery_offered)
+        name = os.path.basename(r.path(PCB))
+        r.check('and a client is told what waits, and for what', any('Recover Unsaved Changes' in t and f'{name}: ' in t and 'which is older' in t and 'in_out_conn' not in t
+                                                                     for t in told), told)
+
+
+@scenario
 def leftover():
     """Recovery files of a session that ended hard, not decided on: no later save may cost them."""
     settings = {'auto_backup.format': 1, 'system.local_history_debounce': 5}
@@ -1752,7 +1789,7 @@ def openeditor():
             r.check(f'{tag}: the person is asked', r.wait(lambda: 'Auto-Save Recovery' in r.titles(), 20) is not None, r.titles())
             start = time.time()
             error = r.send(project_commands_pb2.OpenEditor(frame=FRAME[kind]))
-            r.check(f'{tag}: meanwhile a client is told at once', 'busy' in (error or '') and time.time() - start < 2, (error, time.time() - start))
+            r.check(f'{tag}: meanwhile a client is told at once', 'waits for the person' in (error or '') and time.time() - start < 2, (error, time.time() - start))
             r.press('Restore Auto-saved', 'Auto-Save Recovery')
             r.wait(lambda: r.shown(TITLE[kind]) and not dialogs(r), 20)
             opened(r, 'recovered', kind)

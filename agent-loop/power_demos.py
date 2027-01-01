@@ -34,7 +34,7 @@ for board in sorted(glob.glob(f'{demos}/**/*.kicad_pcb', recursive=True)):
     draft = kp('--draft')
     file = f'{folder}/draft.power.toml'
     open(file, 'w').write(draft.stdout)
-    open(f'{folder}/half.power.toml', 'w').write(re.sub(r'^(?!source)(\S+) = "\?"', lambda m: f"{m[1]} = {12 if m[1] == 'volts' else 0.5}", draft.stdout, flags=re.M))
+    open(f'{folder}/half.power.toml', 'w').write(re.sub(r'^(?!source|(?:F|FU|PF|PTC)\d)(\S+) = "\?"', lambda m: f"{m[1]} = {12 if m[1] == 'volts' else 0.5}", draft.stdout, flags=re.M))
     said = []
     for f in (file, f'{folder}/half.power.toml'):
         t = time.time()

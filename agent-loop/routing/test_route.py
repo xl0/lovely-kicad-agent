@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned', 'between_pads'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -521,6 +521,45 @@ def fanned():
     code, out, plan, _ = board.route('S', checked=False)
     check('a plan of `kc route` with errors of its own says so at once, and what to do', not code and plan and plan['errors'] and re.search(rf'^plan \d+: .*, {plan["errors"]} ERRORS OF ITS OWN, \d+ s', out, re.M)
           and re.search(r'^NOT TO BE APPLIED .*--from \d+ .*--keep-off (\d+\.\d+,?){4}', out, re.M) and 'WITH ITS ERRORS' in out, out)
+    board.kc('stop', '--discard')
+
+
+def between_pads():
+    """Pads 0.3 mm wide and 0.3 apart that lie 0.02 beside the router's grid, with tracks as wide: none is left in the gap to the pad beside its own"""
+    nets = [f'N{k}' for k in range(8)]
+    pads = {n: ((20.02 + 0.6 * k, 20), (14 + 2.5 * k, 40)) for k, n in enumerate(nets)}
+
+    def over(tracks):
+        """mm that tracks of 0.3 mm stick out over the edge of their pad towards the one beside it"""
+        off = [(n, a + (c - a) * k / 200 - pads[n][0][0]) for n, a, b, c, d in tracks if n in pads for k in range(201) if abs(b + (d - b) * k / 200 - 20) < 0.13]
+        return max([0, *(x for n, x in off if n != nets[-1]), *(-x for n, x in off if n != nets[0])])
+    board = Small('between', {**pads, 'NEW': ((50, 10), (50, 45))}, [], chip=nets, pad=0.3, wide=dict.fromkeys(nets, 0.3))
+    board.kc('start', '--convert')
+    code, out, plan, d = board.route('N?')
+    check('route: tracks lead out over the ends of their pads, not through the gap to the next', not code and plan and not plan['open'] and re.search(r'tracks lay in the gap .*: (\d+) lead out over the end of the pad now$', out, re.M)
+          and over(laid(board, d)) < 0.011, f'{over(laid(board, d))}\n{out}')
+    board.kc('route', '--apply', '1')
+    code, out, plan, d = board.route('NEW', '--may-move', 'N?')
+    check('  and a later plan can move them, though they lie beside the grid there; what stays keeps its place', not code and plan and not plan['open'] and 'could not be moved' not in out and not plan['removed'], out)
+    board.kc('stop', '--discard')
+    lines = {'N1': [(20.62, 20), (20.62, 20.45), (16.5, 24.57), (16.5, 40)], 'N2': [(21.22, 20), (21.22, 20.45), (19, 22.67), (19, 40)], 'N3': [(21.82, 20), (21.82, 20.45), (21.5, 20.77), (21.5, 40)]}
+    board = Small('between3', {**{n: pads[n] for n in lines}, 'NEW': ((50, 10), (50, 45))}, [('F.Cu', a, b, n) for n, line in lines.items() for a, b in zip(line, line[1:])], chip=list(lines), pad=0.3)
+    board.kc('start', '--convert')
+    code, out, plan, d = board.route('NEW', '--may-move', 'N?')
+    check('  lines that lie 0.02 mm beside the grid and are in nobody\'s way stay there', not code and plan and not plan['open'] and 'could not be moved' not in out and not plan['removed'], out)
+    board.kc('stop', '--discard')
+    # Between A, as it lies on the grid, and the end of a fence NEW has just room at x = 20.35; to where A really is, 0.02 mm farther on, it is 0.10 mm then, and 0.11 are asked
+    fences = [('F.Cu', (5.7, 20), (19.68, 20), None), ('F.Cu', (20.71, 20), (59.3, 20), None), ('B.Cu', (5.7, 20), (59.3, 20), None)]
+    board = Small('between4', {'A': ((20.02, 10), (20, 40)), 'NEW': ((25, 12), (25, 28))}, [*fences, *(('F.Cu', a, b, 'A') for a, b in (((20.02, 10), (20.02, 29.98)), ((20.02, 29.98), (20, 30)), ((20, 30), (20, 40))))], wide={'NEW': 0.26})
+    board.kc('start', '--convert')
+    code, out, plan, d = board.route('NEW', '--may-move', 'A')
+    check('  but one that is in the way by so much moves', not code and plan and not plan['open'] and not plan['errors'] and re.search('^moved to make room: A$', out, re.M), out)
+    board.kc('stop', '--discard')
+    board = Small('between2', pads, [], chip=nets, pad=0.3, wide=dict.fromkeys(nets, 0.3))
+    board.kc('start', '--convert')
+    code, out = board.kc('fanout', 'U1', '--seconds', '9')
+    d = next(iter(re.findall(r'^(/\S+)/plan\.png$', out, re.M)), None)
+    check('fanout: the same', d and '8 of 8 open pins led out' in out and '0 errors and 0 warnings' in out and over(laid(board, d)) < 0.011, f'{d and over(laid(board, d))}\n{out}')
     board.kc('stop', '--discard')
 
 

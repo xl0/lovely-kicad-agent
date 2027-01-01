@@ -464,7 +464,7 @@ def pulse(r, d, net, dt, seconds, total=np.inf):
         area = s['w'] * s['L'].t
         chart = rise_2152(s['amps'], area) if s['amps'] <= 30 else 100
         s['heat'] = min(pulse_heat(s['amps'] / area, seconds), neck_heat(s['drop'], 0), chart if chart < 100 else math.inf)
-        s['want'] = s['amps'] / most / s['L'].t
+        s['want'] = min(s['amps'] / most, area_2152(s['amps'], dt) if s['amps'] <= 30 and dt <= 100 else math.inf) / s['L'].t
     return sorted((s for s in spots if s['heat'] > dt), key=lambda s: -s['heat'])
 
 

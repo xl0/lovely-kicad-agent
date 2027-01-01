@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -751,7 +752,7 @@ pcb.net_class('', nets='/DATA-RB7')
 print('taken', pcb.net_classes()['CLOCK']['nets'])
 pcb.net_class('POWER', track=was)
 low = pcb.limits()
-print('limits', pcb.limits(track=0.15, drill=0.3)['track'], pcb.limits()['drill'])
+print('limits', pcb.limits(track=0.15, drill=0.3, ring=0.12)['track'], pcb.limits()['drill'], pcb.limits()['ring'])
 pcb.limits(**low)
 '''
 SETUP_OWN = '''
@@ -1307,6 +1308,7 @@ def gui(out, film):
     bed = beds.Bed.up(TWICE, f'test-{os.getpid()}')  # one that KiCad changes on opening it
     run.env, run.project = bed.env(), bed.project
     try:
+        run.kc('parts', 'R201')  # waits for it: on a loaded computer it opens the files for longer than `status` waits
         run.says('what KiCad did itself is nobody\'s work', run.kc('status'), 'schematic: saved',
                  "board: unsaved: 1 by KiCad itself on opening the file ('Auto-migrate")
         run.says('nor ours to undo', run.kc('undo', code=1), 'nothing to undo')
@@ -1353,6 +1355,12 @@ def gui(out, film):
         run.check('nor a net class of ours once it is saved', 'rules file' not in r and 'saved' in r, r)
         # the person agreed: the editors are closed as a click would, the KiCad ended, no lock stays
         run.says("the person's KiCad is not ended without their word", run.kc('stop', code=1), 'kc stop --asked')
+        # nor while KiCad has asked them something: the last ctrl+q did, as KiCad has changed this board again on opening it
+        if not any('Save Changes?' in str(w) for w in bed.windows()):
+            bed.key('ctrl+q', 'PCB')
+        r = run.kc('stop', '--asked', '--discard', code=None)
+        run.says('nor while it asks them something, and that is named', r, 'ask the person', "the dialog 'Save Changes?' is open", 'before closing?')
+        bed.key('Escape', 'Save Changes?')
         r = run.kc('py', stdin=STOP_ASKED)
         run.says('ended, with its editors closed and no lock left', r, 'locks []')
     finally:
@@ -1413,6 +1421,12 @@ def several_agents(bed, run):
     run.check('once, and nothing of its own', 'agent' not in (r := route('parts', 'R8')), r)
     run.says('and who works here', route('status'), 'working here: ', 'agent placing: `kc py` just now', 'you: `kc parts` just now')
     run.says('and the other of the one', place('show', 'R8'), "agent routing did 'Move C6': changed Footprint C6")
+    turned = threading.Timer(5, lambda: bed.key('r', 'PCB'))
+    turned.start()
+    r = place('py', stdin="import time\nfor k in range(2):\n    with pcb.edit('Look') as e: print('angle', e._part('R8').angle)\n    time.sleep(10 * (not k))\n")
+    run.check('what the person does between two blocks of a script is seen by the second', len(a := re.findall(r'^angle (\S+)$', r, re.M)) == 2 and a[0] != a[1], r)
+    bed.key('ctrl+z', 'PCB')
+    time.sleep(1)
     bed.key('r', 'PCB')
     time.sleep(1)
     run.says('the person is told of to one', place('status'), "the person did 'Rotate': changed Footprint R8")
@@ -1508,7 +1522,7 @@ def anew_is_quiet(bed, run):
         return told + run.kc('start', '--window')
 
     # The bed's own KiCad is a child of this process, which does not ask how it ended: it stays as a zombie
-    run.says('a KiCad whose parent does not collect it has ended, too', run.kc('stop', '--asked'), 'left by a KiCad that is gone')
+    run.says('a KiCad whose parent does not collect it has ended, too', run.kc('stop', '--asked'), 'KiCad ended')
     run.kc('start', '--window')
     run.kc('parts', 'C6')
     run.kc('save', '--asked')
@@ -1669,6 +1683,95 @@ def lock_rules(out):
     return run
 
 
+def at_a_dialog(out):
+    """A KiCad that stands at a question while it starts, and what `kc` says and does meanwhile, there and for another project. And that it is ended as
+    the person would close it: what was thrown away is not asked for at the next start."""
+    def with_history(project, into, keep):
+        """Its newest snapshot has a text on the board that the file lacks"""
+        copied = copy(project, into, keep)
+        d, here = f'{os.path.dirname(copied)}/.history', os.path.dirname(copied)
+        os.mkdir(d)
+        for f in os.listdir(here):
+            if f.endswith(('.kicad_pro', '.kicad_sch', '.kicad_pcb')):
+                shutil.copy(f'{here}/{f}', d)
+        board = f"{d}/{os.path.basename(copied).removesuffix('pro')}pcb"
+        content = text(board).rstrip()
+        with open(board, 'w') as f:
+            f.write(content[:-1] + '\t(gr_text "LOST-ONE"\n\t\t(at 20 20 0)\n\t\t(layer "F.SilkS")\n\t)\n)\n')
+        for command in ['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'Autosave']:
+            subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', *command], check=True)
+        return copied
+
+    copy, title = beds.copy_project, 'Recover Unsaved Changes'
+    beds.copy_project = with_history
+    try:
+        bed = beds.Bed.up(PROJECT, 'dialog', bare=True)
+    finally:
+        beds.copy_project = copy
+    run = Run(bed.env(), bed.project, out)
+    other = Run(bed.env(), copy(PROJECT, f'{bed.dir}/data'), out)
+    board = os.path.basename(run.files[1])
+    shown = lambda: any(title in w[0] for w in bed.windows())
+    servers = lambda: [p for p in beds.inside(bed.dir) if with_text(f'/proc/{p}/cmdline', 'api-server')]
+
+    def quickly(what, seconds, r, *arguments, code=0):
+        t = time.time()
+        told = r.kc(*arguments, code=code)
+        r.check(f'{what}: within {seconds} s', time.time() - t < seconds, f'{time.time() - t:.1f} s')
+        return told
+
+    def kill(pids, sig=signal.SIGKILL):
+        for p in pids:
+            os.kill(p, sig)
+        time.sleep(0.5)
+
+    try:
+        bed.wait(shown, 'the question')
+        for command in ['status'], ['start', '--window'], ['parts', 'C6']:
+            r = quickly(f'kc {command[0]} beside a question', 6, run, *command, code=int(command != ['status']))
+            run.says('it names the question, the file, and which is older', r, title, f'- {board}: 4 lines more and 0 less than the file, which is older', run.project[:-len('.kicad_pro')])
+        r = quickly('another project starts beside it', 15, other, 'start')
+        run.says('and is open', r, 'without a window')
+        kill(servers())
+        r = quickly('so it does after its KiCad was killed, which leaves its socket', 15, other, 'start')
+        run.says('and is open', r, 'without a window')
+        run.check('in one KiCad', len(servers()) == 1, servers())
+        kill(servers())
+        both = [subprocess.Popen([beds.SKILL, 'start', '-p', other.project], env=other.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(2)]
+        told = [p.communicate()[0] for p in both]
+        run.check('two starts at once: one KiCad, open for both', len(servers()) == 1 and all('without a window' in t for t in told), (servers(), told))
+        other.kc('stop')
+        window = [p for p in beds.inside(bed.dir) if with_text(f'/proc/{p}/cmdline', f'{beds.PREFIX}/bin/kicad ')]
+        kill(window, signal.SIGSTOP)
+        quickly('another project starts beside a KiCad that does nothing at all', 20, other, 'start')
+        run.says('which is told', quickly('kc status', 8, other, 'status'), f'(process {window[0]}) does not say what it has open: no answer within')
+        kill(window, signal.SIGCONT)
+        other.kc('stop')
+        x, y, w, h = next(at for name, *at in bed.windows() if title in name)
+        bed.click(x + w // 4, y + h - 18)  # Discard, the left one of two
+        bed.wait(lambda: not shown(), 'the answer')
+        run.says('once it is answered, `start` goes on', run.kc('start', '--window'), 'in the open KiCad')
+        run.check('without what was discarded', 'LOST-ONE' not in run.kc('py', '-', stdin='print(pcb.api.get_as_string())'))
+
+        history = lambda *a: subprocess.run(['git', '-C', f'{os.path.dirname(run.project)}/.history', *a], capture_output=True, text=True).stdout
+        for tag in history('tag').split():  # as in the first session of a project
+            history('tag', '-d', tag)
+        before = text(run.files[1])
+        run.kc('py', '-', stdin="with pcb.edit('a note') as e: e.note('THROWN-AWAY', (20, 20))")
+        bed.wait(lambda: 'THROWN-AWAY' in history('show', f'HEAD:{board}'), 'the snapshot')
+        run.says('ended as by a click', run.kc('stop', '--asked', '--discard'), 'KiCad ended')
+        run.check('no lock left', not [f for f in os.listdir(os.path.dirname(run.project)) if f.endswith('.lck')])
+        run.check('the file as it was, and the history says that it is saved', text(run.files[1]) == before and 'THROWN-AWAY' not in history('show', f'HEAD:{board}')
+                  and 'Last_Save' in history('tag', '--points-at', 'HEAD'), history('log', '-3', '--format=%s%d'))
+        run.says('so nothing is asked', run.kc('start', '--window'), 'in the open KiCad')
+    except BaseException:
+        bed.shot(f'{out}/gave-up.png')
+        raise
+    finally:
+        bed.down()
+    return run
+
+
 VIA_ERRORS = '''
 from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 print('errors', sum(m.severity == RuleSeverity.RS_ERROR and not m.excluded for m in pcb.drc()[0]))
@@ -1817,14 +1920,15 @@ def judged(self):
     self.against.append(board.Reason('never', set(), 'never'))  # none is to be done
     try: judge(self)
     finally: said.append(([r.text for r in self.against], [str(c) for c in self.changes if 'option ' not in str(c) and '  not ' not in str(c)]))
-def count(name):
-    does = getattr(Board, name)
-    def counted(self, *a, **o):
-        asked[name] += 1
-        return does(self, *a, **o)
-    setattr(Board, name, counted)
+def counted(command, answer, ask=pcb.fills.ask):
+    asked.update([type(command).__name__, *getattr(command, 'types', ())])
+    return ask(command, answer)
+pcb.fills.ask = counted
+def connected(self, *a, does=Board.get_connected_items):  # on a copy in another KiCad
+    asked['connected'] += 1
+    return does(self, *a)
+Board.get_connected_items = connected
 board.BoardEdit._refuse = judged
-for name in 'get_tracks', 'get_vias', 'get_footprints', 'get_connected_items': count(name)
 at = {r: pcb.part(r).at for r in ('C503', 'C101', 'C102')}
 def does(e, option):
     kind, ref, dx, dy = option
@@ -1842,14 +1946,98 @@ with contextlib.redirect_stdout(io.StringIO()):
     together, reads = said[:], dict(asked)
     said.clear()
     for option in options:
+        pcb._before = None
         with contextlib.suppress(Problem), pcb.edit('Alone', clean=True) as e: does(e, option)
-for option, a, b in zip(options, together, said):
-    if a != b: print('OTHERWISE', option, a, b)
-print('the same', len(together) == len(options) and together == said, 'reasons', sum(len(r) for r, _ in said), 'reads', all(reads[k] < len(options) for k in ('get_tracks', 'get_vias', 'get_footprints')), reads)
+    alone, pcb._before = said[:], None
+    said.clear(), asked.clear()
+    for option in options:
+        with contextlib.suppress(Problem), pcb.edit('In a row', clean=True) as e: does(e, option)
+for option, a, b, c in zip(options, together, alone, said):
+    if not a == b == c: print('OTHERWISE', option, a, b, c)
+from kipy.proto.common.types.enums_pb2 import KiCadObjectType as K
+kinds = K.KOT_PCB_TRACE, K.KOT_PCB_VIA, K.KOT_PCB_FOOTPRINT
+print('the same', len(together) == len(options) and together == alone == said, 'reasons', sum(len(r) for r, _ in said), 'reads', all(0 < x.get(k, 0) < len(options) / 2 for x in (reads, asked) for k in kinds), reads, dict(asked))
 asked.clear()
 with pcb.edit('Loose') as e: e.remove_loose(dry=True)
 pads = sum(bool(q.net) for p in pcb.parts() for q in p.pads)
-print('groups', 0 < asked['get_connected_items'] < pads / 10, asked['get_connected_items'], 'of', pads)
+print('groups', 0 < asked['connected'] < pads / 10, asked['connected'], 'of', pads)
+'''
+# Blocks in a row: what others do in between is seen, what a block did itself too, and no block is held once it is over
+IN_A_ROW = '''
+import contextlib, gc, io
+from kicad_agent import board
+at = pcb.part('C503').at
+def says(kept=True):
+    if not kept: pcb._before = None
+    with contextlib.redirect_stdout(io.StringIO()):
+        try:
+            with pcb.edit('Asked', clean=True) as e:
+                e.move('C503', by=(0, 1.2))
+                e.via((30, 20), net='GND')
+                e.against.append(board.Reason('never', set(), 'never'))
+        except Problem as p: return str(p), [str(c) for c in e.changes]
+def behind(name, does):
+    before = says()
+    does()
+    now = says()
+    print(name, 'seen', now != before, 'as anew', now == says(False), *([before, now, says(False)] if now == before or now != says(False) else []))
+api, net = pcb.api, pcb.net('/CC1')
+def laid():
+    t = board.Track()
+    t.start, t.end, t.layer, t.width, t.net = board.vec((29, 20)), board.vec((31, 20)), pcb.layer('F.Cu'), 200000, next(n for n in api.get_nets() if n.name == net)
+    global mine
+    mine, = api.create_items([t])
+def moved(ref, dx):
+    f = pcb.part(ref).item
+    f.position = board.vec((f.position.x / 1e6 + dx, f.position.y / 1e6))
+    api.update_items([f])
+behind('a track laid', laid)
+def aside(): mine.start, mine.end = board.vec((29, 20.35)), board.vec((31, 20.35)); api.update_items([mine])
+behind('a track moved', aside)
+behind('a track gone', lambda: api.remove_items([mine]))
+behind('the part itself', lambda: moved('C503', 0.7))
+behind('a class', lambda: pcb.net_class('Default', via=0.3))
+behind('a limit', lambda: pcb.limits(via=0.2))
+def same():
+    kept = pcb._before.read.after(pcb._before)
+    of = lambda items: {i.id.value: i.proto.SerializeToString(deterministic=True) for i in items}
+    return kept, all(of(a) == of(b) for a, b in ((kept.tracks, api.get_tracks()), (kept.vias, api.get_vias()), (kept.get_footprints(), api.get_footprints())))
+with contextlib.redirect_stdout(io.StringIO()):
+    for k in range(12):
+        with pcb.edit(f'Block {k}') as e:
+            e.move('C503', by=(0.1, 0), stubs=k == 5)
+            v = e.via((30 + k, 20), net='GND', diameter=1)
+            if k % 3 == 0: e.track(v, (30 + k, 22), net='GND')
+        assert same()[1], k
+print('as KiCad has it', same()[1], 'and judged so', says() == says(False))
+del e, v
+gc.collect()
+print('held', sum(isinstance(o, board.BoardEdit) for o in gc.get_objects()), sum(isinstance(o, board.Reading) for o in gc.get_objects()))
+'''
+RING = '''
+pcb.net_class('Default', via=0.45, drill=0.3), pcb.limits(via=0.4, drill=0.2)
+c = pcb.api.get_netclass_for_nets(next(n for n in pcb.api.get_nets() if n.name == 'GND'))['GND']
+pcb.net_class((c.constituents or [c.name])[0], via=0.45, drill=0.3)
+rules = pcb.api.get_design_rules().rules
+rules.proto.constraints.min_via_annular_width.value_nm = 100000
+pcb.api.set_design_rules(rules)
+pcb.refill()
+def tried(what, does, **more):
+    n = len(pcb.api.get_vias())
+    try:
+        with pcb.edit(what, **more) as e: does(e)
+    except Problem as x: print(what, 'refused:', x)
+    print(what, 'made', len(pcb.api.get_vias()) - n > 0)
+x, y = pcb.part('C503').at
+box = (x - 15, y - 15, x + 15, y + 15)
+tried('stitch', lambda e: e.stitch('GND', box, pitch=1))
+tried('its own size', lambda e: e.stitch('GND', box, pitch=1, diameter=0.5, drill=0.35))
+tried('returns', lambda e: e.return_vias('HDMI_PI.D?_?', 'PCIE_PI.?X_?', within=2))
+tried('one', lambda e: e.via(near='C503.2'))
+tried('clean', lambda e: e.via(near='C503.2'), clean=True)
+tried('meant', lambda e: e.via(near='C503.2'), clean=True, allow='size')
+tried('returns that hold', lambda e: e.return_vias('HDMI_PI.D?_?', 'PCIE_PI.?X_?', within=2, diameter=0.5, drill=0.3))
+tried('stitch that holds', lambda e: e.stitch('GND', box, pitch=1, drill=0.25))
 '''
 VIA_NARROWER = '''
 x1, y1, x2, y2 = pcb.outline()
@@ -1874,7 +2062,7 @@ def six_layers(out):
         run.says('a part that is put where it stands is judged, too', r, 'there True', "NOTHING DONE for 'Stays where it is', ")
         run.says('a loop that was left does nothing and says so', r, 'the loop was left at option 1 of 1: NOTHING DONE', 'still there True', 'as before True')
         r = run.kc('py', stdin=ONCE)
-        run.says('many places are judged as each by itself, the board read once', r, 'the same True', 'reads True')
+        run.says('many places are judged as each by itself, the board read once; so are blocks in a row', r, 'the same True', 'reads True')
         run.says('what seems loose is tried with one request for each group of pads', r, 'groups True')
         r = run.kc('py', stdin=VIA_GROUND)
         run.says('a via beside a pad, where a track fits too', r, '+ via GND at 85.23,73.93 (the net of C503.2), 0.62 mm from C503.2; on the zone of', '+ track GND B.Cu', ', in place of the one laid before', '\n1 track from C503.2')
@@ -1896,6 +2084,20 @@ def six_layers(out):
         run.says('no room: nothing is done', run.kc('py', code=1, stdin=VIA_NO_ROOM), 'no room for a via GND of ')
         run.says('a via and its track, or neither; none without a net', run.kc('py', stdin=VIA_NEITHER), 'no via: H101.1 has copper on 6 layers, not one side',
                  'no via: C503.2 is of GND, the via of /CC1', 'no net for the via (the net of J601.MP)', 'no net for the via: KiCad would give it', 'nothing set True')
+        run.kc('stop', '--discard')
+        run.kc('start')
+        r = run.kc('py', stdin=IN_A_ROW)
+        run.says('between two blocks of a script everything that another does is seen', r, *(f'{x} seen True as anew True' for x in (
+            'a track laid', 'a track moved', 'a track gone', 'the part itself', 'a class', 'a limit')))
+        run.says('and what the blocks did themselves', r, 'as KiCad has it True and judged so True')
+        run.says('none is held but the last', r, '\nheld 1 1')
+        run.kc('stop', '--discard')
+        run.kc('start')
+        r = run.kc('py', stdin=RING)
+        holds = 'the size of the net class ', "break the board's limits", '0.075 mm of ring (0.1 at least)', 'diameter=0.5, drill=0.3 or diameter=0.45, drill=0.25; for all of the class pcb.net_class('
+        run.check('vias of a size that the limits allow nowhere are not made, whoever asks for them', all(all(h in x for h in holds) for w in ('stitch', 'returns', 'one') for x in [r.partition(f'{w} refused: ')[2].partition('\n')[0]])
+                  and all(f'{w} made False' in r for w in ('stitch', 'its own size', 'returns', 'one', 'clean')), r)
+        run.says('but if it is meant, or with one that holds', r, 'meant made True', 'returns that hold made True', 'stitch that holds made True')
         run.kc('stop', '--discard')
         run.kc('start')
         r = run.kc('py', stdin=VIA_PASTE)
@@ -2256,7 +2458,7 @@ def headless(out):
         run.says('a net class pattern that no net has is set, and told with what may be meant', r, f"pattern /DATA-RB[5-8]\nkept /DATA-RB[5-8]\npattern /DATA-RB?\nkept /DATA-RB?\npattern /[A-D]*-RB?\n{no_net}'/[A-D]*-RB?' ('/[A-D].*-RB.' holds for 2). ",
                  f"{no_net}'DATA-RB?' ('*/DATA-RB?' holds for ", f"{no_net}'/DATA-RB7{{1}}' (a bus to KiCad: '1'). A pattern is for the whole name")
         run.says('net classes and limits by a line each', r, 'class 0.6', "made 0.3 (0.2, 0.15) ['/DATA-RB7'] None",
-                 'applies 300000', 'taken []', 'limits 0.15 0.3')
+                 'applies 300000', 'taken []', 'limits 0.15 0.3 0.12')
         run.says('own footprints: saved, changed from a stock one', run.kc('py', stdin=FOOT), 'drills [1200000, 1200000]')  # not in a bed: a footprint library added to a table there leaves the board's libraries "not enabled"
         run.says('and listed', run.kc('lib', '--footprints', 'mine:*'), 'mine:R_DRILL_1.2', 'mine:HOLE')
         run.kc('py', stdin=EXPOSED)
@@ -2345,6 +2547,7 @@ p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDes
 p.add_argument('--gui', action='store_true')
 p.add_argument('--headless', action='store_true')
 p.add_argument('--locks', action='store_true', help='only the rule about lock files')
+p.add_argument('--dialog', action='store_true', help='only a KiCad that stands at a question, and how one with a window is ended')
 p.add_argument('--layers', action='store_true', help='only the dense board: what is told of tracks, vias and places on it')
 p.add_argument('--film', action='store_true')
 p.add_argument('--out', default=f'{tempfile.gettempdir()}/kicad-skill-test')
@@ -2357,7 +2560,7 @@ def one(kind):
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     try:
-        runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else lock_rules(out) if kind == 'locks' else six_layers(out) if kind == 'layers'
+        runs.append((gui(out, a.film) if kind == 'gui' else headless(out) if kind == 'headless' else lock_rules(out) if kind == 'locks' else at_a_dialog(out) if kind == 'dialog' else six_layers(out) if kind == 'layers'
                      else cuts(out) if kind == 'cuts'
                      else sheet_twice(out)).failed)
     except BaseException:
@@ -2365,8 +2568,8 @@ def one(kind):
         raise
 
 
-kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless or a.locks or a.layers)]
-threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks', 'layers', 'cuts'] * ('headless' in kinds) + ['locks'] * a.locks + ['layers'] * a.layers]
+kinds = [k for k in ('gui', 'headless') if getattr(a, k) or not (a.gui or a.headless or a.locks or a.layers or a.dialog)]
+threads = [threading.Thread(target=one, args=[k]) for k in kinds + ['twice', 'locks', 'layers', 'cuts'] * ('headless' in kinds) + ['locks'] * a.locks + ['layers'] * a.layers + ['dialog'] * (a.dialog or 'gui' in kinds and 'headless' in kinds)]
 for t in threads:
     t.start()
 for t in threads:

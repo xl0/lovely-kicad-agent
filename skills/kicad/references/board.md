@@ -15,7 +15,9 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.text('C5', free=True)                     # to the first place round the part that covers no pad, courtyard or text (their real boxes, from KiCad); told if none
         e.track('C5.2', (122, 80.7), width=0.3)     # layer: that of the pad if it is on one only, else F.Cu (`layer=`); net of the first pad; width of its class
         e.track('C5.1', (118, 80), (116, 78), 'U2.1')   # from pad to pad, through points
-        e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=
+        e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=. A size of the class that breaks the board's limits wherever it lies
+                                                    # (ring, diameter, hole) is refused before anything is done, by all calls that make vias, and the nearest that hold
+                                                    # are named: the person's choice. One that you give is done and told; stitch and return_vias refuse it too
         v = e.via(near='C5.1')                      # at the nearest place where one fits, and a straight track from that pad to it; or near=(x, y), net=: the via alone; within=5 mm
         e.track('C5.1', v)                          # a via is a point as well
         e.vias_in('U26.6')                          # in an exposed pad: a grid pitch=1 mm apart, or at most count=; diameter=, drill=. Each wholly
@@ -23,7 +25,7 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
                                                     # in_paste=True: under the paste too, for a small QFN with no room between its windows; told: how much of the solder the holes can take
         e.stitch('GND', (80, 50, 120, 90), pitch=5) # vias between the zones of a net, where two of its fills lie over each other: off pads, courtyards (under=True: not off
                                                     # these) and all rules; without a box all of the board. Fill first: pcb.refill()
-        e.return_vias('CLK*', 'USB_*')              # vias between the planes where these change layers and have none within=1 mm; '*': all but supplies
+        e.return_vias('CLK*', 'USB_*')              # vias between the planes where these change layers and have none within=1 mm; '*': all but supplies; diameter=, drill=
         e.unroute('SCL')                            # its tracks and vias
         e.remove_double()                          # tracks that lie wholly in another of their net, vias on vias: no rule check tells of them; nets, area=, dry=
         e.remove_loose(dry=True)                    # alone in its block: tracks and vias that lead nowhere; nets ('USB*'), area=. No pad is parted
@@ -52,12 +54,15 @@ Without `clean` it is done and told with a `!`. With it nothing goes to KiCad, t
 
 - `near`: copper and holes, by the rules that hold there; for a via also the nearest place with room. If a part moved, also what was there. `edge`, `keep-out`: also a new one
 - `overlap`: courtyards, by their corners, as all stand in the end; not of a pair that the person excluded in the DRC. `size`: a width or drill against the rules
+  (`allow='size'` lets it through)
 - `layer`: a track not on its pad's layer. `paste`: a via's hole nearer than 0.1 mm to a pad with solder paste (kc's own rule)
 - `net`: a via or track that joins no pad of its net, in another's zone: it would get that net, and no check says so. Draw both in one block
 
 What is meant to be so: `allow=['U5', 'GND', 'U3.4', 'overlap']`, by what is in the way (`*` too) or the kind of reason; it is still told. Not to get an edit through.
 A part that you move is judged though it stood just so before; of pads that you only name it is told (`! already so before this`).
-`pcb.first` reads the board once for all its places: 60 of them take some 10 s on a board with 800 parts and 12,000 tracks.
+A script reads the board once for all its blocks, `pcb.first` or hundreds of `with pcb.edit(..., clean=True)` in a loop, and again only what has changed since, by whomever. With 800 parts
+and 12,000 tracks a place that is refused takes 0.1 s, one that is done some 0.7 s. What is slow are fills, 6 s each there: without a window one before each block whose copper lies in
+a zone of another net, if something was done since the last; with a window one for each block that is done. So many vias that are known to fit go into one block.
 One change, one block: move, vias and tracks together. If the second block of a script is refused, the first stays, and it says so.
 `kc drc` when the job is done finds the rest: what is not joined, lengths, pairs, creepage, mask, silkscreen, custom rules for pads only (they are judged as tracks).
 Zones are filled anew round all of it. A rule that KiCad can't tell the place of is taken to hold everywhere, and named.
@@ -94,7 +99,8 @@ Zones are filled anew round all of it. A rule that KiCad can't tell the place of
   belongs. `kp impedance` (kicad-physics) names the same places and prints the call. For fast nets: a slow one needs none.
 - Time, on a board of 2,500 tracks and vias without a window: `return_vias('*')` 3 s (72 s with 31,000), `turn_over` 5 s.
 - More than short hops: `kc route`, [routing.md](routing.md).
-- Zones that an edit touches are filled anew in the same undo step. What else is out of date `kc drc` and `kc export gerbers`
+- Zones that the edits of a script touch are filled anew once, at its end or before you read what hangs on it, as a part of its last undo step: one script with
+  ten blocks holds up the person's window once, ten scripts ten times. What else is out of date `kc drc` and `kc export gerbers`
   fill, and say so; `kc undo` takes it back with your last edit. Before a picture of the copper: `kc refill`.
 
 ## From the schematic
@@ -146,7 +152,7 @@ which is written with the board: a change marks it unsaved. `e.track` and `e.via
     pcb.net_classes()                       # {name: {'track', 'clearance', 'via', 'drill', 'pair', 'priority', 'nets'}}; None: as the Default class
     pcb.net_class('POWER', track=0.6)       # changes it, or makes it: clearance=, via=, drill=, pair=(width, gap), priority= (the lower wins)
     pcb.net_class('CLOCK', track=0.3, nets=['/CLK*', '/SCK'])    # and gives it the nets of these patterns; net_class('', nets='/CLK*') takes one away
-    pcb.limits(track=0.15, via=0.5, drill=0.3, clearance=0.15)   # the least the check lets through; none given: what they are
+    pcb.limits(track=0.15, via=0.5, drill=0.3, ring=0.1, clearance=0.15)   # the least the check lets through; none given: what they are
     pcb.stackup()                           # a line for each copper layer and dielectric, top to bottom
     pcb.stackup([0.21, 1.02, 0.21], er=4.5) # the dielectrics' thicknesses: 1.6 mm of four layers; the copper layers are enabled to match
 

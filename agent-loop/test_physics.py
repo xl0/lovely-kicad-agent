@@ -1152,6 +1152,72 @@ def power_file():
           and all(a == (None, None, 0) for p in b.drawn for _, a in p.path.loads) and any('which part feeds +3V3' in q for _, q in b.questions) and not b.broken, str(ways))
 
 
+def power_behind():
+    """Copper behind a part that passes current on, of which the file says nothing: J1 feeds U1 from +5V, and F16 (or another part) goes on from there to the plug J5"""
+    FILE = '[path.5V]\nway = "+5V"\nsource = "J1"\nloads = { U1 = 0.5 }\n'
+
+    def sense(width, part='F16', value='0.5A PTC', text=FILE, about='', stub=None):
+        """5V_SENS: 30 mm of track from the part to J5, and as much to the test point TP1, 0.1 mm wide, which no current takes"""
+        x = motor()
+        x['zones'] = [{'net': '+5V', 'layer': 'F.Cu', 'outline': rect(0, -2, 20, 2), 'holes': []}, {'net': 'GND', 'layer': 'B.Cu', 'outline': rect(0, -2, 60, 12), 'holes': []}]
+        x['tracks'] = [{'net': '5V_SENS', 'layer': 'F.Cu', 'w': width, 'a': [24, 0], 'b': [54, 0]}, {'net': '5V_SENS', 'layer': 'F.Cu', 'w': 0.1, 'a': [24, 0], 'b': [24, 30]}]
+        x['pads'] = [pad('J1.1', '+5V', 1, 0, 2), pad('J1.2', 'GND', 1, 6, 2, drill=1.0), pad('U1.1', '+5V', 10, 0, 2, kind=8, name='VDD'), pad('U1.2', 'GND', 10, 6, 2, kind=8, name='VSS', drill=1.0),
+                     pad(f'{part}.1', '+5V', 19, 0, 2), pad(f'{part}.2', '5V_SENS', 24, 0, 2), pad('J5.1', '5V_SENS', 54, 0, 2), pad('J5.2', 'GND', 54, 6, 2, drill=1.0), pad('TP1.1', '5V_SENS', 24, 30, 1)]
+        if stub:
+            x['zones'][0]['outline'] = rect(0, -2, 11, 2)
+            x['tracks'] = [{'net': '+5V', 'layer': 'F.Cu', 'w': stub, 'a': [10, 0], 'b': [41, 0]}, {'net': '5V_SENS', 'layer': 'F.Cu', 'w': width, 'a': [45, 0], 'b': [54, 0]}]
+            x['pads'][4:6] = [pad(f'{part}.1', '+5V', 41, 0, 2), pad(f'{part}.2', '5V_SENS', 45, 0, 2)]
+        x['vias'] = []
+        x['parts'] = {r: {'value': '', 'about': '', 'footprint': '', 'dnp': False} for r in ('J1', 'U1', 'J5', 'TP1')} | {part: {'value': value, 'about': about, 'footprint': '', 'dnp': False}}
+        x['nets'] = {n: {'class': 'Default', 'profile': None} for n in ('+5V', 'GND', '5V_SENS')}
+        return x, text and powered(text, x)
+    asks = lambda r: [l for l in r[1].splitlines() if l.startswith('QUESTION')]
+    kelvin = lambda text: float(re.search(r'\+(\d+) K, limit 100', text)[1])
+
+    # 4 A for 0.2 s through 0.25 mm x 35 µm: J = 4 / 0.00875 = 457 A/mm²; x = 0.00393 x 1.72e-5 x 457² x 0.2 / 3.45e-3 = 0.819;
+    # (1 / 0.00393 + 5) (e^0.819 - 1) = 259.5 x 1.268 = 329 K. Its 30 mm are too long for the ends to cool it, and no chart has 4 A there under 100 K
+    r = sense(0.25, text=FILE + '[protect]\nF16 = "4 A for 0.2 s"\n')[1]
+    f = [f for f in r[3]['faults'] if f['net'] == '5V_SENS']
+    check('a thin line behind a PTC to a plug: its heat until the PTC trips', len(f) == 1 and f[0]['paths'][0]['path'] == 'F16' and 'a short at J5, 4 A for 0.2 s until F16 trips' in f[0]['text'] and abs(kelvin(f[0]['text']) / 329 - 1) < 0.02
+          and r[3]['fuses']['F16']['state'] == 'fails', f[0]['text'] if f else r[1])
+    check('and that the net is in no path, with its thinnest copper on the way to the plug', len(asks(r)) == 1 and 'F16 passes the current of +5V on to 5V_SENS, which is in no path. It goes to J5' in asks(r)[0] and '0.25 mm on F.Cu' in asks(r)[0], str(asks(r)))
+    r = sense(3, text=FILE + '[protect]\nF16 = "4 A for 0.2 s"\n', stub=0.25)[1]
+    check('the thin line before the PTC, which the same current heats', [f['net'] for f in r[3]['faults']] == ['+5V'] and abs(kelvin(r[3]['faults'][0]['text']) / 329 - 1) < 0.02, r[1])
+    # typical of 0.5 A: 8 A for 0.15 s. 0.5 mm: J = 457, x = 0.614, 259.5 x 0.848 = 220 K
+    r = sense(0.5)[1]
+    check('nobody has said what the PTC lets through: a question, with the heat by typical data', not r[3]['faults'] and len(asks(r)) == 2 and '"8 A for 0.15 s"' in asks(r)[0] and 'typical of a PTC of 0.5 A' in asks(r)[0]
+          and abs(kelvin(asks(r)[0]) / 220 - 1) < 0.02 and r[3]['fuses']['F16']['state'] == 'open' and '1 fuse before a plug: 0 FAIL, 1 open, 1 hold' in r[1], r[1])
+    file = '[path.5V]\nway = ["+5V", "F16", "5V_SENS"]\nsource = "J1"\nloads = { J5 = 0.01 }\n'
+    r = sense(2, text=file)[1]
+    check('the same wide enough, on a path: silent', not r[3]['faults'] and not asks(r) and r[3]['fuses']['F16']['state'] == 'holds', r[1])
+    r = sense(0.25, text=file)[1]
+    check('thin and on a path: a load of 10 mA does not make it safe', len(asks(r)) == 1 and 'what does F16 let through in a short at J5' in asks(r)[0], str(asks(r)))
+    r = sense(0.25, text=FILE + '[skip]\n"5V_SENS" = "1 mA"\n[protect]\nF16 = "4 A for 0.2 s"\n')[1]
+    check('in [skip]: nothing asked, the short is told all the same', not asks(r) and len(r[3]['faults']) == 1, r[1])
+    r = sense(0.25, text=FILE.replace('U1 = 0.5', 'F16 = 0.01').replace('\nloads', '\nreturns = { F16 = "J5" }\nloads'))[1]
+    check('a path that ends at the fuse, as its load', any('F16 passes the current' in q for q in asks(r)), str(asks(r)))
+    for value in ('10k', '33R', '33'):
+        r = sense(0.25, 'R7', value)[1]
+        check(f'a line behind {value} is no path', not asks(r) and not r[3]['faults'], str(asks(r)))
+    r = sense(0.25, 'R7', '0R')[1]
+    check('0 ohm to a plug, without a fuse: one question', len(asks(r)) == 1 and 'R7 passes' in asks(r)[0] and not r[3]['fuses'], str(asks(r)))
+    d = sense(0.25, 'R7', '0R', None)[0]
+    d['pads'], d['parts'] = [p | {'ref': 'PM1'} if p['ref'] == 'J5' else p for p in d['pads']], d['parts'] | {'PM1': {'value': 'HC-1.25', 'about': '', 'footprint': 'CONN-SMD_8P-P1.25', 'dnp': False}}
+    check('a plug by its footprint, whatever its reference', 'It goes to PM1' in str(asks((0, powered(FILE, d)[1]))), '')
+    # a fuse of 2 A: 5 A for 5 s. Heat leaves in that time, so the chart's width for 100 K is enough: (117.555 x 100^-0.913 + 1.15) x 5^(0.84 x 100^-0.108 + 1.159) = 2.905 x 14.69 = 42.7 mil² = 0.0275 mm²
+    r = sense(0.25, value='2A')[1]
+    check('a fuse that takes seconds', 'typical of a fuse of 2 A' in asks(r)[0] and 'over +100 K, limit 100: make it 0.79 mm' in asks(r)[0], asks(r)[0])
+    r = sense(0.85, value='2A')[1]
+    check('and the width it wants is enough', r[3]['fuses']['F16']['state'] == 'holds', r[1].splitlines()[1])
+    typical = lambda part, value, about='': supplies.Netlist(sense(1, part, value, None, about)[0]).fuse(part)
+    check('what a value says of a fuse', [typical(*x)[0] and typical(*x)[0][:2] for x in (('F1', '1206L150'), ('F1', 'MF-MSMF110/16'), ('F1', '750mA', 'Resettable fuse'), ('F1', '2A'), ('F1', 'Fuse'), ('F1', 'Polyfuse'))]
+          == [(8, 1.5), (8, 0.5), (8, 0.2), (5, 5), None, (8, 0.15)], '')
+    d = sense(0.25, text=None)[0]
+    draft = supplies.Netlist(d).draft()
+    r = powered(draft, d)
+    check('the draft has the way through the PTC and asks what it lets through', 'way = ["+5V", "F16", "5V_SENS"]' in draft and '[protect]\nF16 = "?"' in draft and not r[3]['gaps'] and not r[3]['broken'], draft)
+
+
 def power_board():
     d = motor()
     rs = drop.RHO_20 * (1 + drop.ALPHA * 5) / T
@@ -1242,12 +1308,12 @@ def power_board():
 PARTS = {'solver': lambda: (solver(), pair_gap(), odd_names()), 'board': boards, 'drop-strip': drops, 'drop-shapes': drops_shapes, 'drop-via': drops_via,
          'review-z': review_z, 'review-drop-slots': review_drop_slots, 'review-drop-necks': review_drop_necks,
          'review-drop-tracks': review_drop_tracks, 'review-drop-relief': review_drop_relief, 'use': use, 'demo': demo,
-         'review2-z': review2_z, 'review2-drop': review2_drop, 'calc': calc, 'power-file': power_file, 'power': power_board}
+         'review2-z': review2_z, 'review2-drop': review2_drop, 'calc': calc, 'power-file': power_file, 'power': power_board, 'power-behind': power_behind}
 
 # The parts as they run side by side, the longest first (agent-loop/all.sh reads this list)
 SIDE_BY_SIDE = ['review-drop-relief:0', 'review-drop-relief:1', 'review-drop-necks:2', 'review-drop-necks:1', 'review-drop-necks:0',
                 'review2-z', 'review2-drop', 'review-drop-slots', 'drop-via', 'drop-shapes', 'review-drop-tracks', 'drop-strip',
-                'review-z', 'calc', 'power', 'power-file', 'use', 'board', 'solver']
+                'review-z', 'calc', 'power', 'power-behind', 'power-file', 'use', 'board', 'solver']
 
 if __name__ == '__main__':
     t0 = time.time()

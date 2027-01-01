@@ -18,7 +18,7 @@ main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-d
 build=$(realpath "$1") source=$(realpath "$2"); logs=${3:-$(mktemp -d)}; only=" ${*:4} "
 mkdir -p "$logs"; logs=$(realpath "$logs"); python=$main/skills/kicad/.venv/bin/python
 # The short ones and those that lost something once; README.md has the whole
-files=front,reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics
+files=front,reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,removed_sheet,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics
 tests=$(mktemp -d); trap 'rm -rf "$tests" "$tests.parts"' EXIT
 git -C "$root" archive "${TREE:-HEAD}" | tar -x -C "$tests" || exit 1
 echo "logs: $logs, tests of ${TREE:-$(git -C "$root" log -1 --format='%h %s')}"
@@ -78,11 +78,11 @@ def together(found):
 parts = {
     'check': [(g[0], f'agent-loop/kicad/check.py --build "$build" --jobs 3 --only {" ".join(g)}')
               for g in together(names('agent-loop/kicad/check.py', 'CHECKS'))],
-    'skill': [(k, f'agent-loop/test_skill.py --{k} --out "$logs"') for k in ('gui', 'headless')]
+    'skill': [(k, f'agent-loop/test_skill.py --{k} --out "$logs"') for k in ('gui', 'headless', 'dialog')]
              + [('room', '$python agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --places 12 --show --boards stickhub/StickHub cm5_minima/CM5_MINIMA_3'),
                 ('clean', '$python agent-loop/routing/test_clean.py --jobs 1 --edits 24 --show --boards openair-max/One-Air-Max interf_u/interf_u pic_programmer/pic_programmer'),
                 ('router', '$python agent-loop/routing/test_router.py'), ('wires', 'agent-loop/test_wires.py')]
-             + [(f'fills-{k}', f'KICAD_DEMOS=/r/kicad/demos python3 agent-loop/test_fills.py {k} --seeds 1:2') for k in ('headless', 'window', 'random')],
+             + [(f'fills-{k}', f'KICAD_DEMOS=/r/kicad/demos python3 agent-loop/test_fills.py {k} --seeds 1:2') for k in ('headless', 'window', 'steps', 'random', 'random-window')],
     # loads: a part for each demo it takes
     'edits': [(n, f'agent-loop/kicad/transactions.py {n}') for n in names('agent-loop/kicad/transactions.py', 'CHECKS') if n != 'loads']
              + [('loads-' + re.sub(r'[^\w.-]', '_', p.split('/')[-1][:-10]), f'agent-loop/kicad/transactions.py loads --project /r/kicad/demos/{shlex.quote(p)}')

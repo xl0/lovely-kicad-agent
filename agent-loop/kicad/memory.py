@@ -2,16 +2,22 @@
 import glob
 import os
 import re
+import shutil
+import tempfile
 import time
 
-from support import Headless, note, ok, read, write  # first: it finds kipy
+from support import Headless, note, ok, read, same, write  # first: it finds kipy
 
 from headless import STOCK
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
-from kipy.proto.common.types import DocumentType, LibraryType
+from kipy.proto.common.types import DocumentType, LibraryLoadStatus, LibraryTableScope, LibraryType
+from kipy.proto.common.types.library_types_pb2 import LibraryTableEntry
 
 # KB of memory for each footprint in the tables: more than one copy of the stock ones takes, less than two
 ONE_COPY = 130
+# KB that a KiCad at rest may have more than before: it gives back once it has grown by 128 MB since the last time, and that may have been in the middle of a
+# fill, with what one takes. 450 MB more, and for good, was what the demo video kept without
+GIVEN_BACK = 256 * 1024
 
 
 def rss(pid):
@@ -87,6 +93,189 @@ def libraries(project):
         changed_on_disk(k, board, schematic, f'{h.dir}/libs/pic_programmer_fp.pretty')
 
 
+def given_back(project):
+    """What rule checks and fills have freed goes back to the system soon after, instead of staying with KiCad for good"""
+    with Headless(project, 'board') as h:
+        b, pid = h.kicad.get_board(), h.process.pid
+        b.run_drc(report_only=True)  # what KiCad keeps for good, such as the libraries the board names
+        time.sleep(15)
+        first, most = rss(pid), 0
+        for _ in range(8):
+            b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+            b.run_drc(report_only=True)
+            most = max(most, rss(pid))
+        end = time.time() + 30
+        while rss(pid) - first > GIVEN_BACK and time.time() < end:
+            time.sleep(1)
+        note(f'{first // 1024} MB after the first check, {most // 1024} at most in 8 more with a fill each, {rss(pid) // 1024} then')
+        ok('memory goes back once KiCad is at rest', rss(pid) - first <= GIVEN_BACK, f'{(rss(pid) - first) // 1024} MB more than after the first')
+
+
+def undo_fills(project):
+    """An undo step holds of the fills only what the edit changed. Client's edits with a fill, the person's own moves and their own fill in turn: undo, redo and undo
+    again bring back exactly what was, step by step, in the file saved, with the fills"""
+    from changes import contents
+    from race import Race
+    from windows import PCB, window
+    with window(project, PCB) as w:
+        r = Race(w)
+        b = w.client(100000).get_board()
+        b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+        poured = {z.net.name for z in b.get_zones() if not z.is_rule_area()}
+        parts = sorted((f for f in r.footprints if any(p.net.name in poured for p in f.definition.pads)), key=lambda f: (len(f.definition.pads) != 2, f.id.value))[:3]
+        path = w.project.removesuffix('pro') + 'pcb'
+
+        def saved():
+            """The file, its items in a fixed order (undo puts some back at another place), and what the open board says of its fills"""
+            b.save()
+            items = sorted(re.split(rb'\n(?=\t\()', re.sub(rb'\n\)\s*$', b'\n', read(path))))
+            return b'\n'.join(items), contents(b)
+
+        def fills(state):
+            return re.findall(rb'\(filled_polygon.*?\n\t\t\)', state[0], re.S)
+
+        def client(k):
+            f = b.get_items_by_id(parts[k % 3].id)[0]
+            f.position = type(f.position).from_xy(f.position.x + 300000, f.position.y + 100000)
+            ok('  the client moves a part, zones filled', b.apply_edits([b.update_command([f])], 'x', refill_zones=True).changed)
+
+        def person(k):
+            r.select(parts[k % 3])
+            r.press('m')
+            time.sleep(1)  # a large board takes a while to begin it, and to end it
+            r.press('Right', 'Right', 'Down', 'Return')
+            time.sleep(2)
+            r.select()
+
+        def person_fills(k):
+            r.press('b')
+            time.sleep(2)
+            w.client(100000).ping()
+
+        states = [saved()]
+        for k, step in enumerate((client, person, client, person_fills, person, person, person_fills, client, client)):
+            step(k)
+            states.append(saved())
+        ok(f'nine steps, {len({s[0] for s in states})} different files, {len({tuple(fills(s)) for s in states})} different fills', len({tuple(fills(s)) for s in states}) >= 5)
+        ok('  all with fills', all(fills(s) for s in states))
+        for turn in 'undone', 'done again', 'undone', 'done again':
+            for k, wanted in enumerate(reversed(states[:-1]) if turn == 'undone' else states[1:], 1):
+                w.undo('PCB Editor', redo=turn != 'undone')
+                now = saved()
+                if now != wanted:
+                    same(f'  {turn}, step {k}: the file', wanted[0], now[0])
+                    same(f'  {turn}, step {k}: the open board', wanted[1], now[1])
+                    return
+            ok(f'  all {turn}: the file and the open board step by step as they were', True)
+        b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+        w.undo('PCB Editor')
+        same('  filled once more and that undone: as before', states[-1][0], saved()[0])
+
+
+def footprints_on_demand(project):
+    """The board editor loads no footprint library before one is asked for, and nothing takes one that is not loaded for one that is not there: rule checks of board
+    and schematic, a dry run of the board's update and of the parts' own say the same before all are loaded as after. Among the parts are some of a library that
+    nobody has, of one that is switched off, and one that its library lacks"""
+    from library_update import footprints as library_update
+    from support import bed
+    from windows import PCB, SCH, window
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = f'{scratch}/{os.path.basename(os.path.dirname(project))}'
+        shutil.copytree(os.path.dirname(project), copy)
+        for kind, before in ('pcb', r'(\n\t\(footprint )"'), ('sch', r'(\n\t\t\(property "Footprint" )"(?=\w)'):
+            for path in glob.glob(f'{copy}/*.kicad_{kind}'):
+                bad = iter(('nobodys:X', 'off:X', 'Resistor_SMD:NO_SUCH'))
+                write(path, re.sub(before + r'([^"]+)"', lambda m: f'{m[1]}"{next(bad, m[2])}"', read(path).decode()).encode())
+        os.mkdir(f'{copy}/off.pretty')
+        table = f'{copy}/fp-lib-table'
+        write(table, re.sub(rb'\)\s*$', b'(lib (name "off")(type "KiCad")(uri "${KIPRJMOD}/off.pretty")(options "")(descr "")(disabled))\n)\n', read(table)))
+        plain = bed.settings
+        bed.settings = lambda directory, version, project, _: plain(directory, version, project, True)
+        try:
+            w = window(f'{copy}/{os.path.basename(project)}', PCB, SCH)
+        finally:
+            bed.settings = plain
+        with w:
+            k = w.client(100000)
+            b, s = k.get_board(), k.get_schematic()
+            k.wait_for_libraries(timeout_s=100)
+            time.sleep(3)
+
+            def loaded():
+                return sum(l.status == LibraryLoadStatus.LLS_LOADED for l in k.get_library_statuses(LibraryType.LT_FOOTPRINT))
+
+            def update():
+                f = ForwardAnnotationSettings()
+                f.match_mode = AnnotationMatchMode.AMM_UUID
+                f.update_footprints = f.delete_extra_footprints = f.update_fields = f.dry_run = True
+                return k.update_board_from_schematic(f, b.document, s.document)
+
+            def told():
+                plain = lambda things: sorted(re.sub(r'[0-9a-f]{8}-[0-9a-f-]{27}', '', str(getattr(x, 'proto', x))) for x in things)
+                return {'the rule check of the board': plain(b.run_drc(test_schematic_parity=True, report_only=True)), 'of the schematic': plain(s.run_erc(report_only=True)),
+                        "the board's update": plain([update()]), "the footprints' own": plain([library_update(b, b.get_footprints(), dry=True)])}
+
+            ok('both editors open: no footprint library loaded', loaded() == 0, loaded())
+            start, first = rss(w.pid), told()
+            some = loaded()
+            ok('  then only what the board and the schematic name', 0 < some < 30, some)
+            k.add_library_table_entry(LibraryTableEntry(nickname='more', type=LibraryType.LT_FOOTPRINT, uri='${KIPRJMOD}/off.pretty', scope=LibraryTableScope.LTS_PROJECT,
+                                                        plugin_type='KiCad'), LibraryTableScope.LTS_PROJECT)
+            again = told()
+            ok("the project's library table read anew: the same", again == first, [(what, x) for what in first for x in again[what] if x not in first[what]][:2])
+            writable = {row.nickname: row.writable for row in k.get_library_table(LibraryType.LT_FOOTPRINT, LibraryTableScope.LTS_BOTH).rows}
+            folders = {row.nickname: os.access(row.uri, os.W_OK) for row in k.get_library_table(LibraryType.LT_FOOTPRINT, LibraryTableScope.LTS_BOTH, substituted=True).rows}
+            ok('writable or not is told of libraries that are not loaded too', {n: w for n, w in writable.items() if n != 'off'} == {n: w for n, w in folders.items() if n != 'off'} and writable['footprints'],
+               [n for n in writable if writable[n] != folders[n]][:5])
+            count = len(k.get_library_footprints())
+            ok('names of all, with a window: loaded for that', count > 10000 and loaded() > 100, f'{count} footprints, {loaded()} libraries')
+            note(f'{start // 1024} MB open, {rss(w.pid) // 1024} with all footprint libraries; {some} libraries after the checks')
+            for what, answer in told().items():
+                ok(f'{what}: the same as with all loaded, {len(answer)} things', answer == first[what], [x for x in answer if x not in first[what]][:1] or first[what][:1])
+            lacking = ' '.join(first['the rule check of the board'] + first['of the schematic'])
+            ok('the three bad ones are told, and no library that is there', all(x in lacking for x in ('nobodys', 'off', 'NO_SUCH')) and 'was not found at' not in lacking)
+
+
+def undo_fills_dropped(project):
+    """A new edit drops the redo list, and the board is closed with both lists filled: what the other steps share with those stays whole"""
+    from changes import contents
+    from kipy.proto.common.types.base_types_pb2 import FrameType
+    from windows import PCB, window
+    with window(project, PCB) as w:
+        k = w.client(100000)
+        b = k.get_board()
+        b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+        poured = {z.net.name for z in b.get_zones() if not z.is_rule_area()}
+        part = min((f for f in b.get_footprints() if any(p.net.name in poured for p in f.definition.pads)), key=lambda f: (len(f.definition.pads) != 2, f.id.value))
+
+        def edit():
+            f = b.get_items_by_id(part.id)[0]
+            f.position = type(f.position).from_xy(f.position.x + 300000, f.position.y + 100000)
+            b.apply_edits([b.update_command([f])], 'x', refill_zones=True)
+
+        states = [contents(b)]
+        for _ in range(7):
+            edit()
+            states.append(contents(b))
+        for _ in range(5):
+            w.undo('PCB Editor')
+        same('seven edits, five undone', states[2], contents(b))
+        for _ in range(2):
+            w.undo('PCB Editor', redo=True)
+        same('  two done again', states[4], contents(b))
+        edit()
+        after = contents(b)
+        w.undo('PCB Editor', redo=True)
+        same('  another edit: no redo any more', after, contents(b))
+        w.undo('PCB Editor')
+        same('  and that undone', states[4], contents(b))
+        b.save()
+        k.close_editor(FrameType.FT_PCB_EDITOR)
+        k.open_editor(FrameType.FT_PCB_EDITOR)
+        w.wait(lambda: any('PCB Editor' in t for t in w.titles()), 'the editor again', 60)
+        same('closed with both lists filled and opened again: as it was', states[4], contents(w.client(100000).get_board()))
+
+
 def libraries_window(project):
     """With a window, which has loaded the libraries itself: listing the names keeps no second copy, a change on disk is seen"""
     from windows import PCB, SCH, window
@@ -98,9 +287,9 @@ def libraries_window(project):
             before = rss(w.pid)
             k.wait_for_libraries(timeout_s=100)
             time.sleep(2)
+        k.get_library_footprints()  # the first time it loads them
         before = rss(w.pid)
         count = len(k.get_library_footprints())
-        k.get_library_footprints()
         grown = (rss(w.pid) - before) / count
         ok('listing names keeps no second copy', grown < ONE_COPY / 4, f'{count} listed, {grown:.0f} KB more for each')
         changed_on_disk(k, board.document, k.get_schematic().document, f'{os.path.dirname(w.project)}/libs/pic_programmer_fp.pretty')

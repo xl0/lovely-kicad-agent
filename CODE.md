@@ -28,6 +28,10 @@
     `PCB_`/`SCH_LIVE_DOCUMENT` is what it needs of an editor. A reload clears the undo list; a save keeps it.
   - Each autosave is a commit in `.history` (`LOCAL_HISTORY`). From a quarter of its limit on (25 MB) the loose objects go into a pack beside the
     earlier ones; no pack is deleted, on which a commit may build meanwhile. All is packed anew only on closing, above the limit.
+    Whether the newest holds unsaved work (`differingDocuments`) goes by the files: one of a sheet that nobody uses any more is none (the index keeps all that was ever in it).
+    What can't be read, or names sheets in a way that isn't surely understood, counts as used: in doubt KiCad asks.
+  - Modal dialogs are known by title and text on any thread (`KICAD_API_SERVER::OpenDialog`), so that the listener can say what a KiCad stands at that is not ready yet.
+  - `QuitServer` with a window closes the project manager as a click does: the history is marked as saved, the locks go. SIGTERM does neither.
   - Unsaved edits and a changed file: the person chooses, nothing is merged. Until then no save, `DMS_CONFLICT` in the API.
   - With autosave on, "unsaved" says nothing about what the person did: it is empty a moment later (`GetUnsavedChanges`).
   - An older format is open read-only, by the API's own answer (`GetDocumentModifiedState.read_only`), until `ConvertDocument`.
@@ -52,9 +56,22 @@
     point to the item under the pointer, which the edit may free. Lost with it: the net that a zone tool took from the selection.
   - Edits wait up to a second for a hand that moves with a tool on or holds a button (`KICAD_API_SERVER::waitsForHand`): the next click would
     meet a KiCad that is at work. Such a click counts where it was made, if KiCad has moved neither the pointer nor the view since
-    (`TOOL_DISPATCHER::isLateClick`). Moves, drags and keys go by the pointer as it is, as upstream.
+    (`TOOL_DISPATCHER::isLateClick`). Moves by key, and keys, go by the pointer as it is, as upstream.
+  - A drag goes from where the button went down to where it came up, however late KiCad gets to it (`TOOL_DISPATCHER::sendDrag`): GDK merges moves that wait, in the
+    end into none, so the release tells of the last bit, or of all. Whether a button is down is asked of the event, not of the mouse now. A tool that is slow to begin asks
+    `VIEW_CONTROLS::IsPointerAhead` whether it may still warp the pointer. The menu for a long press waits while the press is over but not handled (`IsPressOver`).
+    Keys pass by the queue in which mouse events wait, so a key has these handled first (`HandleClicksBeforeKey`); a drag that Escape has cancelled stays so until the next press.
+    The release tells of a last move only if the tools lack some of the way, and not if a key has ended their tool: the next one would begin anew.
   - Reads always go in but while the document is loaded, or an operation yields from inside its work (fill, check).
   - The 3D plugins link `eda_draw_frame.cpp` and are unloaded again: what it calls must not pull in wxAny types (properties panel).
+- What a KiCad that stays open holds (measured by `agent-loop/memory_test.py`).
+  - malloc has an arena for each thread, and fills and rule checks leave holes in all of them: gigabytes, free but never given back. A thread
+    in `pgm_base.cpp` looks at the resident size every 5 s and calls `malloc_trim` when it has grown by 128 MB. It touches nothing that ends before the process.
+  - A zone's image on the undo or redo list has no triangles, and shares each layer's polygons with the image stored before it where they are the same (`ZONE::StoreFills`).
+    The fills of images must not be changed. Undo copies them (`ZONE::swapData`), and `PutDataInPreviousState` has the triangles made again before connectivity needs them.
+  - The board editor preloads no footprint library (`LIBRARY_FRAMES` in `kiway.cpp`): who reads one loads it first (`LoadEnabledLibrary`, after `BlockUntilLoaded`), and who wants
+    all calls `AsyncLoad`. "Not loaded" is not "not there", and after the project's table is read anew an entry is there with the status `INVALID`: also not loaded.
+  - Not mended: a window of the schematic loads all symbol libraries at the start, and they stay: 1 GB for the stock ones. ERC loads them all too.
 - `kicad-lovely/`: branch `lovely-kicad-2026-12-31-83bc97c545`: all of our work, commit by commit: the fixes of the bug-fix project, then ours.
   What is built from it is the KiCad to use. The name has the date and the commit of upstream that it stands on: a rebase makes a new branch, and nothing published is
   rewritten; README.md and `docs/internals/bridges.md` name it too. Issue 25366 stays out (check `zone-priority`).
@@ -87,6 +104,8 @@
   `kc reload` (`session.reload`): with a window it waits for `LIVE_FILES` and has the project's own libraries read again (KiCad sees
   a library's new content by itself, but not a second write within the same second); without one it ends
   that KiCad and starts it again, as nothing less brings the project file and the library tables.
+  `session.running` asks each KiCad for 3 s at most what it has open, longer only one that may have the project (its lock is there); `client.waits` is why one can't say.
+  One `kc` at a time starts a KiCad for a project (`starting`), and takes over a server that a killed `kc` left without documents.
   `kc undo` goes by commit ids noted in `$TMPDIR/kicad/undo-*.json`, a list for each agent; what one `kc` process did is undone together,
   of a script also block by block (`--block`; each block is a group of its own there, those of one process stand in a row).
   `session.limited` ends a script that runs too long (`kc py --minutes`): `TooLong` comes by SIGALRM, never in what is `unbroken`, so that an
@@ -107,11 +126,19 @@
   KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
+  With a window the check itself is made on that copy, too, unless `--show`, or `--parity` with a schematic that isn't on disk as it is in the editor: `as_at_home` puts round it
+  what a check reads besides (library tables, sheets, what the person has installed).
   The copy's text differing is no proof: KiCad may cut the same copper into other rings (`same_copper`: area and moments by net and layer).
   That look is spared while the fills are proven (`fills.py`): noted is the board's revision, a digest of its copper (what the person is moving counts in no
   revision), the rules on disk, text variables and variant after a fill of all zones or a look that found nothing. A rule check changes the revision by its markers: it is noted anew.
   Without a window a script's edits are filled once: `Fills` stands before the client, sends `ApplyEdits` without the fill, and fills before the first request
   that hangs on fills (all but those in `APART`) and when the command ends. A file notes the debt first, for one that is killed. Who reads zones for their outlines says so (`Fills.outlines`).
+  With a window the same, but KiCad keeps the debt: `ApplyEdits.mark_zones` marks the zones that an edit touches, and the undo step has a copy of each as it was, mark
+  and fill, so that undo and redo of any of the steps know what is owed (`ZONE_FILLER_TOOL::ZoneRestored`). The person's window stands still during a fill. So one that took
+  over `SHORT` last time is made in a copy, in a KiCad without a window, and only the polygons come back (`RefillZones.filled`): KiCad takes them for zones that were not
+  marked again since (`marks`), works out what hangs on them (flashing of vias and pads, connections) and adds them to the last undo step, whoever made that; after an undo to
+  no step, as what can be redone is to stay. The third try, if the person changes the same zones all the time, is made in the window. A new zone waits without a fill, too.
+  On a board with teardrops, which are zones, KiCad fills at once. How long a window stands still: `agent-loop/speed/lag.py`.
   `sheets.py` (`e.new_sheet`, `e.to_sheet`, `e.sheet_pins`): works on each sheet as the block is to leave it (`Drawn`) and sends the difference at the end, all
   sheets in one `ApplyEdits`. An item goes to another sheet by a delete there and a create here with its id. Wires to what stays are cut at the point nearer to either
   side (`_cut`); names are kept by net (`published`), as a global label's name must be no other net's. A hierarchical label never goes: it is its sheet's port.
@@ -142,8 +169,12 @@
   Each place found is asked for its pads' ways out (`Room.shut_in`, some 10 ms: step by step the nearest way to 2 mm beyond the courtyard; a pocket
   without one is searched for a place for a via), lenient where in doubt. Parts that move in a block are followed (`Room.shift`), not read anew.
   A block judges its own objects of parts (`BoardEdit._every`): one that the script read itself takes the place of the block's (`BoardEdit._part`).
-  What a block reads of the board is a `Reading` (`BoardEdit.read`), its `Room` too. `pcb.first` hands it from place to place, with what the last one changed put back as it was
-  read (`Reading.after`), unless KiCad's revision of the board is another. Pads and hulls are kept there only for parts that the block leaves alone (`_as_read`).
+  What a block reads of the board is a `Reading` (`BoardEdit.read`), its `Room` too. `Board.edit`, and so `pcb.first`, hands it from the block that ended last (`Board._before`) to the
+  next (`Reading.after`): what that one changed is put back as it was read. If KiCad's revision is another (any item, net, class or rule, whoever changed it),
+  KiCad is asked again, but only of items whose bytes are others objects are made: that takes most of the time, not the asking. A mistake in a block drops all.
+  Pads and hulls are kept there only for parts that the block leaves alone (`_as_read`). No `functools.cache` on a method of a block: it holds every block, some 120 MB each on a large board.
+  `Room.entries` are found by squares of 5 mm (`Entries`); `Room.upset` looks only round what is new, but at all for a new edge.
+  Sizes of vias that break a limit wherever they lie (`Room.ever`) are refused at the end of the block (`_sizes_hold`), if they are the class's or for many at once; which other to take is said, not taken.
   Overlaps of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
@@ -203,6 +234,13 @@
     Who cut a zone's fill in two is worked out from the fills (`cutters`): which part of the net came off (`joined`), and beside which track a piece of that part and one of the rest lie that were one.
     KiCad's open line does not say: it joins the nearest items of both parts, and the gap that was shut may be centimetres away.
     Tracks keep their ids (`changed` in the plan): KiCad updates thousands in 0.2 s, but takes up to 3 ms to make one.
+    `exits.py` (`kc exits`): `plan` likewise, on `widen.Lines`. `Pin`: a pad, the gaps to pads of other nets beside its long edges, its ends. A `Strand` is a row of KiCad's tracks, cut into
+    `Line`s at pads and where something joins; `ways` lists ways from the pad's middle over its end back to a corner of the old line, cheapest first, `mend` takes the first that `hinders` has
+    nothing against. All in rounds, as neighbours make room for each other. What KiCad's check finds goes back by strands, with whoever took the room (`home`).
+    `lead_out` does all of it for the new tracks of `kc route` and `kc fanout` too, with one more rule check only if something lay in a gap; `boardio.as_laid` takes the pieces that then lie
+    beside the grid at a pad for the grid's next lines. Nets that the router then leaves alone (`boardio.grid_steps`) are put back as they were, to the nm, unless
+    something new has come too near to them: mended once more from the grid they would end some um elsewhere. A price on these gaps for the router (`dear` lines of net 0, 4 mm a mm) was
+    tried on five boards: as many tracks in gaps as without, so there is none.
     `advice.py`: what the answer says beyond the lines: slots that new tracks cut into planes, the part most open lines end at.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.
@@ -271,6 +309,7 @@
   - `kp power`: `PROJECT.power.toml` beside the project, never written by a program. `powerfile.py` (standard library only, as `sums.py` and `supplies.py`; for
     `kc route` and `kr` too) reads it, binds its names to the pads (`bind`: currents into and out of each net; `broken`, `questions`) and gives first widths (`needs`).
     `supplies.py`: what the netlist says: nets that look like supplies, the draft, protection diodes, chips that only pass current on.
+    What parts pass current on to and no path has: `links`, `behind`, `gaps`, `fuses`; `power.beyond` sends a fuse's short, or 1 A, over it, `shorts` and `gap_words` word it.
     `netlist.py` (in `kc py`): the schematic in the form of `dump.py`, for a draft while the board lacks parts.
     `power.py`: a process for each net (`net_job`): all paths and cases as right-hand sides of one matrix; heat and vias are judged there, by `calc.narrow` and
     `calc.pulse`; drops are added up over a path's nets at the end. A via's worth is the rank-one question what its current would do without it (`alone`).

@@ -14,7 +14,7 @@ from .session import Problem
 
 # a net class's values: ours, kicad-python's
 CLASS = {'track': 'track_width', 'clearance': 'clearance', 'via': 'via_diameter', 'drill': 'via_drill'}
-LIMITS = {'track': 'min_track_width', 'clearance': 'min_clearance', 'via': 'min_via_size', 'drill': 'min_through_drill'}
+LIMITS = {'track': 'min_track_width', 'clearance': 'min_clearance', 'via': 'min_via_size', 'drill': 'min_through_drill', 'ring': 'min_via_annular_width'}
 PATTERNS = "A pattern is for the whole name with its sheet: either with * and ?, all else as it stands ('/D*_P'), or a regular expression ('/D[1-8]_.*', no braces), or a bus ('/D[1..8]')"
 COPPER, DIELECTRIC = 1, 2  # BoardStackupLayerType
 
@@ -65,10 +65,10 @@ class Setup:
                 print(f'{self.name}: ! net class {name}: no net on the board for {", ".join(missed)}. {PATTERNS}')
         return self.net_classes().get(name)
 
-    def limits(self, track=None, clearance=None, via=None, drill=None):
-        """The least that the rule check lets through (the board's constraints). Sets those given; returns all four."""
+    def limits(self, track=None, clearance=None, via=None, drill=None, ring=None):
+        """The least that the rule check lets through (the board's constraints). Sets those given; returns all."""
         rules = self.api.get_design_rules().rules
-        given = {k: v for k, v in (('track', track), ('clearance', clearance), ('via', via), ('drill', drill)) if v is not None}
+        given = {k: v for k, v in (('track', track), ('clearance', clearance), ('via', via), ('drill', drill), ('ring', ring)) if v is not None}
         for key, length in given.items():
             getattr(rules.proto.constraints, LIMITS[key]).value_nm = nm(length)
         if given:

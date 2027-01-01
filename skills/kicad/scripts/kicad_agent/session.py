@@ -36,7 +36,6 @@ from kipy.proto.common import ApiStatusCode
 from kipy.proto.common.commands import editor_commands_pb2
 from kipy.proto.common.types.base_types_pb2 import KIID, DocumentType, FrameType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableScope, LibraryType
-from pynng import _nng as nng
 
 from . import calllog
 from .children import State, clients, how, needed, tidied, unbroken
@@ -144,7 +143,7 @@ def mixed(project):
         return time.time() - json.load(f).get(me(), {}).get('mixed', 0) < 3600
 
 
-DOING = {'route': 'planning routes', 'widen': 'planning wider tracks', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
+DOING = {'route': 'planning routes', 'widen': 'planning wider tracks', 'exits': 'leading tracks out of their pads', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
          'sync': 'updating the board', 'export': 'writing files', 'look': 'a picture'}
 
 
@@ -236,11 +235,11 @@ def limited(minutes, tell, give_up):
         signal.signal(signal.SIGALRM, before)
 
 
-def client_at(path, patience=None, process=None, log=None):
+def client_at(path, patience=None, process=None, log=None, timeout=120):
     """The client for a socket. Its every request waits up to `patience` seconds for a busy KiCad, then raises Busy; none waits for a KiCad that is gone.
     process, log: of a KiCad that we started for ourselves"""
     patience = PATIENCE if patience is None else patience
-    client = KiCad(socket_path=f'ipc://{path}', client_name=f'{CLIENT} {me()}'.strip(), timeout_ms=120000)  # DRC, a netlist import, opening an
+    client = KiCad(socket_path=f'ipc://{path}', client_name=f'{CLIENT} {me()}'.strip(), timeout_ms=timeout * 1000)  # DRC, a netlist import, opening an
     send = client._client.send                                                          # editor hold up the answer
     wait = [patience]
     clients.add(client._client)
@@ -345,28 +344,85 @@ def listens(path):
         return not s.connect_ex(path)
 
 
-def running(patience=None):
-    """[(socket, client, {project: {SCH and PCB, if open}})] of every KiCad that answers."""
+LOOK = 3  # seconds for a KiCad to say what it has open, unless it is the one that is asked for
+
+
+def started_with(pid):
+    """The project in the command line of a KiCad, else None. What it has open may be another by now"""
+    try:
+        with open(f'/proc/{pid}/cmdline') as f:
+            return next((os.path.realpath(word)[:-len('.kicad_pro')] for word in f.read().split('\0') if word.endswith('.kicad_pro')), None)
+    except OSError:
+        return None
+
+
+def running(patience=None, project=None, only=None):
+    """[(socket, client, {project: {SCH and PCB, if open}})] of every KiCad that answers. `client.waits` says why one can't tell what it has open,
+    as one that is at a dialog while it starts; else it is ''. Such a one is waited for only if it may be the one that has `project`, and not with a patience of 0. only: the sockets to look at"""
     found = []
-    paths = glob.glob(f'{SOCKETS}/*.sock')
-    if os.environ.get('KICAD_API_SOCKET'):
+    paths = glob.glob(f'{SOCKETS}/*.sock') if only is None else only
+    if only is None and os.environ.get('KICAD_API_SOCKET'):
         paths = [os.environ['KICAD_API_SOCKET'].removeprefix('ipc://')]
     for path in sorted(paths):
-        client = client_at(path, patience)
-        try:
-            client._client._connect()
-        except ConnectionError:  # left by a KiCad that is gone
-            continue
-        projects = {}
-        for kind in (DocumentType.DOCTYPE_PROJECT, SCH, PCB):
+        wanted = only is None and patience != 0 and (not project or path == socket_of(project) or bool(locks(project)))
+        for seconds in (LOOK, 120)[:1 + wanted]:
+            client = client_at(path, patience if wanted else 0, timeout=seconds)
+            client.waits, projects = '', {}
+            client.pid, answers = greeted(path, seconds)
+            if not client.pid:  # left by a KiCad that is gone
+                break
             try:
-                documents = client.get_open_documents(kind)
-            except ApiError:  # no such editor open
-                continue
-            for d in documents:
-                projects.setdefault(os.path.realpath(f'{d.project.path}/{d.project.name}'), set()).update({kind} & {SCH, PCB})
+                if not answers:
+                    raise ConnectionError(f'no answer within {seconds} s')
+                for kind in (DocumentType.DOCTYPE_PROJECT, SCH, PCB):
+                    try:
+                        documents = client.get_open_documents(kind)
+                    except ApiError as e:
+                        if e.code == ApiStatusCode.AS_NOT_READY:
+                            raise
+                        continue  # no such editor open
+                    for d in documents:
+                        projects.setdefault(os.path.realpath(f'{d.project.path}/{d.project.name}'), set()).update({kind} & {SCH, PCB})
+                break
+            except (ApiError, Busy) as e:
+                client.waits = str(e).removeprefix('KiCad returned error: ')
+                break
+            except ConnectionError as e:
+                client.waits = str(e)
+                if wanted and seconds == LOOK:
+                    print(f'(waiting for KiCad, process {client.pid}: {e}. It may be the one that is asked for)', file=sys.stderr, flush=True)
+        if not client.pid:
+            continue
+        client._client._timeout_ms = 120000
+        if client._client._connected:
+            client._client._conn.recv_timeout = client._client._conn.send_timeout = 120000
         found.append((path, client, projects))
     return found
+
+
+def greeted(path, seconds):
+    """(process, whether it answers) of the program at a socket, by the first words of nng's protocol, for which nng itself would wait forever: one that is stopped
+    says none. (None, False) if there is nobody"""
+    with socket_module.socket(socket_module.AF_UNIX) as s:
+        s.settimeout(seconds)
+        try:
+            s.connect(path)
+        except TimeoutError:
+            return 'unknown', False
+        except OSError:
+            return None, False
+        pid = struct.unpack('3i', s.getsockopt(socket_module.SOL_SOCKET, socket_module.SO_PEERCRED, 12))[0]
+        try:
+            s.sendall(b'\0SP\0\0\x30\0\0')  # version 0, one that asks
+            return pid, s.recv(8)[:4] == b'\0SP\0'
+        except OSError:
+            return pid, False
+
+
+def standing(here):
+    """What those of `running` wait for that can't say what they have open, in words; '' if all can"""
+    return ''.join(f'. KiCad, process {client.pid}{f", started with {started}" if (started := started_with(client.pid)) else ""}, does not say what it has open: {client.waits}'
+                   for _, client, projects in here if client.waits and not projects)
 
 
 def peer_pid(path):
@@ -382,12 +438,9 @@ def is_there(client):
 
 
 def install_of(client):
-    """The install directory of the KiCad that a client is connected to, if it has bindings; else None."""
-    pid = nng.ffi.new('uint64_t *')
-    for pipe in client._client._conn.pipes:
-        nng.lib.nng_pipe_get_uint64(pipe.pipe, b'ipc:peer-pid', pid)
+    """The install directory of a KiCad that `running` found, if it has bindings; else None."""
     try:
-        program = os.readlink(f'/proc/{pid[0]}/exe').removesuffix(' (deleted)')  # built anew since it was started
+        program = os.readlink(f'/proc/{client.pid}/exe').removesuffix(' (deleted)')  # built anew since it was started
     except OSError:  # out of sight of an agent in a container
         return None
     prefix = os.path.dirname(os.path.dirname(program))
@@ -410,6 +463,11 @@ def may_save(document, asked):
                       'Once they agreed: `kc save --asked`')
 
 
+def socket_of(project):
+    """Where the KiCad without a window that `start` gives a project answers"""
+    return f'{SOCKETS}/agent-{hashlib.sha1(project.encode()).hexdigest()[:10]}.sock'
+
+
 def locks(project):
     d, name = os.path.split(project)
     return sorted(glob.glob(f'{glob.escape(d)}/~{glob.escape(name)}.*.lck'))
@@ -418,17 +476,23 @@ def locks(project):
 def connect(project=None):
     """The Session of the KiCad that has the project open. Never starts one."""
     project = find_project(project)
-    here = running()
+    here = running(project=project)
     if project is None:
         projects = {p for _, _, ps in here for p in ps}
+        if not projects and standing(here):
+            raise Busy('no project here; name one with -p' + standing(here))
         if len(projects) != 1:
-            raise Problem('no project here; name one with -p. Open in KiCad: ' + (', '.join(sorted(projects)) or 'none'))
+            raise Problem('no project here; name one with -p. Open in KiCad: ' + (', '.join(sorted(projects)) or 'none') + standing(here))
         project = projects.pop()
     for path, client, projects in here:
         if os.path.realpath(project) in projects:
             return Session(project, path, client)
     if locks(project):
-        raise Problem(refusal(project))
+        for path, client, _ in here:
+            other = started_with(client.pid)
+            if client.waits and (path == socket_of(project) or not other or other == os.path.realpath(project) or not locks(other)):
+                raise Busy(f'the KiCad that has {project} (process {client.pid}) waits: {client.waits}')
+        raise Problem(refusal(project) + standing(here))
     raise Problem(f'{project}: not open in any KiCad. `kc start` opens it without a window')
 
 
@@ -526,7 +590,7 @@ def unclear(project, files):
     for path in glob.glob(f'{SOCKETS}/*.sock'):
         if listens(path):
             owners[peer_pid(path)] = path
-    open_here = {path: projects for path, _, projects in running(2)}
+    open_here = {path: projects for path, _, projects in running(0)}
     for pid in kicads_of_this_user():
         try:
             with open(f'/proc/{pid}/stat') as f:
@@ -608,41 +672,86 @@ def start(project=None, window=False, new=False):
             return connect(project).open()
         except Problem:
             pass
-    if told := clear_locks(project):
-        print(told)
     binary = f'{PREFIX}/bin/{"kicad" if window else "kicad-cli"}'
     if not os.path.exists(binary):
         raise Problem(f'no KiCad at {PREFIX}: set KICAD_AGENT_PREFIX to its install directory')
+    socket = socket_of(project)
+    with starting(socket) as waited:
+        if waited and not new:
+            with contextlib.suppress(Problem):
+                return connect(project).open()
+        session = started(project, socket, binary, window)
+        session.to_front = window
+        if not window:
+            documents_of(session, new)
+    return session.open() if window else session
+
+
+@contextlib.contextmanager
+def starting(socket):
+    """One command at a time starts a KiCad for a project. Gives whether another one did before"""
     os.makedirs(SOCKETS, exist_ok=True)
-    before = {p for p, _, _ in running()}
-    socket = f'{SOCKETS}/agent-{hashlib.sha1(project.encode()).hexdigest()[:10]}.sock'
+    with open(f'{socket}.start', 'w') as lock:
+        waited = 0
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if waited % 50 == 0:
+                    print(f'(another command is starting a KiCad for this project: waiting for it, {waited // 10} s)', file=sys.stderr, flush=True)
+                waited += 1
+                time.sleep(0.1)
+        yield bool(waited)
+
+
+def started(project, socket, binary, window):
+    """The Session of a new KiCad, or of the one without a window that a command left that was ended before it had opened the project"""
+    there = [] if window else running(only=[socket])
+    if there and there[0][1].waits:
+        raise Problem(f'a KiCad without a window was started for {project} (process {there[0][1].pid}) and does not answer: {there[0][1].waits}. End that process, then start again')
+    if there:
+        return Session(project, socket, there[0][1])
+    if not window and os.path.exists(socket):  # left by one that was killed; an older KiCad would find it in the way and listen elsewhere
+        os.remove(socket)
+    if told := clear_locks(project):
+        print(told)
+    before = {p for p in glob.glob(f'{SOCKETS}/*.sock') if listens(p)}
     command = [binary, project + '.kicad_pro'] if window else [binary, 'api-server', '--socket', socket]
     log_path = f'{socket[:-5]}.log'
     env = None if window else configuration()
     with open(log_path, 'w') as log:
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    client = None
-    for _ in range(600):
-        for path, c, _ in running():
-            if path not in before if window else path == socket:  # another agent may be starting one too
-                socket, client = path, c
-        if client:
-            break
+    begun = told = time.time()
+    why = 'nobody answers at its socket'
+    while time.time() < begun + 60:
+        for path, client, _ in running(only=[p for p in glob.glob(f'{SOCKETS}/*.sock') if p not in before] if window else [socket]):
+            if client.pid != process.pid:  # another agent is starting one too
+                continue
+            if not client.waits:
+                return Session(project, path, client)
+            why = client.waits
+            if 'the dialog' in why:
+                raise Busy(f'KiCad is started (process {process.pid}) and waits: {why}. Tell the person; once they have answered, `kc start` again goes on')
         if process.poll() is not None:
             raise Problem(f'KiCad did not start: {log_path}')
+        if time.time() > told + 5:
+            told = time.time()
+            print(f'(waiting for KiCad, process {process.pid}, {told - begun:.0f} s: {why})', file=sys.stderr, flush=True)
         time.sleep(0.1)
-    if not client:
-        raise Problem('KiCad started but its API does not answer (Preferences > Plugins > KiCad API is off?)')
-    session = Session(project, socket, client)
-    if window:
-        session.to_front = True
-        return session.open()
+    if not window:
+        process.terminate()
+    raise Problem(f'KiCad started but does not answer within a minute: {why}' + (f' (a first-run screen waits for the person, or Preferences > Plugins > KiCad API is off). It goes on running, process {process.pid}' if window else f'. Ended again; its log: {log_path}'))
+
+
+def documents_of(session, new):
+    """Opens the project's documents in a KiCad without a window, or makes them"""
+    project = session.project
     for kind in (SCH, PCB) if new else (PCB, SCH):
         if new:
             session.client.create_document(project + SUFFIX[kind], kind)
         elif os.path.exists(project + SUFFIX[kind]):
             session.client.open_document(project + SUFFIX[kind], kind)
-    return session
 
 
 def ended(pid):
@@ -661,7 +770,8 @@ STOPPED = set()  # the sockets of the KiCads that this process has told to end
 
 def stop(project=None, discard=False, asked=False):
     """Ends a KiCad without a window that `start` started; the person's, with a window, only if `asked` (they agreed): its editors are closed
-    as a click would, then it is ended by the process number, which leaves its lock files (`clear_locks` takes them away)."""
+    as a click would, then the project and its main window, which leaves what it leaves when the person closes it: no lock, and a history that holds nothing unsaved.
+    An older KiCad can't be told that and is ended by the process number, which leaves its lock files (`clear_locks` takes them away)."""
     session = connect(project)
     if not session.headless and not asked:
         raise Problem("this is the person's KiCad, with a window: it is ended only if they agreed, `kc stop --asked`")
@@ -677,19 +787,34 @@ def stop(project=None, discard=False, asked=False):
         return
     pid = peer_pid(session.socket)
     for kind in (SCH, PCB):
-        with contextlib.suppress(ApiError):  # not open
+        try:
             session.client.get_open_documents(kind)
+        except ApiError:  # not open
+            continue
+        try:
             session.client.close_editor(EDITOR[kind], force=discard)
+        except ApiError as e:
+            raise Busy(f'KiCad (process {pid}) is not ended: {str(e).removeprefix("KiCad returned error: ")}') from None
     end = time.time() + 3
     while not ended(pid) and time.time() < end:
         time.sleep(0.1)
+    asked_to = False
     if not ended(pid):
-        os.kill(pid, signal.SIGTERM)  # the project manager has no way to end it from outside
+        try:
+            session.client.quit_server(force=discard)  # closes the project and the window as a click would
+            asked_to = True
+        except ConnectionError:  # it ended meanwhile
+            pass
+        except ApiError as e:
+            if e.code not in (ApiStatusCode.AS_UNIMPLEMENTED, ApiStatusCode.AS_UNHANDLED):  # an older KiCad, or an editor that runs alone
+                raise
+            os.kill(pid, signal.SIGTERM)
         end = time.time() + 15
         while not ended(pid) and time.time() < end:
             time.sleep(0.1)
         if not ended(pid):
-            raise Problem(f'KiCad (process {pid}) is still there 15 s after TERM: the person closes it')
+            why = ''.join(client.waits for _, client, _ in running(0, only=[session.socket]))
+            raise Problem(f'KiCad (process {pid}) is still there 15 s after {"it was told to close" if asked_to else "TERM"}{why and ": " + why}: the person closes it')
     try:
         print(clear_locks(session.project) or 'KiCad ended')
     except Problem as e:
@@ -820,6 +945,8 @@ class Session:
                     except ApiError as e:
                         if 'not ready' not in str(e):
                             raise
+                        if 'the dialog' in str(e):
+                            raise Busy(str(e).removeprefix('KiCad returned error: ')) from None
                         if time.time() > end:
                             raise Problem(f'{e}. A KiCad that was just started shows a first-run (welcome) screen or a dialog, and waits for the person '
                                           'to finish it: ask them, then try again') from None
@@ -1441,7 +1568,8 @@ def happened(changes, ours, mixed=False):
         owner = ours.owner(step)
         whose = (f'your {name}' if mine or step in known else f'{name}, which {"a program" if owner is None else named(owner)} had made,' if last.step_by_api else name)
         if last.kind == editor_commands_pb2.DCHK_WITHOUT_UNDO:
-            told.append(f'{who} changed something that is no undo step, such as the settings')
+            if not last.message:  # else zones were filled for an edit that is told of
+                told.append(f'{who} changed something that is no undo step, such as the settings')
         elif was and not there:
             told.append(f'{who} undid {whose}: {items_in(news[-1:])}')
         elif there and not was:
@@ -1502,9 +1630,12 @@ def state(project=None):
                 elif os.path.exists(p + SUFFIX[k]):
                     lines.append(f'  {"board" if k == PCB else "schematic"}: its editor is closed')
             session.remember()
-        if not projects:
+        if client.waits:
+            lines.append(f'{started_with(client.pid) or "a KiCad"}  (process {client.pid}) does not say what it has open: {client.waits}')
+        elif not projects:
             lines.append('a KiCad with no project open')
-    if project and os.path.realpath(project) not in {p for _, _, ps in here for p in ps}:
+    silent = {started_with(client.pid) for _, client, _ in here if client.waits}  # it may well be open there
+    if project and os.path.realpath(project) not in {p for _, _, ps in here for p in ps} | silent:
         lines.append(f'{project}  (not open{"; locked: " + ", ".join(map(os.path.basename, locks(project))) + "." + maybe_other_tmpdir() if locks(project) else ""})')
     return lines or ['no KiCad with its API on']
 

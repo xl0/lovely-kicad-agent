@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import types
 
 from support import REPO, ApiError, Scratch, bed, note, ok, own_library, part, read, refused, same  # first: it finds kipy
 
@@ -188,6 +189,61 @@ def undo_generator(project):
     with Scratch(project, prepare) as h, window(h.project, PCB) as w:
         b = w.kicad.get_board()
         undone(w, 'PCB Editor', b, GeneratorChanges(b, bt.ViaStitchArea))
+
+
+def undo_tuned(project):
+    """A tuned line taken out of its tuning pattern, which goes with its last track: undo brings back both, in the file too"""
+    def prepare(h):
+        shutil.copy(f'{REPO}/kicad/qa/data/pcbnew/tuning_generators_load_save.kicad_pcb', h.board)
+
+    with Scratch(project, prepare) as h, window(h.project, PCB) as w:
+        b = w.kicad.get_board()
+        b.save()
+        ids = list(GeneratorChanges(b, bt.TuningPattern).read().members)
+        name = os.path.basename(h.board)
+        file = next(f'{d}/{name}' for d, _, names in os.walk(w.dir) if name in names and '.history' not in d)
+
+        def members():
+            return sorted(m.split() for m in re.findall(rb'\(members ([^)]*)\)', read(file)))
+
+        def delete_line(_):
+            b.remove_items_by_id(ids)
+
+        def delete_line_one_by_one(_):
+            for i in ids:
+                b.remove_items_by_id(i)
+
+        def delete_half_of_it(_):
+            b.remove_items_by_id(ids[::2])
+
+        def group_line(_):
+            group = Group()
+            group.proto.name = 'line'
+            group.item_ids = ids
+            b.create_items(group)
+
+        def by_hand():
+            b.clear_selection()
+            b.add_to_selection(b.get_items_by_id(ids))
+            w.key('Delete', 'PCB Editor')
+            time.sleep(0.5)
+            w.kicad.ping()
+            ok('deleted by hand', contents(b) != before)
+            w.undo('PCB Editor')
+            same('  undone', before, contents(b))
+
+        before, listed = contents(b), members()
+        ok(f'a pattern of {len(ids)} tracks', len(ids) > 10 and [len(m) for m in listed] == [len(ids)])
+        for change in delete_line, delete_line_one_by_one, delete_half_of_it, group_line, None:
+            if change:
+                undone(w, 'PCB Editor', b, types.SimpleNamespace(ALL=[change]))
+            else:
+                by_hand()
+            b.save()
+            ok('  saved: the file has the pattern with its members', members() == listed, [len(m) for m in members()])
+            b.revert()
+            b = w.kicad.get_board()
+            same('  read again: the same board', before, contents(b))
 
 
 def fills(project):

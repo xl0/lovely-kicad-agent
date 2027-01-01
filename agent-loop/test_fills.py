@@ -1,14 +1,17 @@
 #!/usr/bin/python3
 """Does `kc` know when the zones of a board are filled (skills/kicad, fills.py)? A stale fill passed as good is what must not happen.
 
-    agent-loop/test_fills.py [headless|window|random ...] [--demo openair-max/One-Air-Max] [--seeds 1:6]
+    agent-loop/test_fills.py [headless|window|steps|random|random-window ...] [--demo openair-max/One-Air-Max] [--seeds 1:6]
 
 headless, window: after each kind of change `kc` must not take the fills for proven; after a fill, a check and a look it must. In a window the
-person makes the changes, too. random: scripts of random edits, once with a fill after each block, once with the one at the end: the copper by net and
-layer and the net of every item must be the same, and another fill must change nothing."""
+person makes the changes, too. steps: in a window, the one fill of a script with several blocks, and undo and redo of all or some of them by kc and by the
+person: the board to the byte as it was, and no stale fill passed as good; and `kc drc` on a copy says what a check in the window would. random: scripts of random
+edits, once with a fill after each block, once with the one at the end: the copper by net and layer and the net of every item must be the same, and another
+fill must change nothing (random-window: in a window)."""
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -94,6 +97,27 @@ class Headless:
 
     def __exit__(self, *_):
         kc(self.env, 'stop', '--discard', code=None)
+
+
+class Window:
+    def __init__(self, demo, d, prepare=None):
+        os.environ['KICAD_BEDS'] = d
+        import bed as beds
+        beds.BEDS = d
+        source = f'{DEMOS}/{demo}'
+        if prepare:
+            shutil.copytree(os.path.dirname(source), f'{d}/s/p')
+            source = f'{d}/s/p/{os.path.basename(demo)}'
+            prepare(source)
+        self.bed = beds.Bed.up(f'{source}.kicad_pro', 'b')
+        self.project = self.bed.project.removesuffix('.kicad_pro')
+        self.env = self.bed.env() | {'KICAD_PROJECT': self.project}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.bed.down()
 
 
 def part_of(env):
@@ -228,6 +252,133 @@ def window(demo, _):
             bed.down()
 
 
+OWED = "print('OWED', pcb.fills.owed())\n"
+TEXT = "import hashlib\nprint('TEXT', hashlib.sha1(pcb.api.get_as_string().encode()).hexdigest(), 'STEPS', len(pcb.api.get_unsaved_changes().changes))"
+CHECKS = """import collections, json
+from kipy.proto.board.board_rules_pb2 import DrcErrorType
+from kipy.proto.common.types.base_types_pb2 import RS_ERROR
+def say(markers):
+    told = collections.Counter()
+    for m in markers:
+        if 'LIB_FOOTPRINT' in DrcErrorType.Name(m.error_type):  # a library that is missing is told at the first footprint from it, and a copy has them in another order
+            m.ClearField('items')
+            m.ClearField('position')
+        told[str(m)] += 1
+    return told
+pcb.fill_first()
+for parity in (False, True):
+    here, (copy, _) = pcb.api.run_drc(test_schematic_parity=parity, report_only=True), pcb.drc(parity)
+    print('ALIKE', say(here) == say(copy), len(here), 'EXCLUDED', sum(m.excluded for m in copy), list((say(here) - say(copy)).items())[:2], list((say(copy) - say(here)).items())[:2])
+from google.protobuf.json_format import MessageToDict
+one = next(m for m in sorted(copy, key=str) if m.items and not m.excluded and m.severity == RS_ERROR)
+print('MARKER', json.dumps({k: v for k, v in MessageToDict(one, preserving_proto_field_name=True).items() if k in ('error_type', 'position', 'items', 'layer')}))
+"""
+
+
+def steps(demo, _):
+    with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, Window(demo, d) as w:
+        env = w.env
+        parts = kc(env, 'py', script="print('PARTS', *[p.ref for p in pcb.parts() if len(p.pads) == 2 and any(q.net == 'GND' for q in p.pads) and not p.item.locked][:4])").split('PARTS ')[1].split()[:4]
+        text = lambda: kc(env, 'py', script=TEXT).split('TEXT ')[1].split()[0]
+        owed = lambda: 'OWED True' in kc(env, 'py', script=OWED)
+        stale = lambda: 'STALE False' not in kc(env, 'py', script=TRUTH)
+        key = lambda k: (w.bed.key(k, 'PCB Editor'), time.sleep(1.5))
+        kc(env, 'refill')
+        before, number = text(), int(kc(env, 'py', script=TEXT).split('STEPS ')[1].split()[0])
+        said = kc(env, 'py', script='\n'.join(MOVE % (p, 0.3) + '\n' + OWED for p in parts[:3]))
+        check('no fill between the blocks of a script', said.count('OWED True') == 3, said)
+        check('but one at its end', not owed() and not stale())
+        after, steps = text(), int(kc(env, 'py', script=TEXT).split('STEPS ')[1].split()[0])
+        check('which is no undo step of its own', after != before and steps == number + 3, f'{number} {steps}')
+        kc(env, 'undo')
+        check('undo of all blocks: the board is as it was', not owed() and text() == before)
+        kc(env, 'redo')
+        check('redo: as after them', not owed() and text() == after)
+        key('ctrl+z')
+        check('undo by the person: it is known that fills are owed', owed())
+        check('and they are made for who asks', not stale() and not owed())
+        key('ctrl+y')
+        check('redo by the person: as after the script', not owed() and text() == after)
+        for _ in range(3):
+            key('ctrl+z')
+        check('undo of all by the person: as it was', not owed() and text() == before)
+        for _ in range(3):
+            key('ctrl+y')
+        check('and redo', not owed() and text() == after)
+        kc(env, 'undo', '--block')
+        check('undo of the last block: filled for the others', not owed() and not stale())
+        kc(env, 'redo')
+        check('and what was undone can be redone', not owed() and text() == after)
+        said = kc(env, 'py', script='\n'.join(MOVE % (p, -0.3) + f'\npcb.routing(pcb.part({p!r}).pads[0].net)\n' + OWED for p in parts[:2]))
+        check('a script that asks what is connected has the zones filled for it', said.count('OWED False') == 2, said)
+        kc(env, 'py', script=MOVE % (parts[0], 0.3) + "\nimport os; os.kill(os.getpid(), 9)", code=-signal.SIGKILL)
+        check('a killed script leaves it known that fills are owed', owed())
+        check('and the next one that asks has them made', not stale() and not owed())
+
+        # The person turns a part between two blocks
+        where = "p = pcb.part(%r)\nprint('AT', p.at, p.angle)" % parts[3]
+        was = kc(env, 'py', script=where).split('AT ')[1].splitlines()[0]
+        p = subprocess.Popen([KC, 'py'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True)
+        p.stdin.write(f"pcb.api.clear_selection(); pcb.api.add_to_selection([pcb.part({parts[3]!r}).item])\n" + MOVE % (parts[0], 0.3) + "\nprint('NOW', flush=True)\nimport time; time.sleep(4)\n" + MOVE % (parts[1], 0.3))
+        p.stdin.close()
+        while 'NOW' not in p.stdout.readline():
+            pass
+        w.bed.key('r', 'PCB Editor')
+        p.wait()
+        now = kc(env, 'py', script=where).split('AT ')[1].splitlines()[0]
+        check("the person's edit between two blocks stays, and all is filled", p.returncode == 0 and now != was and not owed() and not stale(), f'{was} {now}')
+
+        def while_filled_aside(script, do):
+            """Runs a script, and what the person does once the KiCad that fills a copy for it is there"""
+            p = subprocess.Popen([KC, 'py'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, text=True)
+            p.stdin.write(script)
+            p.stdin.close()
+            while p.poll() is None and subprocess.run(['pgrep', '-f', 'kicad-cli api-server'], stdout=subprocess.DEVNULL).returncode:
+                time.sleep(0.05)
+            there = p.poll() is None
+            do()
+            return there, p.wait(), p.stdout.read()
+
+        def drag():
+            w.bed.key('m', 'PCB Editor')
+            for _ in range(40):
+                w.bed.key('Right')
+                time.sleep(0.1)
+            w.bed.key('Return')
+        kc(env, 'refill')
+        was, before = kc(env, 'py', script=where).split('AT ')[1].splitlines()[0], text()
+        kc(env, 'py', script=f"pcb.api.clear_selection(); pcb.api.add_to_selection([pcb.part({parts[3]!r}).item])")
+        there, code, said = while_filled_aside(MOVE % (parts[0], 0.3), drag)
+        now = kc(env, 'py', script=where).split('AT ')[1].splitlines()[0]
+        # Not `stale`: a zone that the part only comes near to KiCad misses after the person's own move, script or not
+        check('the person moves a part while a copy is filled: it stays where they put it, and nothing is owed', there and not code and now != was and not owed(), f'{there} {code} {was} {now} {said}')
+        for _ in range(2):
+            key('ctrl+z')
+        check('and their undo of both brings back what was', not owed() and text() == before)
+
+        said = kc(env, 'py', code=None, script=f'''import kicad_agent.fills; kicad_agent.fills.SHORT = 0
+x, y = pcb.part({parts[0]!r}).at
+with pcb.edit('Keep-out') as e: e.zone(None, 'B.Cu', [(x - 2, y - 2), (x + 2, y - 2), (x + 2, y + 2), (x - 2, y + 2)], keepout='copper')
+''' + OWED)
+        check('a new keep-out area is not filled itself, in a copy either, but the zones round it are', 'cannot be filled' not in said and not owed() and not stale() and text() != before, said)
+        kc(env, 'undo')
+        check('and undone', not owed() and text() == before)
+
+        said = kc(env, 'py', script=CHECKS)
+        check('a check of a copy says what one in the window does', said.count('ALIKE True') == 2, said)
+        marker = said.split('MARKER ')[1].splitlines()[0]
+
+    def accept(project):
+        with open(f'{project}.kicad_pro') as f:
+            pro = json.load(f)
+        pro['board']['design_settings']['drc_exclusions'] = [{'marker': json.loads(marker), 'comment': 'meant so'}]
+        with open(f'{project}.kicad_pro', 'w') as f:
+            json.dump(pro, f)
+    with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, Window(demo, d, accept) as w:
+        said = kc(w.env, 'py', script=CHECKS)
+        check('also of what the person has accepted', said.count('ALIKE True') == 2 and said.count('EXCLUDED 1') == 2, said)
+
+
 # Of a seed the same edits each time: moves, tracks, vias, copper taken up, zones changed, texts
 RANDOM = """
 import random
@@ -256,25 +407,30 @@ for k in range(%d):
 """
 EACH = """from kicad_agent.fills import Fills
 Fills.changes_copper = staticmethod(lambda command: False)  # as KiCad does it by itself
+Fills._beside = lambda self, *what: self.ask(*what)
 """
 
 
-def random_(demo, seeds):
+def random_(demo, seeds, kind=Headless):
     for seed in seeds:
         found = {}
         for way in ('each', 'end'):
-            with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, Headless(demo, d) as h:
+            with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, kind(demo, d) as h:
+                if kind is Window:  # where only what an edit touches is filled, either way, and nothing is proven: so both begin with all filled
+                    kc(h.env, 'refill')
                 script, t = RANDOM % (seed, 12), time.time()
                 said = kc(h.env, 'py', script=EACH * (way == 'each') + script)
                 t = time.time() - t
-                if way == 'each':
+                if kind is Window:
+                    check(f'seed {seed}: nothing owed at the end', 'OWED False' in kc(h.env, 'py', script=OWED))
+                elif way == 'each':
                     kc(h.env, 'refill')
                 else:
                     check(f'seed {seed}: proven at the end', proven(h.env))
                     again = kc(h.env, 'py', script=AGAIN)
                     check(f'seed {seed}: and another fill changes nothing', 'SAME True' in again, again)
                 content = kc(h.env, 'py', script=CONTENT)
-                found[way] = said, json.loads(content.split('CONTENT ')[1].splitlines()[0]), t
+                found[way] = re.sub(r', at [-\d., ]+( \.\.\.)?', '', said), json.loads(content.split('CONTENT ')[1].splitlines()[0]), t
         a, b = found['each'], found['end']
         check(f'seed {seed}: the same said', a[0] == b[0], f'\n{a[0]}\n---\n{b[0]}')
         for n, what in enumerate(('tracks and vias, their nets', 'nets of pads')):
@@ -290,8 +446,8 @@ if __name__ == '__main__':
     p.add_argument('--seeds', default='1:3')
     a = p.parse_args()
     first, _, last = a.seeds.partition(':')
-    for part in a.parts or ['headless', 'window', 'random']:
+    for part in a.parts or ['headless', 'window', 'steps', 'random', 'random-window']:
         print(f'== {part}', flush=True)
-        {'headless': headless, 'window': window, 'random': random_}[part](a.demo, range(int(first), int(last or first) + 1))
+        {'headless': headless, 'window': window, 'steps': steps, 'random': random_, 'random-window': lambda *a: random_(*a, Window)}[part](a.demo, range(int(first), int(last or first) + 1))
     print(f'{len(failed)} wrong' if failed else 'all well')
     sys.exit(bool(failed))

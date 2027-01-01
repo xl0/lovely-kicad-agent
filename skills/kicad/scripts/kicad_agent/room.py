@@ -49,6 +49,46 @@ class Thing:
         self.places = None
 
 
+class Entries:
+    """What is there, in the order it came: [box, its Things or None as long as nobody has asked, item], and by squares of AHEAD mm"""
+
+    def __init__(self):
+        self.all, self.number, self.squares = {}, {}, collections.defaultdict(set)  # by number: an entry; by id() of an entry: its number; {square: numbers}
+
+    def __iter__(self):
+        return iter(self.all.values())
+
+    def append(self, entry):
+        self.number[id(entry)] = k = next(reversed(self.all), -1) + 1
+        self.all[k] = entry
+        for c in squares(entry[0]):
+            self.squares[c].add(k)
+
+    def without(self, items):
+        """Takes out those of the items with these id()"""
+        for k, e in [(k, e) for k, e in self.all.items() if id(e[2]) in items]:
+            del self.all[k], self.number[id(e)]
+            for c in squares(e[0]):
+                self.squares[c].remove(k)
+
+    def move(self, entry, box):
+        k = self.number[id(entry)]
+        for c in squares(entry[0]):
+            self.squares[c].remove(k)
+        entry[:2] = box, None
+        for c in squares(box):
+            self.squares[c].add(k)
+
+    def ordered(self, entries):
+        return sorted({id(e): e for e in entries}.values(), key=lambda e: self.number[id(e)])
+
+    def meeting(self, *boxes):
+        """Those whose boxes meet one of these, in order"""
+        by = lambda box: self.all if (box[2] - box[0]) * (box[3] - box[1]) > len(self.all) * AHEAD ** 2 else {k for c in squares(box) for k in self.squares.get(c, ())}  # all of the board, or without an end
+        found = {k for box in boxes for k in by(box) if meet(self.all[k][0], box)}
+        return [self.all[k] for k in sorted(found)]
+
+
 class New:
     """A track or via to judge, made from kicad-python's object"""
 
@@ -111,6 +151,10 @@ def radius(item):
 
 def meet(a, b):
     return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+
+def squares(box):
+    return itertools.product(range(math.floor(box[0] / AHEAD), math.floor(box[2] / AHEAD) + 1), range(math.floor(box[1] / AHEAD), math.floor(box[3] / AHEAD) + 1))
 
 
 def around(points, r=0):
@@ -236,7 +280,8 @@ class Room:
         self.made = {id(x) for x in made}
         self.footprints, self.flipped, self.other_side = footprints, set(flipped), dict(zip(self.copper, self.copper[::-1]))
         self.own = {id(i): f for f in footprints for i in f.definition.items}
-        self.entries, self.edges, self.known, self.filled = [], [], {}, {}  # an entry: [box, its things or None as long as nobody has asked, item]
+        self.entries, self.edges, self.known, self.filled = Entries(), [], {}, {}
+        self.areas, self.pads_of, self.drawn_of = [], collections.defaultdict(list), collections.defaultdict(list)  # entries: keep-outs and edges; by a part's id its pads, and what else it has on copper
         tracks = [x for x in (*board.get_tracks(), *board.get_vias()) if x.id.value not in gone]
         self.lean = [x for x in tracks if isinstance(x, Via) and x.padstack.proto.unconnected_layer_removal > bt.ULR_KEEP]
         for x in (*tracks, *made):
@@ -266,7 +311,12 @@ class Room:
 
     def _put(self, *args):
         thing = Thing(*args)
-        self.entries.append([around(thing.core, thing.r), [thing], thing.item])
+        entry = [around(thing.core, thing.r), [thing], thing.item]
+        self.entries.append(entry)
+        if is_area(thing):
+            self.areas.append(entry)
+        if f := self.own.get(id(thing.item)):
+            self.drawn_of[f.id.value].append(entry)
 
     def _rule(self, kind, item, net=''):
         return kind, self.rules.group.get(net, 0), self.rules.item.get(item.id.value)
@@ -346,7 +396,8 @@ class Room:
                 (a, b), (c, d) = xy(box.pos), xy(box.pos + box.size)
                 points = [(a, b), (c, b), (c, d), (a, d)] + (outline_of(p, self.copper[0]) if p.id.value in self.twice else [])
                 self.boxes[id(p)] = points
-                self.entries.append([around(self._moved(f, points)), None, p])
+                self.pads_of[f.id.value].append(entry := [around(self._moved(f, points)), None, p])
+                self.entries.append(entry)
 
     def _moved(self, f, points):
         """Points of a pad as KiCad has it, where they are to be"""
@@ -357,7 +408,7 @@ class Room:
 
     def read(self, boxes):
         """Asks KiCad for the outlines of the pads in these boxes that were not asked for yet: at once, as each request takes it up to 20 ms"""
-        entries = [e for e in self.entries if e[1] is None and isinstance(e[2], Pad) and any(meet(e[0], box) for box in boxes)]
+        entries = [e for e in self.entries.meeting(*boxes) if e[1] is None and isinstance(e[2], Pad)]
         pads, shapes = [e[2] for e in entries], [collections.defaultdict(set) for _ in entries]
         asked = collections.defaultdict(list)  # by layer: [(pad, what is found of it, the layers it is the same on)]
         for p, found in zip(pads, shapes):
@@ -391,7 +442,7 @@ class Room:
 
     def near(self, box):
         """The things in the entries whose boxes meet this one"""
-        found = [e for e in self.entries if meet(e[0], box)]
+        found = self.entries.meeting(box)
         if any(e[1] is None and isinstance(e[2], Pad) for e in found):
             self.read([around([box[:2], box[2:]], AHEAD)])
         for e in found:
@@ -464,7 +515,7 @@ class Room:
         return sorted(out.values(), key=lambda h: -h.short)
 
     def _on_pad_of(self, f, net, at):
-        entries = [e for e in self._pads_of(f) if e[2].net and e[2].net.name == net]
+        entries = [e for e in self.pads_of[f.id.value] if e[2].net and e[2].net.name == net]
         self.read([e[0] for e in entries])
         return any(apart([at], t.core)[0] <= t.r + EPSILON for e in entries for t in e[1] if not t.hole)
 
@@ -477,25 +528,27 @@ class Room:
         turned = {i for f in self.footprints if (was := self.was.get(i := f.id.value)) and (f.position != was.position or f.orientation != was.orientation)} | self.flipped | set(placed)
         owner = self.owner
         moved = lambda item: bool(f := owner(item)) and f.id.value in turned
-        edge, area = lambda t: isinstance(t.rule, tuple) and t.rule[0] == EDGE, lambda t: isinstance(t.rule, set) or edge(t)
         wide = lambda box: (box[0] - self.reach, box[1] - self.reach, box[2] + self.reach, box[3] + self.reach)
-        self.read([wide(box) for box, _, item in self.entries if isinstance(item, Pad) and moved(item)])
-        there = [(box, t) for box, things, _ in self.entries for t in things or ()]
-        fresh = [(box, t) for box, t in there if moved(t.item) or area(t) and id(t.item) in self.made]
+        pads = [e for i in turned for e in self.pads_of[i]]
+        ours = [*pads, *(e for i in turned for e in self.drawn_of[i])]
+        self.read([wide(e[0]) for e in ours])
+        held = lambda entries: [(box, t) for box, ts, _ in entries for t in ts or ()]
+        fresh = held(self.entries.ordered([*ours, *(e for e in self.areas if id(e[2]) in self.made)]))
         if not fresh:
             return {}
         new_edge = any(edge(t) for _, t in fresh)
         off = lambda at, item: bool(self.outline) and (new_edge or moved(item) and self.outline.has(xy(self.was.get(owner(item).id.value, owner(item)).position))) and not self.outline.has(at)
-        cells = lambda box: [(i, j) for i in range(math.floor(box[0] / AHEAD), math.floor(box[2] / AHEAD) + 1) for j in range(math.floor(box[1] / AHEAD), math.floor(box[3] / AHEAD) + 1)]
 
         def grid(things):
             out = collections.defaultdict(list)
             for box, t in things:
-                for c in cells(box):
+                for c in squares(box):
                     out[c].append((box, t))
             return out
-        new, all_areas, new_areas = grid(fresh), grid(x for x in there if area(x[1])), grid(x for x in fresh if area(x[1]))
-        by = lambda where, box: list({id(t): t for c in cells(box) for b, t in where.get(c, ()) if meet(b, box)}.values())
+        new, all_areas, new_areas = grid(fresh), grid(held(self.areas)), grid(x for x in fresh if is_area(x[1]))
+        by = lambda where, box: list({id(t): t for c in squares(box) for b, t in where.get(c, ()) if meet(b, box)}.values())
+        # What none of the new is near to is not looked at. A hair more, as a - r < b is not quite a < b + r
+        about = lambda fresh: self.entries if new_edge else self.entries.meeting(*(around([wide(box)[:2], wide(box)[2:]], EPSILON) for box, _ in fresh))
         out = collections.defaultdict(lambda: collections.defaultdict(list))
 
         def judge(what, thing, among, item, beyond=False):
@@ -507,12 +560,13 @@ class Room:
                 if reasons is not None:
                     names = [self.names(x) for x in (item, by_ and by_.item) if x is not None and not (x.id.value in turned if hasattr(x, 'reference_field') else moved(x))]
                     reasons.append(Reason(self.kind(by_) if by_ else 'edge', set().union(*names), f'{cause}: {what} at {number(at[0])},{number(at[1])}'))
-        for box, _, item in self.entries:
+        for box, _, item in about(fresh):
             if isinstance(item, (Track, ArcTrack, Via)) and id(item) not in self.made:
                 among, beyond = by(new, wide(box)), off(line_of(item)[0], item)
                 if among or beyond:
                     judge(called(item), New(item, self.copper), among, item, beyond)
-        pads = [(e, among, beyond) for e in self.entries if isinstance(e[2], Pad) for among in [[t for t in by(all_areas if moved(e[2]) else new_areas, wide(e[0])) if owner(t.item) is not owner(e[2])]]
+        near = self.entries.ordered([*pads, *(e for e in about([x for x in fresh if is_area(x[1])]) if isinstance(e[2], Pad))])
+        pads = [(e, among, beyond) for e in near for among in [[t for t in by(all_areas if moved(e[2]) else new_areas, wide(e[0])) if owner(t.item) is not owner(e[2])]]
                 for beyond in [off(((e[0][0] + e[0][2]) / 2, (e[0][1] + e[0][3]) / 2), e[2])] if among or beyond]
         self.read([e[0] for e, *_ in pads])
         for (_, things, item), among, beyond in pads:
@@ -521,9 +575,9 @@ class Room:
                 if item.proto.fab_property != bt.PFP_CASTELLATED and item.proto.type not in (bt.PT_EDGE_CONNECTOR, bt.PT_NPTH):  # how near a pad may come to the edge the table does not say: as a track
                     judge(t.name, solid(TRACK, t.net, t.layers, t.core, t.r), [x for x in among if edge(x)], item, beyond)
         firm = lambda t: not isinstance(t.item, (Track, ArcTrack, Via)) and isinstance(t.rule, tuple) and not edge(t)  # pads, and what is drawn or written on copper
-        others, done = grid(x for x in there if firm(x[1])), set()
+        done = set()
         for box, m in [x for x in fresh if firm(x[1])]:
-            for t in by(others, wide(box)):
+            for t in [t for _, t in held(self.entries.meeting(wide(box))) if firm(t)]:
                 f = owner(m.item)
                 if owner(t.item) is f or moved(t.item) and (id(t), id(m)) in done or not (m.layers & t.layers or m.hole and t.hole):
                     continue
@@ -533,8 +587,8 @@ class Room:
                     out[cause := f'too near to {reference(f)} where it is now'][t.name].append(found[1])
                     if reasons is not None:
                         reasons.append(Reason('near', self.names(t.item), f'{cause}: {t.name} at {number(found[1][0])},{number(found[1][1])}'))
-        for f, layer, corners in parts if any(isinstance(t.rule, set) and PART in t.rule for _, t in there) else ():
-            if not any(getattr(i, 'layer', None) in (bt.BL_F_CrtYd, bt.BL_B_CrtYd) for i in f.definition.items):  # KiCad goes by that alone
+        for f, layer, corners in parts if any(isinstance(t.rule, set) and PART in t.rule for _, t in held(self.areas)) else ():
+            if f.id.value not in turned and not new_areas or not any(getattr(i, 'layer', None) in (bt.BL_F_CrtYd, bt.BL_B_CrtYd) for i in f.definition.items):  # KiCad goes by that alone
                 continue
             line = corners()
             among = [t for t in by(all_areas if f.id.value in turned else new_areas, around(line)) if not edge(t) and owner(t.item) is not f]
@@ -576,6 +630,24 @@ class Room:
             if s.no_tracks if new.kind == TRACK else s.no_vias:
                 out.append(f'the rules allow {new.net} no {"tracks" if new.kind == TRACK else "vias"} on {bt.BoardLayer.Name(layer)[3:].replace("_", ".")} there')
         return list(dict.fromkeys(out))
+
+    def ever(self, new):
+        """Those of its `limits` that are a matter of its size, not of the place: they hold in every region"""
+        return set(self.limits(new, None)).intersection(*(self.limits(new, p) for p in range(len(self.rules.regions))))
+
+    def holding(self, new):
+        """[(diameter, hole)] nearest to those of a via that breaks a limit wherever it lies, which break none: with its hole, and with its diameter"""
+        sizes = [self.rules.size(self.rules.group.get(new.net, 0), x) for x in new.layers]
+        least = lambda what: max(getattr(s, what).min for s in sizes) / MM
+        hole, ring = max(2 * new.drill, least('via_drill')), least('annular_width')
+        wide = max(2 * new.r, least('via_diameter'))
+        out = []
+        for d, h in dict.fromkeys((round(d, 6), round(h, 6)) for d, h in ((max(wide, hole + 2 * ring), hole), (wide, min(hole, wide - 2 * ring)))):
+            other = new.at(*new.line)
+            other.r, other.drill = d / 2, h / 2
+            if h > 0 and not self.ever(other):
+                out.append((d, h))
+        return out
 
     def unseen(self):
         """The rules about places that nothing here goes by, in words, and those that are kept to everywhere"""
@@ -632,7 +704,7 @@ class Room:
         if lead:
             things += [(lead, lead.line[0], t) for t in self.near(around([point, lead.line[0]], within + lead.r + self.reach))]
         all_places = (None, *range(len(self.rules.regions)))
-        ever = set(self.limits(new, None)).intersection(*(self.limits(new, p) for p in all_places))  # a matter of its size, not of the place
+        ever = self.ever(new)
         banned = {p: not ever.issuperset(self.limits(new, p)) for p in all_places}
         needed = {}
 
@@ -667,14 +739,16 @@ class Room:
     def shift(self, f):
         """A part of those here is elsewhere now, or turned; f: it, maybe read anew. False if more than pads would have to follow: then a new Room is needed"""
         k = next(k for k, p in enumerate(self.footprints) if p.id.value == f.id.value)
-        own = {id(i) for i in self.footprints[k].definition.items if not isinstance(i, Pad)}
-        if any(id(e[2]) in own for e in self.entries):
+        if self.drawn_of[f.id.value]:
             return False
+        for i in self.footprints[k].definition.items:  # an id() may be that of something else before long
+            del self.own[id(i)]
+        self.own.update({id(i): f for i in f.definition.items})
         self.footprints[k] = f
         self.was.setdefault(f.id.value, self.board._item_from_message(f._as_read))
-        for e in self._pads_of(f):
+        for e in self.pads_of[f.id.value]:
             self.part[e[2].id.value] = f
-            e[:2] = around(self._moved(f, self.boxes[id(e[2])])), None
+            self.entries.move(e, around(self._moved(f, self.boxes[id(e[2])])))
         return True
 
     def from_pad(self, m, t):
@@ -694,9 +768,6 @@ class Room:
             return asked(m, t)
         found = [x for x in (asked(t, m), asked(m, t) if t.rule[2] is not None else None) if x is not None]  # a clearance of its own holds, of two the larger
         return max(found, default=None)
-
-    def _pads_of(self, f):
-        return [e for e in self.entries if isinstance(e[2], Pad) and self.part[e[2].id.value].id.value == f.id.value]
 
     @functools.cached_property
     def joined(self):
@@ -777,7 +848,7 @@ class Room:
         if within > NEAR and len(found := self.spots(f, parts, point, within / 2, angles, flips, pads, lead, few, copper, known)) == few and not found[-1].shut:
             return found
         x0, y0 = xy(f.position)
-        mine = self._pads_of(f)
+        mine = self.pads_of[f.id.value]
         self.read([e[0] for e in mine])
         layer, corners = next((l, c()) for p, l, c in parts if p is f)
         x1, y1, x2, y2 = around(corners)
@@ -976,6 +1047,15 @@ class Room:
 
 def called(item):
     return f'via {item.net.name}' if isinstance(item, Via) else f'track {item.net.name} {bt.BoardLayer.Name(item.layer)[3:].replace("_", ".")}'
+
+
+def edge(thing):
+    return isinstance(thing.rule, tuple) and thing.rule[0] == EDGE
+
+
+def is_area(thing):
+    """Whether it is a keep-out or an edge"""
+    return isinstance(thing.rule, set) or edge(thing)
 
 
 def reference(footprint):

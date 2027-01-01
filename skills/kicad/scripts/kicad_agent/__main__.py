@@ -153,6 +153,11 @@ command('widen', 'plan wider tracks: they slide apart where there is room, then 
         ('--also', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets or net classes that would be left out, as pairs and those for an impedance are, but may change'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
+command('exits', 'plan tracks that leave their pads over the end, not through the gap to the pad beside: only where one of another net is near. A plan like those of `route`; only --apply changes the open board',
+        ('nets', {'nargs': '*', 'help': "U3 'SPI_*': parts or nets; default: all"}),
+        ('--leave', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets that stay as they are'}),
+        ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
+        ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
 command('place', 'plan places for parts: roles from the netlist, routed as a proof, a picture. Only --apply changes the open board',
         ('parts', {'nargs': '*', 'help': "'C*' R7 U2"}), ('--at', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'the parts that belong to these, by the netlist: U3'}),
         ('--new', {**FLAG, 'help': 'those that lie beside the board, as after `kc sync`'}),
@@ -386,6 +391,13 @@ def run(a):
             return 0 if apply(s, a.apply, a.anyway) else 1
         a.line = sys.argv[1:]
         print('\n'.join(widen.plan(s, a)))
+    elif a.command == 'exits':
+        from . import exits
+        if a.apply:
+            from .apply import apply
+            return 0 if apply(s, a.apply, a.anyway) else 1
+        a.line = sys.argv[1:]
+        print('\n'.join(exits.plan(s, a)))
     elif a.command == 'steer':
         print('\n'.join(steer.steer(s, a.words, a.plan)))
     elif a.command == 'place':

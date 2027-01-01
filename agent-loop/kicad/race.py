@@ -4,7 +4,8 @@ import random
 import time
 
 # A dangling pointer is to end KiCad here, not to pass
-os.environ |= {'GLIBC_TUNABLES': 'glibc.malloc.check=3:glibc.malloc.perturb=165', 'LD_PRELOAD': 'libc_malloc_debug.so.0'}
+if 'ASAN_OPTIONS' not in os.environ:  # it has a malloc of its own, and does not start with another
+    os.environ |= {'GLIBC_TUNABLES': 'glibc.malloc.check=3:glibc.malloc.perturb=165', 'LD_PRELOAD': 'libc_malloc_debug.so.0'}
 
 from support import ApiError, ok, part, refused, same  # first: it finds kipy
 

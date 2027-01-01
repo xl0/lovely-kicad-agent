@@ -25,6 +25,13 @@ A KiCad **with a window** hangs at the start if it can't write its settings and 
 read-only. Start it, and the agent's `kc`, with folders of their own: `KICAD_CONFIG_HOME` and `KICAD_DOCUMENTS_HOME`, in the project's `.local/` for example. Without a window
 `kc` sees to that itself.
 
+## A KiCad that waits
+
+"Waits: the dialog 'Recover Unsaved Changes' is open in KiCad": it stands at a question, mostly while it starts. Nothing goes on in that project until the person has
+answered; other projects go on. Tell them the title and what it says (`kc` prints it: for this one each file that differs, by how many lines, and whether the file or the
+unsaved version is the newer). Which to take is theirs to say. Then the same command again. `kc status` tells of such a KiCad, and of one that does not answer at all, by its
+process number.
+
 ## Libraries
 
 `kc start` without a window uses the person's library tables. If their KiCad never made any, it gives its own KiCad the stock
