@@ -59,12 +59,12 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
-- [ ] API: the title block is that of the sheet on the screen, not the root's; saving a copy of the board writes the person's .kicad_pro
+- [ ] API: the title block is that of the sheet on the screen, not the root's
+- [ ] After the undo of a fill, rings of vias are missing in Gerbers until the next fill, on boards with unused rings removed
 - [ ] Tests that go by the clock fail now and then: `place hold` (5 parts far from their pins, 4 allowed), `route demos` (a detour of 68 mm, 60 allowed), `place steps` (a menu is open)
-- [ ] The person's window beside an agent (`agent-loop/speed/lag.py`): 0.9 s at most on a large board but for `kc sync`, 2.7 s (the netlist, the libraries). Putting a fill back takes
-      0.45 to 0.9 s, half of it for connections of zones that did not change
-- [ ] With KiCad late: a symbol moved with `m` and a click lands 5 mm off at times, and Return during a drag begins another move
-- [ ] Undo: `max_undo_items` has no effect, as two classes hold it each for itself
+- [ ] The person's window beside an agent (`agent-loop/speed/lag.py`): about 1 s at most on a large board. What is left is drawing it anew and rebuilding all connections
+- [ ] A fill gives a loose track at a free via another net, silently and beyond undo
+- [ ] With KiCad late: Return during a drag begins another move; a key right after a move of the pointer counts where the pointer was before
 - [ ] `pcb.first`: what is left of its time is `Room.upset`, which goes through all entries for each place; parts with keep-outs or copper drawings of their own still read it anew
 - [ ] `kr read` finds a net joined by mistake with a neighbour in nine cases of ten, with one far off in one of three to five: nodes of passives only, inputs and plugs on a supply
       are what it misses. `kb check --live` asks ten numbers at most: all of them before an order (user to decide)
@@ -93,8 +93,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] `kc place --measure`: two parts that stand badly together, as only one is moved at a time; parts whose places depend on each other without a net that says so
 - [ ] Small: tables that `kr pins` can't read; loss of a board with the way back through ground for thermal models; rows of labels on silkscreen
 - [ ] DRC: an `uncoupled` rule that holds in an area only should couple a track inside with its partner outside
-- [ ] `SaveCopyOfDocument` raises the board's revision, and `overwrite` leaves an old project and rules file beside the copy
-      (worked around in `apply.py`; not in the version of 31 Dec either)
+- [ ] `SaveCopyOfDocument` raises the board's revision
 - [ ] API: a request to delete a rule check's markers; after `kc drc --show`/`kc erc --show` with findings `kc look` can only plot
 - [ ] Clicks count where they were made, also when KiCad is late, and edits wait for the person's hand. To do: a click whose
       release KiCad gets to after the next press is lost; touchpads and Wayland were not tried

@@ -276,6 +276,58 @@ def undo_fills_dropped(project):
         same('closed with both lists filled and opened again: as it was', states[4], contents(w.client(100000).get_board()))
 
 
+def undo_limit(project):
+    """`max_undo_items` 3: of seven steps the oldest four go, one by one, with the parts they deleted and their images of zones, whose fills others share. The last
+    three are undone and done again as they were. Under heap checks. The setting is there when the editor opens again; the schematic's steps are counted, too"""
+    import race  # noqa: F401  for the heap checks
+    from changes import contents
+    from kipy.geometry import Vector2
+    from windows import PCB, SCH, window
+    LIMIT = {'system': {'max_undo_items': 3}}
+    with window(project, PCB, SCH, pcbnew=LIMIT, eeschema=LIMIT) as w:
+        k = w.client(100000)
+        b, s = k.get_board(), k.get_schematic()
+        b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+        poured = {z.net.name for z in b.get_zones() if not z.is_rule_area()}
+        parts = sorted((f for f in b.get_footprints() if any(p.net.name in poured for p in f.definition.pads)), key=lambda f: (len(f.definition.pads) != 2, f.id.value))
+
+        def steps(document):
+            return len(document.get_unsaved_changes().changes)
+
+        def moved(k):
+            f = b.get_items_by_id(parts[0].id)[0]
+            f.position = Vector2.from_xy(f.position.x + 300000, f.position.y + 100000)
+            return [b.update_command([f])] + [b.remove_command([parts[k].id])] * (k > 0)
+
+        def text(k):
+            t = sorted(s.get_text(), key=lambda t: t.id.value)[0]
+            t.position = Vector2.from_xy(t.position.x + 1270000, t.position.y)
+            return [s.update_command([t])]
+
+        for document, title, edit, more in (b, 'PCB Editor', moved, {'refill_zones': True}), (s, 'Schematic Editor', text, {}):
+            states = [contents(document)]
+            for n in range(7):
+                document.apply_edits(edit(n), 'x', **more)
+                states.append(contents(document))
+            ok(f'{title}: seven edits, three steps are kept', steps(document) == 3, steps(document))
+            for turn, wanted in ('undone', states[4]), ('done again', states[7]), ('undone', states[4]):
+                for _ in range(5):
+                    w.undo(title, redo=turn == 'done again')
+                same(f'  {turn} as far as it goes: three steps', wanted, contents(document))
+            document.apply_edits(edit(7), 'x', **more)
+            document.apply_edits(edit(8), 'x', **more)
+            w.undo(title)
+            w.undo(title)
+            same('  two more edits, undone', states[4], contents(document))
+            document.save()
+        k.close_editor(PCB)
+        k.open_editor(PCB)
+        w.wait(lambda: any('PCB Editor' in t for t in w.titles()), 'the editor again', 60)
+        b = w.client(100000).get_board()
+        made = [b.apply_edits(moved(n), 'x', refill_zones=True).changed for n in range(4, 9)]  # the parts before are gone
+        ok('closed and opened again: of five edits as many', all(made) and steps(b) == 3, f'{made}, {steps(b)}')
+
+
 def libraries_window(project):
     """With a window, which has loaded the libraries itself: listing the names keeps no second copy, a change on disk is seen"""
     from windows import PCB, SCH, window

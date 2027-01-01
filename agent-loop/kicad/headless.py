@@ -1,6 +1,7 @@
 """Checks of a KiCad without a window. Each takes the path of a project (.kicad_pro) and picks its parts by their shape."""
 import copy
 import glob
+import json
 import os
 import re
 import shutil
@@ -1350,6 +1351,42 @@ def new_project(project):
         ok('  all closed: the board opens', len(k.get_board().get_footprints()) > 0)
 
 
+def copy_apart(document, path, scratch):
+    """A copy with its project, while the project's settings are changed and not saved: it has them as they are in memory, a second one over it too. No file of the
+    project is touched, and the settings are still there to be saved"""
+    directory, kind = os.path.split(path)[0], path.rsplit('.', 1)[1]
+    target, pro = f'{scratch}/apart.{kind}', glob.glob(f'{directory}/*.kicad_pro')[0]
+    settings = document.get_project()
+
+    def files():
+        return {f: (read(f), os.stat(f).st_mtime_ns, os.stat(f).st_ino) for d, _, names in os.walk(directory) for f in (f'{d}/{n}' for n in names)}
+
+    def clearance(path):
+        return next(c['clearance'] for c in json.loads(read(path))['net_settings']['classes'] if c['name'] == 'Default')
+
+    document.save()
+    was = clearance(pro)
+    for n, more in enumerate((0.05, 0.07), 1):
+        c = next(c for c in settings.get_net_classes() if c.name == 'Default')
+        c.clearance = round((was + more) * MM)
+        settings.set_net_classes([c])
+        variables = settings.get_text_variables()
+        variables['COPIED'] = f'{kind} {n}'
+        settings.set_text_variables(variables)
+        before = files()
+        command = commands.SaveCopyOfDocument(path=target, options=commands.SaveOptions(overwrite=True, include_project=True))
+        command.document.CopyFrom(document.document)
+        document.client.send(command, Empty)
+        after = files()
+        ok(f'{kind}, copy {n} with a net class changed and not saved: no file of the project is touched', before == after, [f for f in before.keys() | after if before.get(f) != after.get(f)])
+        copied = clearance(f'{scratch}/apart.kicad_pro')
+        ok('  the copy has the class as it is in memory', abs(copied - was - more) < 1e-6, f'{was} on disk, {was + more} in memory, {copied} in the copy')
+    document.save()
+    ok('  saved then: the project has it', abs(clearance(pro) - was - more) < 1e-6, f'{clearance(pro)}, not {was + more}')
+    variable = json.loads(read(pro))['text_variables'].get('COPIED')
+    ok('  and the text variable', variable == f'{kind} {n}', variable)
+
+
 def copies(project):
     """A copy saved elsewhere: whole, and the open document stays the one it was"""
     for kind in ('board', 'schematic'):
@@ -1371,3 +1408,4 @@ def copies(project):
             ok('  no other file next to it', set(os.listdir(h.dir)) == files, set(os.listdir(h.dir)) - files)
             document.save()
             same('  the copy is what a save writes', read(path), read(target))
+            copy_apart(document, path, h.scratch)

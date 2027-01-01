@@ -67,8 +67,8 @@ class Window(bed.Bed):
         self.wait(lambda: not any(title in t for t in self.titles()), f'{title} to close', 15)
 
 
-def window(project, *open_first, pcbnew=None, keys=''):
-    """`pcbnew`: settings of the board editor, as in its pcbnew.json. `keys`: more lines of user.hotkeys"""
+def window(project, *open_first, keys='', **settings):
+    """`pcbnew`, `eeschema`: settings of that editor, as in its .json. `keys`: more lines of user.hotkeys"""
     plain = bed.settings
 
     def with_keys(directory, version, *more):
@@ -77,9 +77,9 @@ def window(project, *open_first, pcbnew=None, keys=''):
             f.write('common.Control.pageSettings\tCtrl+Alt+P\npcbnew.EditorControl.boardSetup\tCtrl+Alt+B\n'
                     'common.Control.revert\tCtrl+Alt+R\ncommon.Control.zoomFitSelection\tCtrl+Alt+Z\n'
                     'pcbnew.EditorControl.showEeschema\tCtrl+Alt+S\neeschema.EditorControl.showPcbNew\tCtrl+Alt+B\n' + keys)
-        if pcbnew:
-            with open(f'{directory}/{version}/pcbnew.json', 'w') as f:
-                json.dump(pcbnew, f)
+        for name, values in settings.items():
+            with open(f'{directory}/{version}/{name}.json', 'w') as f:
+                json.dump(values, f)
 
     bed.settings = with_keys
     bed.BEDS = os.environ.get('KICAD_BEDS') or f'{tempfile.gettempdir()}/kicad-check-beds'
@@ -128,6 +128,24 @@ def undone(w, title, document, changes):
         same('  done again', after, contents(document))
         w.undo(title)
         same('  and undone', base, contents(document))
+
+
+def copies(project):
+    """A copy saved through the API leaves the person's project alone, see headless.copy_apart"""
+    from headless import copy_apart
+    with window(project, PCB, SCH) as w, tempfile.TemporaryDirectory() as scratch:
+        k = w.client(100000)
+        for document, kind in (k.get_board(), 'pcb'), (k.get_schematic(), 'sch'):
+            copy_apart(document, w.project.removesuffix('pro') + kind, scratch)
+        board, local = k.get_board(), w.project.removesuffix('pro') + 'prl'
+        active = lambda: json.loads(read(local))['board']['active_layer']
+        was = active()
+        other = next(l for l in (bt.BL_F_SilkS, bt.BL_B_SilkS) if l != board.get_active_layer())
+        board.set_active_layer(other)
+        board.save_as(f'{scratch}/layer.kicad_pcb')
+        ok('another layer is active: a copy does not write that to the project', active() == was, f'{was}, {active()}')
+        board.save()
+        ok('  a save of the board does', active() != was, f'{was}, {active()}')
 
 
 def undo_board(project):

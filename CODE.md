@@ -138,6 +138,9 @@
   over `SHORT` last time is made in a copy, in a KiCad without a window, and only the polygons come back (`RefillZones.filled`): KiCad takes them for zones that were not
   marked again since (`marks`), works out what hangs on them (flashing of vias and pads, connections) and adds them to the last undo step, whoever made that; after an undo to
   no step, as what can be redone is to stay. The third try, if the person changes the same zones all the time, is made in the window. A new zone waits without a fill, too.
+  Putting a fill back takes 0.3 s on a board of 800 parts, a third each for the fills, for all connections anew and for drawing. Tried and dropped: to update only the
+  connections of these zones. It gains 0.03 to 0.08 s, and loose tracks at a free via get another net than by KiCad's full rebuild, which goes by the order of items.
+  The copies (`SaveCopyOfDocument`) get the project's settings as they are in memory, saved or not; the files of the person's project are left alone.
   On a board with teardrops, which are zones, KiCad fills at once. How long a window stands still: `agent-loop/speed/lag.py`.
   `sheets.py` (`e.new_sheet`, `e.to_sheet`, `e.sheet_pins`): works on each sheet as the block is to leave it (`Drawn`) and sends the difference at the end, all
   sheets in one `ApplyEdits`. An item goes to another sheet by a delete there and a create here with its id. Wires to what stays are cut at the point nearer to either
@@ -181,6 +184,8 @@
   `Room.entries` are found by squares of 5 mm (`Entries`); `Room.upset` looks only round what is new, but at all for a new edge.
   Sizes of vias that break a limit wherever they lie (`Room.ever`) are refused at the end of the block (`_sizes_hold`), if they are the class's or for many at once; which other to take is said, not taken.
   Overlaps of parts go by the convex hull of a courtyard's corners (`Footprint.hull`, `board.crossing`), the upright box first.
+  `kc sync` asks for the footprints of each library first (`Board.in_library`): KiCad loads a library for that, and would load all of them within the update,
+  while the person's window stands still.
   `kc sync` counts what KiCad reports of new parts and of sheet metadata, unless `--verbose` (`Board.sync`).
   A real sync runs a dry one first and changes nothing if footprints would be deleted and added anew, same reference and footprint
   (their link to the symbols is lost; `--by-reference` keeps them), or added beside one marked 'not in schematic', unless `--anew`.

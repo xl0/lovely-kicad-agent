@@ -19,6 +19,7 @@ import signal
 import sys
 import threading
 import time
+import types
 import uuid
 
 if __name__ == '__main__':
@@ -32,16 +33,17 @@ if __name__ == '__main__':
     if arguments.build:
         os.environ['KICAD_AGENT_PREFIX'] = os.path.abspath(arguments.build)
 
-from support import REPO, ApiError, bed, note, ok, part, same  # first: it finds kipy
+from support import REPO, ApiError, bed, note, ok, own_library, part, same  # first: it finds kipy
 
 from PIL import Image
 from Xlib import XK, X
 from Xlib.ext import xtest
 
 from changes import MM, contents
-from windows import PCB, SCH, window
+from windows import PCB, SCH, SYMBOL, window
 from kipy.common_types import Commit
 from kipy.geometry import Vector2
+from kipy.proto.common.types import DocumentType
 from kipy.proto.common.types.base_types_pb2 import KIID
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 
@@ -627,6 +629,7 @@ LATE = {
         'two crosses': (SDRAW + 'placeNoConnect', ('click', 0), ('click', 4), ('go', 5)),
         'a wire': (WIRE + 'drawWires', ('click', 0), ('double', 1), ('go', 4)),
         'a wire, then Escape': (WIRE + 'drawWires', ('click', 0), ('double', 1), ('key', 'Escape'), ('go', 4)),
+        'a wire, ended with End': (WIRE + 'drawWires', ('click', 0), ('click', 1), ('key', 'End'), ('go', 4)),
     }}
 
 
@@ -672,7 +675,21 @@ def late(project, title, only=(), **inputs):
             agent.join()
             ok('  the edit goes in, or is told what is begun', answer[0] == 'yes' or 'begun' in answer[0], answer)
 
-        ways = {'': lambda: does(0.35), ', KiCad stands': while_it_stands, ', KiCad stands until the last press': until_the_last_press,
+        def and_rests():
+            """The pointer comes in over other places while KiCad stands, clicks, and stays"""
+            hand.pause = 0.35
+            for what, detail in steps:
+                if what == 'key':
+                    hand.key(detail)
+                elif what != 'go':
+                    x, y = places[detail]
+                    hand.go(x + 30, y + 20)
+                    with stands(w):
+                        hand.go(x, y, wait=0.05)
+                        hand.click(times=2 if what == 'double' else 1)
+                    time.sleep(0.4)
+
+        ways = {'': lambda: does(0.35), ', KiCad stands': while_it_stands, ', KiCad stands and the pointer rests': and_rests, ', KiCad stands until the last press': until_the_last_press,
                 ', KiCad stands and an edit comes': with_an_edit,
                 ', an edit comes while the button is down': lambda: does(0.35, lambda: said(p.edit))}
         for name, (action, *steps) in LATE[title].items():
@@ -711,7 +728,6 @@ def taken_back(p, name, base):
 
 def quick(project, title, only=(), slow=False, often=None, **inputs):
     """What the person's quick hands do while KiCad is at work on what they did just before: no stop, and no agent. `slow`: other scenes, see slow()"""
-    MOST = 1.3  # mm that something may be off: a step of the grid, not the distance at which a part is taken hold of
     with editor(project, title, **inputs) as w:
         p = person(w, title)
         hand = Hand(p, 0)
@@ -783,6 +799,33 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
             boxes.append(sorted(str(i.id) for i in p.d.get_selection()))
             return boxes[-1] == boxes[0] and boxes[0], [len(b) for b in boxes]
 
+        def moved_by(gap, *then):
+            def do():
+                hand.key('m')
+                time.sleep(gap)
+                for step in then:
+                    step()
+            return do
+
+        def moves(while_slow=None):
+            """It stays where it is until the person moves it: by nothing, or a step of the grid. On a board, where a part off the grid is put on it, as at leisure"""
+            for name, steps, *then in ('a click', 0, hand.click), ('an arrow and Return', 1, lambda: hand.key('Right'), lambda: time.sleep(0.6), lambda: hand.key('Return')), \
+                    ('two arrows and Return', 1 - 1j, lambda: hand.key('Right'), lambda: hand.key('Up'), lambda: time.sleep(0.6), lambda: hand.key('Return')):
+                leisure = [] if title == BOARD else [1.27 * steps]
+
+                def as_at_leisure():
+                    leisure.append(went())
+                    return leisure[-1] is not None and abs(leisure[-1] - leisure[0]) < 0.01 and abs(leisure[0]) < 6, leisure
+
+                for gap in 1.5, 0, 0.1, 0.2, 0.4:
+                    do = moved_by(gap, *then)
+                    if while_slow and gap < 1:
+                        scene(f'move, and {name} {gap} s later while KiCad is slow', over, while_slow(do), as_at_leisure, 1)
+                    else:
+                        scene(f'move, and {name} {gap} s later', over, do, as_at_leisure, 1)
+            scene('move, the pointer goes on and a click', over, moved_by(1.5, lambda: hand.by(150, -100), lambda: time.sleep(0.4), hand.click),
+                  lambda: ((d := went()) is not None and d.real > 10 and d.imag < -5, d), 1)
+
         small = (0.02, 0.05, 0.1, *(i / 20 for i in range(4, 21)))
 
         if slow:
@@ -827,26 +870,10 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
             for name, way in ('at leisure', lambda do: do), ('while KiCad is slow', while_slow), ('while KiCad stands', while_it_stands):
                 scene(f'a drag {name}', over, way(by_hand), all_the_way)
                 scene(f'a box {name}', around, way(box(small, 0.03)), selected)
+            moves(while_slow)
             return
 
-        def moved_by(gap, *then):
-            def do():
-                hand.key('m')
-                time.sleep(gap)
-                for step in then:
-                    step()
-            return do
-
-        # Taken hold of beside its middle, a part may snap to one of its pins: what comes of it at leisure is right
-        for name, *then in ('a click', hand.click), ('an arrow and Return', lambda: hand.key('Right'), lambda: time.sleep(0.6), lambda: hand.key('Return')):
-            leisure = []
-
-            def as_at_leisure():
-                leisure.append(went())
-                return leisure[-1] is not None and abs(leisure[-1] - leisure[0]) <= MOST and abs(leisure[0]) < 6, leisure
-
-            for gap in 1.5, 0, 0.1, 0.2, 0.4:
-                scene(f'move, and {name} {gap} s later', over, moved_by(gap, *then), as_at_leisure, 1 if gap > 1 else 2)
+        moves()
 
         def dragged_then(pause, *then):
             def do():
@@ -1008,6 +1035,45 @@ def waits(project, title, only=()):
         release.start()
         ok('it waits for the button to come up', 0.3 < (t := timed(p.edit)) < 0.9, t)
         release.join()
+
+
+def symbol_editor(project):
+    """A pin of a symbol in its editor, moved by key: a click leaves it where it is, and arrow keys with Return at once count in full"""
+    with window(project, SCH) as w:
+        k = w.client(60000)
+        library, _ = own_library(os.path.dirname(w.project))
+        k.wait_for_libraries()
+        k.open_editor(SYMBOL)
+        k.open_library_item(library, 'LED', DocumentType.DOCTYPE_SYMBOL)
+        time.sleep(1.5)
+        d, title, hand = k.get_symbol(), 'Symbol Editor', Hand(types.SimpleNamespace(w=w), 0)
+        w.focus(title)
+        pins = lambda: {i.id.value: complex(i.position.x, i.position.y) / MM for i in d.get_items(types=[KiCadObjectType.KOT_SCH_PIN])}
+        (pin, at), *_ = (base := pins()).items()
+        left, top, right, bottom = 293, 113, 1244, 652  # its canvas, in a new window
+        area = d.get_view().visible_area
+        x, y = (round(a + (c * MM - b) * (right - left) / area.size.x_nm) for a, b, c in ((left, area.position.x_nm, at.real), (top, area.position.y_nm, at.imag)))
+        for name, wanted, *keys in ('a click', 0), ('an arrow and Return', 1.27, 'Right', 'Return'), ('two arrows and Return', 1.27 - 1.27j, 'Right', 'Up', 'Return'):
+            for beside in ((0, 0), (5, 3), (-7, 4)) * (1 if len(keys) < 3 else 4):  # a step was lost in one of four, on a quick host in none
+                hand.go(left + 30, bottom - 30)
+                hand.click()
+                hand.key('Escape')
+                time.sleep(0.4)
+                hand.go(x + beside[0], y + beside[1])
+                time.sleep(0.4)
+                hand.key('m')
+                time.sleep(0.8)
+                for key in keys:
+                    hand.key(key)
+                if not keys:
+                    hand.click()
+                time.sleep(0.8)
+                went = pins()[pin] - at
+                ok(f'move, and {name}, the pointer {beside} beside the pin', abs(went - wanted) < 0.01, went)
+                for _ in range(3):
+                    if pins() != base:
+                        w.key('ctrl+z', title)
+                        time.sleep(0.5)
 
 
 def late_without_warp(project, title):

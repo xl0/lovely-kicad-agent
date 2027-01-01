@@ -517,23 +517,30 @@ class Board(Setup, Document):
             self.left_markers(bool(markers))
         return markers, told
 
-    def differing(self):
+    def in_library(self, parts):
+        """{'library:name': the library's footprint} of these parts, if there is one"""
+        names, found = {}, {}
+        for library, _, name in {p.lib.partition(':') for p in parts}:
+            names.setdefault(library, []).append(name)
+        for library in names:  # a request for each: KiCad reads all files of a library anew for it, and the person's window stands still meanwhile
+            command = GetItemsFromLibrary(type=LibraryType.LT_FOOTPRINT, document=self.api.document)
+            for name in names[library]:
+                command.item_ids.add(library_nickname=library, entry_name=name)
+            with contextlib.suppress(ApiError):  # it has none of them: `sync` says
+                found |= {f'{library}:{i.id.name}': i for i in map(unwrap, self.session.client._client.send(command, GetItemsResponse).items)}
+        return found
+
+    def differing(self, known=()):
         """References of the parts whose footprint is not the library's any more: other pads (number, sizes, drill, and where, on the front),
-        3D models, or number of shapes. KiCad's `lib_footprint_mismatch` of `kc drc` says it exactly, but only after a whole check."""
+        3D models, or number of shapes. KiCad's `lib_footprint_mismatch` of `kc drc` says it exactly, but only after a whole check. known: what `in_library` has given just now"""
         def key(footprint, front):
             items, models = footprint.items, footprint.models
             pads = sorted((p.number, tuple(sorted((round(mm(l.size)[0], 3), round(mm(l.size)[1], 3)) for l in p.padstack.copper_layers)),
                            tuple(round(v, 3) for v in mm(p.padstack.drill.diameter)), PadType.Name(p.pad_type), *([tuple(round(v, 3) for v in mm(p.position))] if front else []))
                           for p in items if isinstance(p, Pad))
             return pads, sum(isinstance(i, BoardShape) for i in items), sorted((m.filename, str(m.offset), str(m.scale), str(m.rotation)) for m in models)
-        found, parts, command = [], self.parts(), GetItemsFromLibrary(type=LibraryType.LT_FOOTPRINT, document=self.api.document)
-        for library, _, name in {p.lib.partition(':') for p in parts}:
-            command.item_ids.add(library_nickname=library, entry_name=name)
-        try:  # all at once: KiCad reads the library's files for each request
-            items = [unwrap(i) for i in self.session.client._client.send(command, GetItemsResponse).items]
-        except ApiError:  # it has none of them: `sync` says
-            return []
-        library = {f'{i.id.library}:{i.id.name}': i for i in items}
+        found, parts = [], self.parts()
+        library = dict(known) | self.in_library([p for p in parts if p.lib not in known])
         for p in parts:
             front = p.side == 'front'
             if p.lib in library and key(p.item.definition, front) != key(library[p.lib], front):

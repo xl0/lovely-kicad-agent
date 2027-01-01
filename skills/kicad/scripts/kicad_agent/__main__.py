@@ -355,9 +355,10 @@ def run(a):
     elif a.command == 'refill':
         print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
+        library = s.pcb.in_library(s.pcb.parts())  # before: KiCad then has the libraries, and need not load all of them within the update
         changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose, a.anew, a.keep)
         print('\n'.join(changes) or 'the board has it all already')
-        if stale := s.pcb.differing():
+        if stale := s.pcb.differing(library):
             print(f'their footprints differ from the library now, which this leaves as they are: {facts.names(stale)}. `kc update --footprints` tells how')
         if new:
             print(f'new on the board, to be placed: {" ".join(new)}')

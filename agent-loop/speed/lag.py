@@ -43,6 +43,7 @@ STEPS = {
     'drc': [['drc']],
     'edit-drc': [['py', MOVE], ['drc']],
     'sync': [['sync', '--dry']],
+    'update': [['py', "with sch.edit('Text') as e: e.set(REFS[0], lag='@1')"], ['sync']],
     'route': [['route', 'NET0']],
     'widen': [['widen', 'NET0']],
     'place': [['place', 'REFS0']],

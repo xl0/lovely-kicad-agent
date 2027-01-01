@@ -98,6 +98,7 @@ failed, and opens no window on your display.
 - `windows.py`: in beds. Several edits as one undo step; reads and writes under a dialog; requests during a DRC; OpenGL in
   use; editors, those of the libraries too, opened, closed and closed by force with edits in them; a footprint the editor
   holds unsaved changes to is not saved over; a new sheet on a new file, undone and redone by the person.
+  `window-copies`, and `copies` without a window: a copy leaves the files of the project as they were, to the time stamp.
 - `memory.py` (checks `library-memory`, `window-library-memory`): what the footprint libraries cost, counted per footprint in the
   tables: updates of the board without a window load only the libraries they name, and there is never a second copy. And a library
   that another program changes is still read again.
@@ -115,9 +116,11 @@ failed, and opens no window on your display.
   mouse and keys, in two states: on, with nothing begun (edits go in, the tool stays on), and begun (edits are refused with the
   tool's name and the way out, reads go in). `drawn`: what is drawn after an edit under the tool is what it would have been.
   `late`: KiCad's process is stopped while the person clicks and goes on, with and without an edit, or goes on while the
-  button is down again: clicks must land where they were made.
+  button is down again, or while the pointer comes to the place and rests there: clicks must land where they were made.
   `quick`: quick hands on a KiCad that is at work, such as a click just after `m`, or Escape in a drag: as at leisure.
-  `slow`: drags, boxes and clicks while KiCad gets a quarter of its time (stopped 60 of every 80 ms) or stands: they count in full. No loaded
+  `symbol-editor`: a pin moved by quick keys; a lost step shows on a desktop rather than on the build host.
+  What a move ends in is judged by where the part belongs, not by what came of it at leisure: a fault that is always there passes that.
+  `slow`: drags, boxes, moves by key and clicks while KiCad gets a quarter of its time (stopped 60 of every 80 ms) or stands: they count in full. No loaded
   machine needed; `--times 10` for how often of 10. `waits`: an edit
   lets the person's hand go first. `box`: what is begun while a selection box is open. `chance`: random order under heap checks. `busy.py --check table --build dist/X` only prints what KiCad answers. A new tool: a row in `TOOLS`.
 - `race.py`: a person and a client at work on the same board, in beds and under heap checks: a commit that is to end while
@@ -269,7 +272,7 @@ or lay tracks with and without a fill, fill, save, checks, pictures, sync, undo:
 call stacks (`files/heapprof.c`, preloaded). Growth of the resident size alone is freed memory that malloc keeps.
 `--pings`: another client asks all the time, and the line says how long the answers took. Where KiCad calls `malloc_trim` the line says how often, how long, and how long
 the main thread waited for memory meanwhile; `HEAP_NO_TRIM=1` leaves it out, to see what it is worth.
-On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills` and `window-undo-fills-dropped` hold what was mended.
+On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills`, `window-undo-fills-dropped` and `window-undo-limit` (`max_undo_items`) hold what was mended.
 Whisper-cam's array (14 MB, 790 parts), window, stock libraries: 4.2 GB when opened, of which 1.4 GB are the stock footprints and 1.0 GB the symbols; without a window 0.5 GB.
 
 ## After a merge of KiCad branches
