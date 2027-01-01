@@ -302,7 +302,7 @@ def set_up(board, parts, was, places, there, most, nets, poured, bare, base):
     put(api, places, parts)
     for _ in range(3):
         refill(api)
-        wrong, paste = fresh_errors(judged(board), base, ours), in_paste(board, moves)
+        wrong, paste = fresh_errors(judged(board, True), base, ours), in_paste(board, moves)
         lies = ({i.value for m in wrong if m.error_type not in SILK for i in m.items} | {i for i, _ in paste}) & (most - gone)
         if not lies:
             break
@@ -445,16 +445,18 @@ def weighed(lines):
 
 
 def fresh_errors(now, base, ours):
-    """KiCad's error markers in `now` that are not in `base`, both as of `judged`, and that places can cause; of the silkscreen the warnings too. What a part had before counts as the same
-    wherever it stands now. Of a kind that fills its list only those count that name `ours`, the ids of what moves"""
+    """KiCad's error markers in `now` that are not in `base`, both as of `judged` with the accepted ones, and that places can cause; of the silkscreen the warnings too.
+    What a part had before, accepted or not, counts as the same wherever it stands now. Of a kind that fills its list only those count that name `ours`, the ids of what moves"""
     had, lists, out = collections.Counter(), (collections.Counter(), collections.Counter()), []
     for k, ms in base.items():
         had[k[0], k[2]] += len(ms)
     for of, count in zip((base, now), lists):
         for k, ms in of.items():
             count[k[0]] += len(ms)
-    for k, ms in now.items():
-        if (k[1] == RuleSeverity.RS_ERROR or k[0] in SILK and k[1] == RuleSeverity.RS_WARNING) and k[0] in BY_PLACE and (max(x[k[0]] for x in lists) < LISTED or ours & set(k[2])):
+    for k, ms in sorted(now.items(), key=lambda x: x[0][1] != RuleSeverity.RS_EXCLUSION):  # what is accepted still is not the one that is new
+        if k[1] == RuleSeverity.RS_EXCLUSION:
+            had[k[0], k[2]] = max(0, had[k[0], k[2]] - len(ms))
+        elif (k[1] == RuleSeverity.RS_ERROR or k[0] in SILK and k[1] == RuleSeverity.RS_WARNING) and k[0] in BY_PLACE and (max(x[k[0]] for x in lists) < LISTED or ours & set(k[2])):
             out += ms[had[k[0], k[2]]:]
             had[k[0], k[2]] = max(0, had[k[0], k[2]] - len(ms))
     return out
@@ -612,7 +614,7 @@ def work(c, a, d):
         notes.append('looked at x {}..{}, y {}..{} only, all that these lines can need: what lies outside was not there for the search, the rule check and the proof'.format(*(round(window[k]) for k in (0, 2, 1, 3))))
         footprints = api.get_footprints()
     refill(api)
-    there, base = copper(api), judged(board)
+    there, base = copper(api), judged(board, True)
     ours = ids | {q.item.id.value for p in moving for q in p.pads}
     owner = {q.item.id.value: p.item.id.value for p in moving for q in p.pads}
     amiss = shorts(base, owner)
@@ -801,7 +803,7 @@ def work(c, a, d):
         removed, _, runs = stand(places, figures['kept'] == '0')
         letters, crowded = lettered(board, ids)
         refill(api)
-        after = judged(board)
+        after = judged(board, True)
         wrong = fresh_errors(after, base, ours)
         api.save()
         result = f'{d}/result{best}'
@@ -1313,7 +1315,7 @@ def tried(board, made, but, back, fewer=False):
         raise Problem('--but: nothing is left of the plan')
     made = {**made, 'parts': left}
     parts, ids = [Part(f) for f in api.get_footprints()], {x['id'] for x in left}
-    base, lying = judged(board), on_bodies(parts, ids) | set(map(tuple, made.get('lying', ())))
+    base, lying = judged(board, True), on_bodies(parts, ids) | set(map(tuple, made.get('lying', ())))
     if but or fewer:
         place_ = {p.id: i for i, p in enumerate(parts)}
         was, to = ({place_[x['id']]: tuple(x[k]) for x in left} for k in ('was', 'to'))
@@ -1327,7 +1329,7 @@ def tried(board, made, but, back, fewer=False):
     known = {(kind, tuple(items)) for kind, items, _ in made['wrong'][0]}  # what the plan told of itself
     now = [Part(f) for f in api.get_footprints()]
     ours = ids | {q.id.value for p in now if p.id in ids for q in p.pads}
-    wrong = [m for m in fresh_errors(judged(board), base, ours) if m.error_type not in SILK and (m.error_type, tuple(sorted(i.value for i in m.items))) not in known]
+    wrong = [m for m in fresh_errors(judged(board, True), base, ours) if m.error_type not in SILK and (m.error_type, tuple(sorted(i.value for i in m.items))) not in known]
     lines = violations(board, wrong, True)[0] if wrong else []
     lines += [] if back else [f'solder: {x}' for _, x in in_paste(board, ids) if x not in made['solder']]
     lines += [f'{a} and {b} lie on each other, by what is drawn of them' for a, b in sorted(on_bodies(now, ids) - lying)]

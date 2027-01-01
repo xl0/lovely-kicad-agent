@@ -90,7 +90,7 @@
   as calls on `pcb`; own footprints, `session.footprint`).
   `look.framed` gives the page of KiCad's PDF plot another MediaBox: all that KiCad drew beyond the drawing sheet is in the file.
   The 3D picture (`look.render`) is `kicad-cli pcb render` of a saved copy, niced, on half the CPUs, not the API's render job: that one takes
-  every CPU in the person's KiCad and stops its window. Its zoom and pivot are reckoned from the board's outline.
+  every CPU in the person's KiCad and stops its window. Which 3D models it did not find only its trace `3D_CACHE` tells. Its zoom and pivot are reckoned from the board's outline.
   Edits are collected and sent as one request when the block ends (`ApplyEdits`), so no commit stays open. With them goes how the
   items were when read; if one is another now, KiCad does nothing and says what differs. What KiCad works out itself (`MoveItems`)
   is one of the edits (`Edit.then`). All `wire`s between pins are one `ConnectPins` at the end,
@@ -154,6 +154,11 @@
   The undo file keeps with each schematic step the ids of its items, for `kc overlaps --mine`.
   Board edits of items by kind: `BoardEdit.zone/outline/note`; every other `e.create` says what it made (`Edit.create(say=)`).
   `BoardEdit.vias_in` judges each place by `Room.objections`, not `Room.free`, which keeps out of pads.
+  KiCad flips a part last of all, as it says itself where the part's items are then; until then `Footprint.turned` has `at`, `angle`, `side`, pads and courtyard told as they will be, so what follows
+  a flip in the block goes by that, and `item` stays what KiCad is sent before the flip. A `Reading` drops parts that a refused block has turned.
+  `Room.free(bent=True)`, for `e.via(near=)` where nothing straight fits: 16 ways of one bend at once (`nearest`), places for the via judged once for all of them, the first piece by how far it gets (`run`).
+  What the person has accepted (`drc_exclusions`) KiCad knows by kind, items and place: `kc drc` counts it, and tells of an open finding that another place of the same was accepted.
+  Plans leave it out of the errors before and after (`route.judged`); `place.fresh_errors` has it as known, as parts take their findings along.
   `kc drc` names what is cut off from each unconnected net (`facts.cut_off`): a marker does not say which end is alone. The groups
   are KiCad's (`GetConnectedItems`); which filled piece of a zone each is on is worked out by the skill.
   What new tracks and vias come too near to is worked out in `room.py` before the block is sent (`BoardEdit._too_near`), on the board as the block leaves it: afterwards KiCad

@@ -18,7 +18,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.via((122, 80.7), net='GND')               # size of the net's class, or diameter=, drill=. A size of the class that breaks the board's limits wherever it lies
                                                     # (ring, diameter, hole) is refused before anything is done, by all calls that make vias, and the nearest that hold
                                                     # are named: the person's choice. One that you give is done and told; stitch and return_vias refuse it too
-        v = e.via(near='C5.1')                      # at the nearest place where one fits, and a straight track from that pad to it; or near=(x, y), net=: the via alone; within=5 mm
+        v = e.via(near='C5.1')                      # at the nearest place where one fits, and a track from that pad to it: straight, or with one bend where nothing straight fits
+                                                    # (then it takes up to 2 s); or near=(x, y), net=: the via alone; within=5 mm
         e.track('C5.1', v)                          # a via is a point as well
         e.vias_in('U26.6')                          # in an exposed pad: a grid pitch=1 mm apart, or at most count=; diameter=, drill=. Each wholly
                                                     # in the pad, its hole off the paste windows, clear of what is on the other side; says what has no room.
@@ -31,7 +32,8 @@ A point is `'U2.1'` (a pad) or `(x, y)` in mm as KiCad's status bar shows it.
         e.remove_loose(dry=True)                    # alone in its block: tracks and vias that lead nowhere; nets ('USB*'), area=. No pad is parted
         e.remove('TP3', stubs=True)
         e.assign(pcb.no_net(), 'SCL')               # tracks, vias, zones: here those without a net
-        e.flip('C6')                                # to the other side; after its other edits
+        e.flip('C6')                                # to the other side, mirrored left to right: 30 degrees are 150 then. What follows in the block goes by the part as it is then:
+        e.move('C6', to=(120, 80), angle=90)        # so place, angle and pad= come after the flip, its texts before it; tracks and vias at its pads after both
         e.turn_over()                               # the whole board over, about the middle of its outline: parts, copper, zones, drawings (not with others in the block)
         e.zone('GND', 'B.Cu', [(100, 80), (140, 80), (140, 110), (100, 110)])   # layers: one name or a list; clearance=, min_width=, priority=
                                                                     # solid=True: joins its pads with all of their edge, not by spokes: pins that carry amperes;
@@ -82,7 +84,7 @@ Zones are filled anew round all of it. A rule that KiCad can't tell the place of
       print(*pcb.room_for('C12', near='U3.4', within=10), sep='\n')     # near: a pad or (x, y); angle=90: that one only, else four; side='back' or 'both'; pad='2'; few=5
       # C12 at 344.6,92.9 180°: pad 1 1.45 mm from U3.4, its middle 2.11, no straight track
       # C12 at 350,93.75 180°, then flipped to the front: pad 1 3.26 mm from U3.4, its middle 4.50, a straight track fits
-      # then `pcb.first`, as above; and e.flip('C12') after the move if p.spot.flip
+      # then `pcb.first`, as above; and e.flip('C12') after the move if p.spot.flip (p.angle is the one before it)
 
   Free means: courtyards of that side (their corners), tracks, vias, others' pads, holes, keep-outs and the edge, by the board's rules, and no via under or beside its
   solder paste. Tracks of its own nets are in nobody's way, zones neither. Near is its pad with the net of `near`, else its middle, in a straight line. No room: it says
@@ -101,7 +103,7 @@ Zones are filled anew round all of it. A rule that KiCad can't tell the place of
 - More than short hops: `kc route`, [routing.md](routing.md).
 - Zones that the edits of a script touch are filled anew once, at its end or before you read what hangs on it, as a part of its last undo step: one script with
   ten blocks holds up the person's window once, ten scripts ten times. What else is out of date `kc drc` and `kc export gerbers`
-  fill, and say so; `kc undo` takes it back with your last edit. Before a picture of the copper: `kc refill`.
+  fill, and say so; `kc undo` takes it back with your last edit. That changes the board: check before the last `kc save` and commit, not after. Before a picture of the copper: `kc refill`.
 
 ## From the schematic
 

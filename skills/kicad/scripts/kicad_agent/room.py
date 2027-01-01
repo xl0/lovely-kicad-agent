@@ -14,7 +14,7 @@ from kipy.proto.common.types.base_types_pb2 import GFT_UNFILLED, RuleSeverity
 from .boardio import EDGE, HOLE, MM, PAD, SHAPE, TRACK, VIA, Rules, arc_line, copperless, distance, exact, flat, hull, in_board, outline_of, pasted, shape_lines
 
 EPSILON = 0.0005  # KiCad's rule check lets so much go
-GRID, PARTS_GRID, ROUND = 0.01, 0.05, 0.005  # places for vias and for parts are on them; KiCad takes round edges by so much too large
+GRID, LEADS_GRID, PARTS_GRID, ROUND = 0.01, 0.05, 0.05, 0.005  # places for vias, for those whose track has a bend, and for parts are on them; KiCad takes round edges by so much too large
 BESIDE, STEP = 2, 0.25  # so far along a track from its via the plane is looked for that carries its return current, at places so far apart
 ANTIPAD = 0.6  # round a via: no plane is looked for there
 STRIP = 0.25
@@ -23,6 +23,7 @@ NEAR = 2  # so far around a place for a part is looked for first, then twice as 
 OUT, WAYS, LOOSE = 2, 0.1, 0.06  # a track is out of a part so far beyond its courtyard; looked for in steps of WAYS; what is LOOSE short of room still counts as free, as the steps miss it
 WHOLE = 4000  # places: a track that gets to so many without being out is not shut in
 SHUT = 25  # so many places with a pad shut in are looked at, then those have to do
+EIGHT = [(math.cos(k * math.pi / 4), math.sin(k * math.pi / 4)) for k in range(8)]  # the ways a track with a bend goes
 PASTE, BETTER, DETOUR = 0.1, 0.15, 0.5  # from a via's hole to a pad with solder paste, which runs into it: at least, and where that is no more than so much farther off
 AHEAD = 5  # pads so far around are read along with those that are asked for
 OTHERWISE = 'length)', 'skew)', 'uncoupled)', 'count)', 'path)', 'ratio)', 'depth)'  # kinds of rules that no place for a track or via breaks
@@ -690,49 +691,91 @@ class Room:
         """Whether it is the copper of a pad that gets solder paste"""
         return isinstance(thing.item, Pad) and not thing.hole and pasted(thing.item)
 
-    def free(self, new, point, within, lead=None, areas=()):
+    def free(self, new, point, within, lead=None, areas=(), bent=False):
         """The place nearest `point` for a via, or None if there is none so near: legal, on the board, not in a pad for soldering and its hole PASTE
-        from those with paste, or BETTER if that is not much farther off. lead, areas: as in `_free`"""
-        better = self._free(new, point, within, lead, areas, BETTER)
-        nearer = math.dist(better, point) - DETOUR if better else within
-        return nearer > 0 and self._free(new, point, nearer, lead, areas, PASTE) or better
+        from those with paste, or BETTER if that is not much farther off. lead, areas, bent: as in `_free`"""
+        if bent and not self._free(new, point, within, lead, areas, PASTE, bent):  # as most often: then this is half the time
+            return None
+        better = self._free(new, point, within, lead, areas, BETTER, bent)
+        nearer = math.dist(better[1] if bent else better, point) - DETOUR if better else within
+        return nearer > 0 and self._free(new, point, nearer, lead, areas, PASTE, bent) or better
 
-    def _free(self, new, point, within, lead, areas, paste):
-        """lead: a track (New) that starts at its line's first point and has to fit as well, straight to the via. areas: each an Area it has to be in."""
+    def _free(self, new, point, within, lead, areas, paste, bent=False):
+        """lead: a track (New) that starts at its line's first point and has to fit as well, straight to the via. areas: each an Area it has to be in. bent: the lead goes
+        there by one bend of 45 degrees, its pieces level, upright or aslant; the answer is (bend, place) then."""
         areas = [(a, a.sides(around([point], within + 1))) for a in (*areas, *[self.outline] * bool(self.outline))]
-        things = [(new, None, t) for t in self.near(around([point], within + new.r + self.reach))]
+        things, start = [(new, t) for t in self.near(around([point], within + new.r + self.reach))], lead and lead.line[0]
+        vias = range(len(things))
         if lead:
-            things += [(lead, lead.line[0], t) for t in self.near(around([point, lead.line[0]], within + lead.r + self.reach))]
+            things += [(lead, t) for t in self.near(around([point, start], within * (1.5 if bent else 1) + lead.r + self.reach))]
         all_places = (None, *range(len(self.rules.regions)))
         ever = self.ever(new)
         banned = {p: not ever.issuperset(self.limits(new, p)) for p in all_places}
-        needed = {}
+        needed, seen, runs = {}, {}, {}
 
         def needs(places):
             """How far the middle has to be from each thing, at least"""
             if places not in needed:
                 needed[places] = [max([-math.inf] + [x + t.r + ROUND for x in [*(x for x, *_ in self.needs(what, t, places, any_of=True)), *[new.r + self.bare(t), new.drill + paste if self.pasted(t) else -math.inf] * (what is new)]])
-                                  for what, _, t in things]
+                                  for what, t in things]
             return needed[places]
 
-        def look(_, at, corner, left):
-            left, sure = left
-            places = self.places([at], new.r, corner) if self.rules.regions else (None,)
-            if all(banned[p] for p in places):
-                return None
-            kept, need = [], needs(places)
-            for k in left:
-                _, pad, t = things[k]
-                if (short := need[k] - apart([pad, at] if pad else [at], t.core)[0]) > corner:
+        def still(which, line, need, slack):
+            """Those of these things that are still to be looked at, what is most in the way first, as the line may yet move by `slack`; None if one is in the way however it does"""
+            kept = []
+            for k in which:
+                if (short := need[k] - apart(line, things[k][1].core)[0]) > slack:
                     return None
-                if short > -corner:
+                if short > -slack:
                     kept.append((-short, k))
+            return [k for _, k in sorted(kept)]
+
+        def look_at_via(at, corner, which, sure):
+            if all(banned[p] for p in self._about(at, new.r, corner)) or (which := still(which, [at], needs(self._about(at, new.r, corner)), corner)) is None:
+                return None
             sure = within_all(areas, sure, at, corner)
-            return None if sure is None else ([k for _, k in sorted(kept)], sure)  # what is most in the way first
-        for _, _, at in nearest({None: [point]}, within, GRID, (range(len(things)), (False,) * len(areas)), look):
-            if ever.issuperset(self.objections(new.at(at))) and not (lead and self.hits(lead.at(lead.line[0], at))):
-                return at
+            return None if sure is None else (which, sure)
+
+        def bend(way, at):
+            """Where a lead that sets out one way and arrives another turns; how far it is then from a place where it can't"""
+            (ux, uy), (vx, vy), (x, y) = *way, (at[0] - start[0], at[1] - start[1])
+            n = ux * vy - uy * vx
+            a, b = (x * vy - y * vx) / n, (ux * y - uy * x) / n
+            return (start[0] + a * ux, start[1] + a * uy), min(a, b, runs[way[0]] - a)
+
+        def run(way):
+            """How far the lead gets in a straight line"""
+            need, d = needs(all_places), 0
+            others = [(need[k], t.core) for k, (what, t) in enumerate(things) if what is lead and need[k] > -math.inf]
+            while d < 1.5 * within and (room := min((apart([(start[0] + d * way[0], start[1] + d * way[1])], core)[0] - n for n, core in others), default=within)) >= 0:
+                d += max(room, GRID)
+            return d
+
+        def look(way, at, corner, left):
+            via, leads = left
+            line, slack = [start, at], corner
+            if way:
+                (turn, more), slack = bend(way, at), corner * math.sqrt(2)  # so far at most the bend goes with the via
+                if more < -slack:
+                    return None
+                line = [turn, at]
+            if (at, corner) not in seen:  # the same for all ways
+                seen[at, corner] = look_at_via(at, corner, *via)
+            if not (via := seen[at, corner]) or lead and (leads := still(leads, line, needs(self._about(at, new.r, corner)), slack)) is None:
+                return None
+            return via, leads
+        if bent:
+            runs = {way: run(way) for way in EIGHT}
+        ways = [(EIGHT[i], EIGHT[(i + turn) % 8]) for turn in (1, 7) for i in range(8) if runs[EIGHT[i]]] if bent else [None]
+        for _, way, at in nearest(dict.fromkeys(ways, [point]), within, LEADS_GRID if bent else GRID, ((vias, (False,) * len(areas)), range(len(vias), len(things))), look):
+            turns = [bend(way, at)[0]] if way else []
+            if ever.issuperset(self.objections(new.at(at))) and not (lead and self.hits(lead.at(start, *turns, at))):
+                return (*turns, at) if way else at
         return None
+
+    def _about(self, at, r, corner):
+        """`places` of a square"""
+        return self.places([at], r, corner) if self.rules.regions else (None,)
 
     # Places for parts
 
@@ -848,6 +891,7 @@ class Room:
         if within > NEAR and len(found := self.spots(f, parts, point, within / 2, angles, flips, pads, lead, few, copper, known)) == few and not found[-1].shut:
             return found
         x0, y0 = xy(f.position)
+        stands = 180 - f.orientation.degrees if f.id.value in self.flipped else f.orientation.degrees
         mine = self.pads_of[f.id.value]
         self.read([e[0] for e in mine])
         layer, corners = next((l, c()) for p, l, c in parts if p is f)
@@ -856,7 +900,7 @@ class Room:
         ways, aims, own = {}, {}, {id(i) for i in (*(i for p in self.footprints if p.id.value == f.id.value for i in p.definition.items), *(e[2] for e in mine))}
         for flip in flips:
             for angle in angles:
-                a = math.radians((f.orientation.degrees - angle) if flip else (angle - f.orientation.degrees))
+                a = math.radians(stands - angle if flip else angle - stands)
 
                 def posed(points):
                     points = [(x0 - x if flip else x - x0, y - y0) for x, y in points]

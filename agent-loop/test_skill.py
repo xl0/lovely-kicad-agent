@@ -439,9 +439,14 @@ with pcb.edit('Move and flip') as e:
     e.flip('C8')
 assert pcb.part('C8').side == 'back' and pcb.part('C8').at == (173, 113) and sum(p.ref == 'C8' for p in pcb.parts()) == 1
 check('C8')
+with pcb.edit('Flip and move') as e: e.flip('C8'), e.move('C8', by=(1, 1), angle=30)
+assert (pcb.part('C8').side, pcb.part('C8').at, pcb.part('C8').angle) == ('front', (174, 114), 30), pcb.part('C8').angle
+check('C8')
+with pcb.edit('And back') as e: e.flip('C8'), e.move('C8', by=(-1, -1), angle=150)
+assert (pcb.part('C8').side, pcb.part('C8').at, pcb.part('C8').angle) == ('back', (173, 113), 150), pcb.part('C8').angle
 try:
-    with pcb.edit('x') as e: e.flip('C8'), e.move('C8', by=(1, 1))
-    raise AssertionError('moved after a flip')
+    with pcb.edit('x') as e: e.flip('C8'), e.text('C8', by=(1, 1))
+    raise AssertionError('a text moved after a flip')
 except Problem: pass
 with pcb.edit('Text on the back') as e: e.text('C8', to=(172, 114))
 with pcb.edit('A track from a pad on one layer') as e: e.track('C8.1', (pcb.pad('C8.1').at[0] + 0.5, pcb.pad('C8.1').at[1]))
@@ -1772,6 +1777,13 @@ def at_a_dialog(out):
     return run
 
 
+MODELS = '''
+with pcb.edit('Models') as e:
+    a, b = (pcb.part(r).item for r in ('C1', 'C2'))
+    a.definition.items = [i for i in a.definition.items if i not in a.definition.models]
+    b.definition.models[0].filename = '${KIPRJMOD}/gone.step'
+    e.update(a), e.update(b)
+'''
 VIA_ERRORS = '''
 from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 print('errors', sum(m.severity == RuleSeverity.RS_ERROR and not m.excluded for m in pcb.drc()[0]))
@@ -1815,6 +1827,47 @@ VIA_PASTE = '''
 with pcb.edit('Beside the pad') as e: e.via(near='C101.2', diameter=0.4, drill=0.3)
 with pcb.edit('Too near') as e: e.via((83.06, 54.35), net='GND', diameter=0.5, drill=0.3)
 with pcb.edit('In the pad') as e: e.via('C101.2', diameter=0.5, drill=0.3)
+'''
+# A part flipped and then moved, routed in the same block: as in blocks of their own, and no block that was refused leaves a part turned for the next
+FLIPPED = '''
+import contextlib, io
+mm = lambda p: (round(p.x / 1e6, 3), round(p.y / 1e6, 3))
+def stands(ref):
+    p = pcb.part(ref)
+    return p.side, p.at, p.angle % 360, [(str(q), tuple(round(x, 3) for x in q.at), sorted(q.layers)) for q in p.pads]
+copper = lambda: {(t.net.name, t.layer, mm(t.start), mm(t.end)) for t in pcb.api.get_tracks()} | {(v.net.name, mm(v.position)) for v in pcb.api.get_vias()}
+def tried(ref, *does):
+    out, was, start = [], copper(), stands(ref)
+    for blocks in ([does], [[d] for d in does]):
+        had = {i.id.value for i in (*pcb.api.get_tracks(), *pcb.api.get_vias())}
+        with contextlib.redirect_stdout(io.StringIO()):
+            for block in blocks:
+                with pcb.edit('x') as e:
+                    for d in block: d(e)
+            out.append((stands(ref), copper() - was))
+            with pcb.edit('away') as e:
+                for i in (*pcb.api.get_tracks(), *pcb.api.get_vias()):
+                    if i.id.value not in had: e.delete(i)
+            if pcb.part(ref).side != start[0]:
+                with pcb.edit('back') as e: e.flip(ref)
+            with pcb.edit('back') as e: e.move(ref, to=start[1], angle=start[2])
+        assert stands(ref) == start
+    return out[0] == out[1] or out
+for ref in ('C101', 'D401'):
+    flip, pin = lambda e: e.flip(ref), f'{ref}.2'
+    for name, does in {'there': lambda e: e.move(ref, to=(110, 47), angle=30), 'a pad there': lambda e: e.move(ref, to=(110, 47), angle=90, pad='2'), 'near': lambda e: e.move(ref, near=(110, 47), angle=0)}.items():
+        print('flipped', ref, name, tried(ref, flip, does, lambda e: e.track(pin, (112, 50)), lambda e: e.via(near=pin)))
+    print('flipped', ref, 'last', tried(ref, lambda e: e.move(ref, to=(110, 47), angle=30), flip, lambda e: e.track(pin, (112, 50))))
+at = pcb.part('C101').at
+for e, x in pcb.first('Turned once', pcb.part('C503').at, (110, 47)): e.flip('C101'), e.move('C101', to=x, angle=0)
+print('the first clean one', pcb.part('C101').side, pcb.part('C101').at)
+with pcb.edit('Only flipped') as e: e.flip('R103')
+'''
+BENT = '''
+import contextlib
+for pad in ('J802.20', 'D403.7'):
+    with contextlib.suppress(Exception) if pad == 'J802.20' else contextlib.nullcontext():
+        with pcb.edit('Out of a row') as e: e.via(near=pad)
 '''
 VIA_ON_OWN = '''
 with pcb.edit('On its own track') as e: e.via(near=(112.75, 67.55), net='/CC2')
@@ -2053,6 +2106,17 @@ def six_layers(out):
     run, directory = scratch(VIA_BOARD, out, False)
     try:
         run.kc('start')
+        r = run.kc('drc', code=1)
+        run.says('what the person has accepted is counted, not listed', r, ' warnings; 4 more accepted by the person (--accepted lists them)')
+        run.check('  neither as open nor by kind', 'J1, J601' not in r and 'dangling_via' not in r, r)
+        run.says('but one that lies elsewhere now is open, as in KiCad, and told for what it is', r, "Courtyards overlap: J1, H102 at ", "(the person accepted this at 80.60,24.95, 'Intentional Overlap'; here KiCad takes it for a new one)")
+        run.says('and all of it on request', run.kc('drc', '--accepted', code=1), 'accepted by the person:\n  dangling_via: ', '\n  overlapping_footprints: Courtyards overlap: J1, J601 at 100.22,45.95')
+        r = run.kc('py', stdin=FLIPPED)
+        run.check('a part flipped, moved and routed in one block comes out as in several', r.count('\nflipped ') + r.startswith('flipped ') == 8 and all(l.endswith(' True') for l in r.splitlines() if l.startswith('flipped ')), r)
+        run.says('a place that was refused leaves it unturned for the next', r, 'the first clean one back (110.0, 47.0)')
+        run.says('tracks that a flip leaves behind are told', r, 'R103 flipped: ', ' track ends that were on its pads are not any more', 'left hanging by R103')
+        run.kc('stop', '--discard')
+        run.kc('start')
         errors = run.kc('py', stdin=VIA_ERRORS)
         r = run.kc('py', stdin=CLEAN)
         run.says('an edit that is to be clean and is not: nothing is done, each reason is named', r, "Onto tracks: NOTHING DONE for 'Onto tracks', ", 'C503 overlaps ', 'too near to C503 where it is now: track +3V3_PI B.Cu at ',
@@ -2104,6 +2168,10 @@ def six_layers(out):
         run.says('the hole of a via keeps from the paste of its own pad too', r, '+ via GND at 82.96,54.35 (the net of C101.2), 0.59 mm from C101.2')
         run.says('and one told by hand is warned of', r, "! via GND at 83.06,54.35: ", 'its hole 0.055 mm from pad C101.2 (GND): solder paste runs into it (0.1 at least)')
         run.check('but not one in the pad', r.count('solder paste') == 1, r)
+        r = run.kc('py', code=1, stdin=BENT)
+        run.says('where nothing straight fits beside a pad, a track with one bend does', r, 'mm from J802.20, by one bend: nothing straight fits', '+ track /CM5/SCL0 F.Cu 0.15: 126.15,50.875 - 125.525,50.875 - ')
+        run.check('and is in nobody\'s way', '!' not in r, r)
+        run.says('if that does not either, it says so', r, 'within 5 mm of D403.7, or none that a track from there reaches, straight or with one bend')
         run.says('its own track is no obstacle', run.kc('py', stdin=VIA_ON_OWN), '+ via /CC2 at 112.75,67.55, 0.00 mm')
         run.says('a new keep-out names what lies in it', run.kc('py', stdin=VIA_KEPT_OUT), "! in a keep-out 'antenna': ", 'track /IO/SCL F.Cu at ', 'track /IO/SCL B.Cu at ', 'via GND at ')
         run.says('pads and parts too, those of one part together', run.kc('py', stdin=VIA_PARTS_OUT), '! in a keep-out: ', ' pads of U1 at ', 'pad C503.2 (GND) at ', '; U1 at ')
@@ -2349,6 +2417,11 @@ def headless(out):
         r = run.kc('export', 'assembly', '-o', f'{out}/hand')
         words = subprocess.run(['pdftotext', f'{out}/hand/pic_programmer-assembly-front.pdf', '-'], capture_output=True, text=True).stdout.split()
         run.check('an assembly drawing with the names of the parts, for each side that has parts', {'R7', 'C3', 'U4'} <= {*words} and '-assembly-back.pdf' in r and 'back, as their footprints have none on B.Fab: JP1' in r, (r, words[:40]))
+        run.says('a STEP file that lacks a 3D model is there all the same, and told', run.kc('export', 'step', '-o', f'{out}/hand'), 'pic_programmer.step\n', 'NOT IN THE STEP FILE, as their 3D models were not found, or are no STEP models: ')
+        run.kc('py', stdin=MODELS)
+        r = run.kc('look', '--3d', 'C1', 'C2', 'P1', '-o', f'{out}/3d.png')
+        run.check('a 3D picture names the parts without a 3D model, and those whose model is not there', re.search(r'NOT IN THE PICTURE, as their 3D model is not where the footprint says: (\w+ )*C2\b', r)
+                  and re.search(r'NOT IN THE PICTURE, as their footprint has no 3D model: C1$', r, re.M), r)
         run.kc('export', 'glb', '-o', f'{out}/hand')
         with open(f'{out}/hand/pic_programmer.glb', 'rb') as f:
             head = f.read(20)
@@ -2514,6 +2587,7 @@ def headless(out):
         run.kc('py', stdin="with pcb.edit('Closed again') as e: e.outline((60, 30), (240, 30), (240, 120), (60, 120), replace=True)")
         r = run.kc('py', stdin=TURN)
         run.says('the board turned over: every pad where it should be, on the other side', r, 'wrong 0')
+        run.check('  and no word of tracks left behind, as they go along', 'flipped: ' not in r, r)
         run.says('a new sheet, with a part from an own symbol', run.kc('py', stdin=SHEET), '+ sheet New (new.kicad_sch) 20.32,20.32', 'TWO (mine:TWO) at 50.8,50.8')
         objects(run)
         turns(run)

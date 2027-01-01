@@ -6,6 +6,7 @@ import contextlib
 import glob
 import hashlib
 import itertools
+import math
 import os
 import re
 import shutil
@@ -19,12 +20,14 @@ from kipy.board_jobs import PlotSettings
 from kipy.board_types import ArcTrack, FootprintInstance, Track, Via, Zone
 from kipy.geometry import Box2
 from kipy.proto.board.board_jobs_pb2 import PlotDrillMarks
+from kipy.proto.board.board_types_pb2 import FootprintMountingStyle
 from kipy.schematic_jobs import PlotSettings as SheetPlotSettings
 
 from .board import around, layer_name
 from .calllog import timed
 from .children import how, start
-from .schematic import mm, page_size, sheet_key, vec
+from .facts import names
+from .schematic import mm, natural, page_size, sheet_key, vec
 from .session import PREFIX, Problem
 
 SIDES = {'front': ['F.Cu', 'F.Mask', 'F.SilkS', 'F.CrtYd', 'Edge.Cuts'], 'back': ['B.Cu', 'B.Mask', 'B.SilkS', 'B.CrtYd', 'Edge.Cuts']}
@@ -166,35 +169,47 @@ def look(document, targets=(), area=None, sheet=None, layers=None, side='front',
     return out, area, scale, what
 
 
+def from_home(document, text):
+    """A board's text with 3D models named from the project's folder as they are found from a copy elsewhere"""
+    return re.sub(r'(\(model\s+")(?:\$[{(]KIPRJMOD[})]/|(?![/$]|kicad-embed:))', lambda m: m[1] + os.path.dirname(os.path.abspath(document.session.project)) + '/', text)
+
+
 def on_copy(document, command, out):
     """Runs `kicad-cli pcb` with this command on a copy of the open board, unsaved edits included, on half the CPUs and niced. Returns the parts
-    whose 3D models it did not find, and the files it could not read: it ends with an error then, though the file is whole but for them"""
+    whose 3D models it did not find, and the files it could not read: an export ends with an error then, though the file is whole but for them. Of
+    `render`, which says nothing by itself, the files that it did not find, as the copy names them (`from_home`)"""
     cpus = sorted(os.sched_getaffinity(0))
     with tempfile.TemporaryDirectory() as tmp:
         copy = f'{tmp}/{os.path.basename(document.session.project)}.kicad_pcb'
         made = f'{tmp}/made{os.path.splitext(out)[1]}'
         document.api.save_as(copy)
         with open(copy) as f:
-            text = f.read()
-        # 3D models named from the project's folder are there, not beside the copy
-        text = re.sub(r'(\(model\s+")(?:\$[{(]KIPRJMOD[})]/|(?![/$]|kicad-embed:))',
-                      lambda m: m[1] + os.path.dirname(os.path.abspath(document.session.project)) + '/', text)
+            text = from_home(document, f.read())
         with open(copy, 'w') as f:
             f.write(text)
         process = start(['nice', f'{PREFIX}/bin/kicad-cli', 'pcb', *command, '-o', made, copy], lambda: os.sched_setaffinity(0, cpus[:max(1, len(cpus) // 2)]),
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**os.environ, 'KICAD_ENABLE_WXTRACE': '1', 'WXTRACE': '3D_CACHE'})
         with timed('tools'):
             said, wrong = process.communicate()
-        bare = [a or os.path.basename(b) for a, b in re.findall(r"^(?:Could not add 3D model for (.+)\.|No model for filename '(.+)'\.?)$", said + '\n' + wrong, re.M)]
+        bare = [a or os.path.basename(b) or c for a, b, c in re.findall(
+            r"^(?:Could not add 3D model for (.+)\.|No model for filename '(.+)'\.?| \* \[3D model\] could not find model '(.+)')$", said + '\n' + wrong, re.M)]
         if process.returncode and not bare or not os.path.exists(made):
             raise Problem(f'KiCad made nothing ({how(process)}): {(wrong or said).strip()[-500:]}')
         shutil.move(made, out)
     return bare
 
 
+def stands_for_part(p):
+    """A footprint that should have a 3D model: no hole, jumper, test point, mark"""
+    a = p.item.attributes
+    return len(p.pads) > 1 and a.mounting_style in (FootprintMountingStyle.FMS_THROUGH_HOLE, FootprintMountingStyle.FMS_SMD) and not (
+        a.not_in_schematic or a.exclude_from_bill_of_materials or a.exclude_from_position_files)
+
+
 def render(document, targets=(), area=None, side='top', rotate=None, high=False, out=None, width=1600):
     """A 3D picture of the board as it is open, unsaved edits included; returns (path, what it shows). All of it, or what is around
-    `targets` or `area` (from the top or bottom). Not in the person's own KiCad: it would take all CPUs and stop the window."""
+    `targets` or `area` (from the top or bottom); in lines after that the parts that should be in it,
+    but have no 3D model or one that KiCad does not find. Not in the person's own KiCad: it would take all CPUs and stop the window."""
     if width < 200:  # asked for 32x32, KiCad takes memory without end; what it draws is some pixels less than asked
         raise Problem('a 3D picture is 200 pixels wide or more')
     edge = side not in ('top', 'bottom')
@@ -225,9 +240,15 @@ def render(document, targets=(), area=None, side='top', rotate=None, high=False,
         args += ['--rotate', rotate]
     if variant := document.variant():
         args += ['--variant', variant]
-    on_copy(document, ['render', *args], out)
+    lost = {f'(model "{x}"' for x in on_copy(document, ['render', *args], out)}
+    from .export import fitted_on_board
+    fitted, box = fitted_on_board(document.session, document.variant()), area or (-math.inf, -math.inf, math.inf, math.inf)
+    parts = [p for p in document.parts() if box[0] < p.at[0] < box[2] and box[1] < p.at[1] < box[3] and (edge or rotate or p.side == {'top': 'front', 'bottom': 'back'}[side])]
+    missing = {'their 3D model is not where the footprint says': [p.ref for p in parts if any(m.visible and from_home(document, f'(model "{m.filename}"') in lost for m in p.item.definition.models)],
+               'their footprint has no 3D model': [p.ref for p in parts if not p.item.definition.models and fitted[p.ref] and stands_for_part(p)]}
     seen = {'top': 'from the top', 'bottom': 'from the bottom'}.get(side, f'from the {side} edge')
-    return out, f'board in 3D, {seen}' + (f', turned {rotate}' if rotate else '') + (', around ' + ' '.join(targets) if targets else '')
+    return out, f'board in 3D, {seen}' + (f', turned {rotate}' if rotate else '') + (', around ' + ' '.join(targets) if targets else '') + ''.join(
+        f'\nNOT IN THE PICTURE, as {why}: {names(sorted(set(refs), key=natural), 12)}' for why, refs in missing.items() if refs)
 
 
 def target(document, out):

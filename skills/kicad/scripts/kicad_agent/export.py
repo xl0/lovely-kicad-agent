@@ -152,7 +152,16 @@ def export(session, kinds, out, fields=FIELDS, variant=None):
             settings.export_board_body = settings.export_components = True
             settings.include_unspecified = settings.substitute_models = settings.overwrite = True
             settings.variant = variant
-            done(session.pcb.api.export_3d(f'{out}/{name}.step', settings), f'{out}/{name}.step')
+            path = f'{out}/{name}.step'
+            if os.path.exists(path):
+                os.remove(path)  # so that it is known whether there is a new one: KiCad calls it a failure if it lacks a single 3D model
+            result = session.pcb.api.export_3d(path, settings)
+            lost = [a or b for a, b in re.findall(r'^Could not add 3D model for (.+)\.$|^Adding component (.+)\.\nCannot use VRML', result.proto.message, re.M)]
+            if not (lost and os.path.exists(path)):
+                done(result, path)
+            else:
+                made.append(path)
+                told.append(f'NOT IN THE STEP FILE, as their 3D models were not found, or are no STEP models: {names(sorted(set(lost), key=natural), 12)}')
         elif kind == 'glb':  # for pictures, so with all that is seen; takes a minute on a large board, so not in the person's KiCad
             bare = on_copy(session.pcb, ['export', 'glb', '--force', '--subst-models', '--include-tracks', '--include-pads', '--include-zones', '--include-silkscreen', '--include-soldermask',
                                   *(['--variant', variant] if variant != DEFAULT else [])], f'{out}/{name}.glb')

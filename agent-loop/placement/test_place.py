@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'where', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'accepted', 'where', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -664,6 +664,35 @@ def shorted():
     check('no room for it round there: said too', not code and re.search(r'^plan \d+: J502 LIES ON COPPER .*NO FREE PLACE FOUND', out) and 'NOTHING TO GAIN' not in out, out)
 
 
+def accepted():
+    """What the person has accepted in the rule check is as little a new error of a plan as what was open before, wherever its parts go together; another of the same two parts is"""
+    cm5 = Project('cm5_minima')
+    cm5.kc('stop', '--discard')
+    cm5.kc('start', '--convert')
+    out = cm5.py("""
+from kicad_agent.route import judged
+from kicad_agent.place import fresh_errors
+from kipy.geometry import Vector2
+parts = [pcb.part(r).item for r in ('J1', 'J601')]
+ours = {p.id.value for p in parts}
+both = tuple(sorted(ours))
+def moved(items, x, y):
+    for p in items: p.position = p.position + Vector2.from_xy(round(x * 1e6), round(y * 1e6))
+    pcb.api.update_items(items)
+    pcb.api.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=300)
+told = lambda now: sum(tuple(sorted(i.value for i in m.items)) == both for m in fresh_errors(now, base, ours))
+pcb.refill()
+base = judged(pcb, True)
+print('there', [k[1] for k in base if k[2] == both], told(base))
+moved(parts, 0.2, 0)
+now = judged(pcb, True)
+print('moved', [k[1] for k in now if k[2] == both], told(now))
+k, ms = next((k, ms) for k, ms in now.items() if k[2] == both)
+print('one more', told({**base, k: ms}))""")
+    check('an accepted overlap of two parts that go elsewhere together is none of the plan', 'there [3] 0' in out and 'moved [2] 0' in out, out)
+    check('a second one of the two is', 'one more 1' in out, out)
+
+
 def where():
     """--measure and --where: a part that stands badly is named, its old place offered, the lengths told are those that come true, and nothing changes by asking"""
     cm5 = Project('cm5_minima')
@@ -777,7 +806,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, where, ends, bed):
+    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, accepted, where, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

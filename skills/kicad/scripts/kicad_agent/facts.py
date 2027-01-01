@@ -189,7 +189,7 @@ def cut_off(pcb, markers):
     """For each net that the markers call unconnected: what is not joined to the rest of it, in lines. A marker names two items
     that lack a line, not which of them is alone, and of a zone only that it is one. Nothing of a net whose pads are all
     unrouted: there the markers say all. A piece of zone with nothing on it is none of these: KiCad warns of it as isolated copper."""
-    unconnected = [m for m in markers if not m.excluded and board_rules_pb2.DrcErrorType.Name(m.error_type).endswith('_UNCONNECTED_ITEMS')]
+    unconnected = [m for m in markers if board_rules_pb2.DrcErrorType.Name(m.error_type).endswith('_UNCONNECTED_ITEMS')]
     if not unconnected:
         return []
     api, named = pcb.api, {q.id: str(q) for p in pcb.parts() for q in p.pads}
@@ -260,9 +260,11 @@ def cut_off(pcb, markers):
 def violations(document, markers, everything=False):
     """Rule check markers as lines: errors in full, warnings counted by kind (in full with `everything`). Returns
     (lines, number of errors)."""
-    label, places, points, zones = {}, {}, {}, set()  # points: an item's id: where it can be joined (its pad, ends, via, corners of a zone), for `unconnected_items`
+    label, places, points, zones, accepted = {}, {}, {}, set(), {}  # points: an item's id: where it can be joined (its pad, ends, via, corners of a zone), for `unconnected_items`
     if document.name == 'board':
         kinds = board_rules_pb2.DrcErrorType
+        about = lambda m: (m.error_type, frozenset(i.value for i in m.items))
+        accepted = {about(x.marker): x for x in document.api.get_design_rules().rules.proto.exclusions if x.marker.items}
         for p in document.parts():
             label[p.item.id.value] = p.ref
             for q in p.pads:
@@ -293,7 +295,6 @@ def violations(document, markers, everything=False):
             for q in p.pins:
                 label[sheet_key(p.sheet), q.id] = f'pin {q} {q.name}'.rstrip()
         places = {s.path.proto.path[-1].value: s.name for _, _, _, s in document.sheets()}
-    markers = [m for m in markers if not m.excluded]
     errors = [m for m in markers if m.severity == RuleSeverity.RS_ERROR]
     lines = []
     told = collections.Counter()
@@ -312,7 +313,9 @@ def violations(document, markers, everything=False):
             near = {i: min((math.dist(here, p), p) for p in points[i]) for i in ids}
             far = max(ids, key=lambda i: near[i][0])
             to = f' to {"about " if far in zones else ""}{near[far][1][0]:.2f},{near[far][1][1]:.2f}'
-        told[f'{"error" if m in errors else "warning"} {kind}: {m.description}: {what}'
+        if accepted and not m.excluded and (x := accepted.get(about(m))):  # KiCad knows them by their place, which moves with the items, or with another KiCad
+            to += f' (the person accepted this at {x.marker.position.x_nm / 1e6:.2f},{x.marker.position.y_nm / 1e6:.2f}{x.comment and f", {x.comment!r}"}; here KiCad takes it for a new one)'
+        told[f'{"" if m.excluded else "error " if m in errors else "warning "}{kind}: {m.description}: {what}'
              f' at {here[0]:.2f},{here[1]:.2f}{to}{sheet}'] += 1
     lines += [k + (f' (x{n})' if n > 1 else '') for k, n in told.items()]
     if not everything:

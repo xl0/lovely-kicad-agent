@@ -73,9 +73,10 @@ command('lib', 'library symbols (or footprints) by name', ('pattern', {'help': "
 command('circuit', 'which pins each net joins, as JSON to keep; or what is joined otherwise than it was then, whatever the names of the nets',
         ('--compare', {'metavar': 'FILE', 'help': 'exit code 1 if anything is'}))
 SHOW = '--show', {**FLAG, 'help': "put the markers into the person's editor, in place of those there: when they want to see them"}
-command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG, 'help': 'warnings in full too'}), SHOW)
+ACCEPTED = '--accepted', {**FLAG, 'help': 'list also what the person has accepted (excluded in KiCad), else only its number is told'}
+command('erc', 'electrical rule check of the open schematic', ('--all', {**FLAG, 'help': 'warnings in full too'}), ACCEPTED, SHOW)
 command('drc', 'design rule check of the open board', ('--all', {**FLAG, 'help': 'warnings in full too'}),
-        ('--parity', {**FLAG, 'help': 'compare with the schematic too'}), SHOW)
+        ('--parity', {**FLAG, 'help': 'compare with the schematic too'}), ACCEPTED, SHOW)
 command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--sheet', {'help': 'page number, name or path; default: every one'}),
         ('--mine', {'action': 'store_true', 'help': 'only where something is involved that your edits made or changed'}))
 command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do it themselves')
@@ -321,11 +322,15 @@ def run(a):
     elif a.command in ('erc', 'drc'):
         document = s.sch if a.command == 'erc' else s.pcb
         markers, told = (document.erc(a.show), []) if a.command == 'erc' else document.drc(a.parity, a.show)
+        markers, accepted = [m for m in markers if not m.excluded], [m for m in markers if m.excluded]
         lines, errors = facts.violations(document, markers, a.all)
         if a.command == 'drc':
             lines = facts.cut_off(document, markers) + lines
+        if a.accepted and accepted:
+            lines += ['accepted by the person:', *(f'  {l}' for l in facts.violations(document, accepted, True)[0])]
         left = a.show and document.markers_told()
-        print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {sum(not m.excluded for m in markers) - errors} warnings'] +
+        print('\n'.join(told + [f'{a.command.upper()}{document.showing()}: {errors} errors, {len(markers) - errors} warnings' +
+                                f'; {len(accepted)} more accepted by the person' * bool(accepted) + ' (--accepted lists them)' * bool(accepted and not a.accepted)] +
                         lines + [left] * bool(left)))
         return 1 if errors else 0
     elif a.command == 'circuit':

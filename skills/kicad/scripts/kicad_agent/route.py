@@ -505,12 +505,13 @@ def router(d, k, text, options, threads, seeds):
         return [line.split() for line in f]
 
 
-def judged(board):
-    """KiCad's markers by what they are about. Open lines are not among them: those are counted by `ratsnest`"""
+def judged(board, accepted=False):
+    """KiCad's markers by what they are about. Open lines are not among them: those are counted by `ratsnest`. accepted: with those the person has accepted, of
+    the severity RS_EXCLUSION. KiCad knows these by their place: where that is another afterwards, they are errors like others"""
     progress.at('checking the rules')
     out = collections.defaultdict(list)
     for m in board.api.run_drc(report_all_track_errors=True, require_zones_filled=True, report_only=True):
-        if not m.excluded and m.error_type != board_rules_pb2.DRCET_UNCONNECTED_ITEMS:
+        if (accepted or not m.excluded) and m.error_type != board_rules_pb2.DRCET_UNCONNECTED_ITEMS:
             out[m.error_type, m.severity, tuple(sorted(i.value for i in m.items)), round(m.position.x_nm / 1e5), round(m.position.y_nm / 1e5)].append(m)
     return out
 
@@ -1406,7 +1407,7 @@ def wrong_in(markers):
     """[(kind, ids of the items, how many)] of `judged`: errors, and copper that ends in nothing"""
     out = collections.Counter()
     for (kind, severity, items, *_), ms in markers.items():
-        if severity == RuleSeverity.RS_ERROR or kind in (board_rules_pb2.DRCET_DANGLING_TRACK, board_rules_pb2.DRCET_DANGLING_VIA):
+        if severity == RuleSeverity.RS_ERROR or severity != RuleSeverity.RS_EXCLUSION and kind in (board_rules_pb2.DRCET_DANGLING_TRACK, board_rules_pb2.DRCET_DANGLING_VIA):
             out[kind, items] += len(ms)
     return [(kind, items, n) for (kind, items), n in out.items()]
 
