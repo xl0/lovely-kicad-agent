@@ -225,6 +225,11 @@ def same_copper(was, now):
     return all(abs(x - y) < 1e-3 for k in a.keys() | b.keys() for x, y in zip(a.get(k, [0] * 6), b.get(k, [0] * 6)))
 
 
+def rings(text):
+    """Of each via and pad whose unused rings are removed, in a board's text: the layers where a zone gives it one. KiCad keeps that apart from the fills"""
+    return re.findall(r'\(zone_layer_connections\b[^)]*\)', text)
+
+
 # of a footprint's attributes those that `sync` sets to what the symbol has: KiCad's name, kicad-python's
 ATTRIBUTES = {'exclude from BOM': 'exclude_from_bill_of_materials', 'exclude from simulation': 'exclude_from_simulation',
               'Do not place': 'do_not_populate', 'exclude from position files': 'exclude_from_position_files'}
@@ -447,7 +452,8 @@ class Board(Setup, Document):
             if not filled:
                 before, was = board.get_as_string(), board.get_zones()
                 board.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=LONG)
-                stale = board.get_as_string() != before and not same_copper(was, board.get_zones())
+                now = board.get_as_string()
+                stale = now != before and (rings(now) != rings(before) or not same_copper(was, board.get_zones()))
             if check:
                 check(board)
         if not stale:

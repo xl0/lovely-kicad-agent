@@ -3,12 +3,15 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
+import uuid
 
-from support import Headless, note, ok, read, same, write  # first: it finds kipy
+from support import Headless, bed, note, ok, read, same, write  # first: it finds kipy
 
 from headless import STOCK
+from kipy.common_types import Commit
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.proto.common.types import DocumentType, LibraryLoadStatus, LibraryTableScope, LibraryType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableEntry
@@ -170,6 +173,82 @@ def undo_fills(project):
         b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
         w.undo('PCB Editor')
         same('  filled once more and that undone: as before', states[-1][0], saved()[0])
+
+
+def without_rings(project, scratch):
+    """A copy of the project whose vias and plated holes have no rings on layers where nothing is joined to them"""
+    copy = f'{scratch}/{os.path.basename(os.path.dirname(project))}'
+    shutil.copytree(os.path.dirname(project), copy, ignore=shutil.ignore_patterns('*.lck', '.history', '*-backups'))
+    path = f'{copy}/{os.path.basename(project)}'.removesuffix('pro') + 'pcb'
+    text = re.sub(rb'\n\t*\((remove_unused_layers|keep_end_layers) \w+\)', b'', read(path))
+    text = re.sub(rb'(\n\t\(via\b.*?)(\n\t\t\(layers [^\n]*\))', rb'\1\2\n\t\t(remove_unused_layers yes)\n\t\t(keep_end_layers no)', text, flags=re.S)
+    text = re.sub(rb'(\n\t\t\(pad "[^"]*" thru_hole\b.*?)(\n\t\t\t\(layers [^\n]*\))', rb'\1\2\n\t\t\t(remove_unused_layers yes)\n\t\t\t(keep_end_layers no)', text, flags=re.S)
+    write(path, text)
+    return f'{copy}/{os.path.basename(project)}'
+
+
+def undo_rings(project):
+    """Which layers a via or a plated hole has a ring on, if those that nothing is joined to are removed, hangs on the fills. Undo and redo of fills, by the person and by the client,
+    bring back the rings with them: the file is what it was, and what a fresh fill of a copy makes"""
+    from kipy.proto.common.types.base_types_pb2 import KIID
+    from windows import PCB, window
+    with tempfile.TemporaryDirectory() as scratch, window(without_rings(project, scratch), PCB) as w:
+        b = w.client(100000).get_board()
+        path = w.project.removesuffix('pro') + 'pcb'
+        fill = lambda: b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+        fill()
+        zones = [z for z in b.get_zones() if not z.is_rule_area()]
+        nets = {z.net.name for z in zones}
+        part = max((f for f in b.get_footprints() if any(p.net.name in nets for p in f.definition.pads)), key=lambda f: (len(f.definition.pads) < 30, len(f.definition.pads), f.id.value))
+
+        def rings(text):
+            """Of each via and pad by its id: the layers where a zone gives it a ring"""
+            return {m[2]: m[1] for m in re.finditer(rb'\(zone_layer_connections([^)]*)\)(?:(?!zone_layer_connections).)*?\(uuid "([^"]+)"', text, re.S)}
+
+        def saved():
+            b.save()
+            return b'\n'.join(sorted(re.split(rb'\n(?=\t\()', re.sub(rb'\n\)\s*$', b'\n', read(path)))))
+
+        def clearance(k):
+            some = [b.get_items_by_id(z.id)[0] for z in zones]
+            for z in some:
+                z.clearance = 300000 if k else 900000
+            return [b.update_command(some)]
+
+        def moved(k):
+            f = b.get_items_by_id(part.id)[0]
+            f.position = type(f.position).from_xy(f.position.x + 2540000, f.position.y + 1270000)
+            return [b.update_command([f])]
+
+        def no_zone(k):
+            return [b.remove_command([max(zones, key=lambda z: z.bounding_box().size.x * z.bounding_box().size.y).id])]
+
+        states, steps = [saved()], []
+        for k, edit in enumerate((clearance, moved, clearance, no_zone)):
+            steps.append(KIID(value=str(uuid.uuid4())))
+            b.apply_edits(edit(k), 'x', refill_zones=True, id=steps[-1])
+            states.append(saved())
+        all_rings = [rings(s) for s in states]
+        ok(f'{len(all_rings[0])} vias and pads, rings changed by four steps', len(all_rings[0]) > 20 and all(x != y for x, y in zip(all_rings, all_rings[1:])),
+           [sum(x.get(i) != y.get(i) for i in x) for x, y in zip(all_rings, all_rings[1:])])
+        by_client = {'undone': lambda k: b.undo_commit(Commit(steps[-k])), 'done again': lambda k: b.redo_commit(Commit(steps[k - 1]))}
+        for who, back, again in ('by the person', *[lambda k, r=r: w.undo('PCB Editor', redo=r) for r in (False, True)]), ('by the client', by_client['undone'], by_client['done again']):
+            for turn, go, wanted in ('undone', back, states[-2::-1]), ('done again', again, states[1:]):
+                for k, state in enumerate(wanted, 1):
+                    go(k)
+                    now = saved()
+                    a, c = rings(state), rings(now)
+                    ok(f'{turn} {who}, step {k}: the rings are as they were', a == c, f'{sum(a.get(i) != c.get(i) for i in a)} are not')
+                    same('  and all of the file', state, now)
+        for _ in steps:
+            w.undo('PCB Editor')
+        now = rings(saved())
+        copy = f'{os.path.dirname(path)}/fresh.kicad_pcb'
+        shutil.copy(path, copy)
+        shutil.copy(w.project, copy.removesuffix('pcb') + 'pro')
+        subprocess.run([f'{bed.PREFIX}/bin/kicad-cli', 'pcb', 'drc', '--refill-zones', '--save-board', '-o', f'{scratch}/drc.rpt', copy], capture_output=True)
+        fresh = rings(read(copy))
+        ok('all undone: the rings are those of a fresh fill of a copy', now == fresh, f'{sum(now.get(i) != fresh.get(i) for i in fresh)} are not')
 
 
 def footprints_on_demand(project):

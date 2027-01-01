@@ -1,4 +1,5 @@
 """What the person sees of a client's edit, and can click on: compared on the screen."""
+import tempfile
 import time
 
 from support import ok, part  # first: it finds kipy
@@ -116,6 +117,36 @@ def selected(project):
 
         part(case, 'a track moved that is selected', c.track, lambda: move(c.fresh(c.track)))
         part(case, 'a field moved whose footprint is selected', footprint, field)
+
+
+def undone_fill(project):
+    """Vias and pads whose unused rings are removed have and lose them by what the zones fill: undone and done again, rings and airlines are drawn as they were"""
+    from memory import without_rings
+    with tempfile.TemporaryDirectory() as scratch, window(without_rings(project, scratch), PCB) as w:
+        b = w.client(100000).get_board()
+        zones = [z for z in b.get_zones() if not z.is_rule_area()]
+        layer = max((l for z in zones for l in z.layers), key=lambda l: sum(l in z.layers for z in zones))
+        b.set_visible_layers([layer])
+        b.set_active_layer(layer)
+        b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+
+        def shot():
+            time.sleep(1.5)
+            b.clear_selection()
+            w.shot(out := f'{w.dir}/shot.png')
+            return Image.open(out).crop((CANVAS[0], CANVAS[1] + 44, *CANVAS[2:])).copy()  # without the bar with a notice
+
+        before = shot()
+        for z in zones:
+            z.clearance = 900000
+        b.apply_edits([b.update_command(zones)], 'x', refill_zones=True)
+        after = shot()
+        same('zones with more clearance: seen', before, after, False)
+        for turn in range(2):
+            w.undo(TITLE)
+            same('  undone: drawn as before', before, shot())
+            w.undo(TITLE, redo=True)
+            same('  done again: as after it', after, shot())
 
 
 def text_of_a_removed(project):

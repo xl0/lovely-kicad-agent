@@ -182,6 +182,21 @@ def headless(demo, _):
         kc(env, 'start')
         check('not proven any more in a KiCad that was started anew', before and not proven(env))
 
+        # Rings that the zones give are kept apart from the fills: older versions lost some by an undo
+        kc(env, 'py', script="with pcb.edit('No unused rings') as e:\n    for v in pcb.api.get_vias():\n        v.padstack.unconnected_layer_removal = 2\n        e.update(v)")
+        kc(env, 'refill')
+        kc(env, 'save')
+        kc(env, 'stop')
+        with open(f'{h.project}.kicad_pcb') as f:
+            text = f.read()
+        write(f'{h.project}.kicad_pcb', lost := re.sub(r'\(zone_layer_connections "[^)]*\)', '(zone_layer_connections)', text, count=5))
+        kc(env, 'start')
+        check('rings that are missing in the file, with the fills as they should be: out of date', lost != text and 'STALE True' in kc(env, 'py', script=TRUTH))
+        kc(env, 'refill')
+        kc(env, 'save')
+        with open(f'{h.project}.kicad_pcb') as f:
+            check('  and there again after a fill', re.findall(r'zone_layer_connections[^)]*', f.read()) == re.findall(r'zone_layer_connections[^)]*', text))
+
 
 def window(demo, _):
     from bed import Bed

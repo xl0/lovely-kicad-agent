@@ -272,7 +272,7 @@ or lay tracks with and without a fill, fill, save, checks, pictures, sync, undo:
 call stacks (`files/heapprof.c`, preloaded). Growth of the resident size alone is freed memory that malloc keeps.
 `--pings`: another client asks all the time, and the line says how long the answers took. Where KiCad calls `malloc_trim` the line says how often, how long, and how long
 the main thread waited for memory meanwhile; `HEAP_NO_TRIM=1` leaves it out, to see what it is worth.
-On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills`, `window-undo-fills-dropped` and `window-undo-limit` (`max_undo_items`) hold what was mended.
+On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills`, `window-undo-fills-dropped` and `window-undo-limit` (`max_undo_items`) hold what was mended. `window-undo-rings` and `window-undone-fill`: the rings of vias and pads after undo and redo of fills, in the file and in the picture.
 Whisper-cam's array (14 MB, 790 parts), window, stock libraries: 4.2 GB when opened, of which 1.4 GB are the stock footprints and 1.0 GB the symbols; without a window 0.5 GB.
 
 ## After a merge of KiCad branches

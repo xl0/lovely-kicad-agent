@@ -69,6 +69,8 @@
     in `pgm_base.cpp` looks at the resident size every 5 s and calls `malloc_trim` when it has grown by 128 MB. It touches nothing that ends before the process.
   - A zone's image on the undo or redo list has no triangles, and shares each layer's polygons with the image stored before it where they are the same (`ZONE::StoreFills`).
     The fills of images must not be changed. Undo copies them (`ZONE::swapData`), and `PutDataInPreviousState` has the triangles made again before connectivity needs them.
+  - Which vias and pads have a ring for a zone, where unused rings are removed, is in no undo step and no commit: it follows from the zones' outlines and fills. An undo, redo or revert
+    that puts zones back works it out again (`ZONE_FILLER::UpdateFlashing`).
   - The board editor preloads no footprint library (`LIBRARY_FRAMES` in `kiway.cpp`): who reads one loads it first (`LoadEnabledLibrary`, after `BlockUntilLoaded`), and who wants
     all calls `AsyncLoad`. "Not loaded" is not "not there", and after the project's table is read anew an entry is there with the status `INVALID`: also not loaded.
   - Not mended: a window of the schematic loads all symbol libraries at the start, and they stay: 1 GB for the stock ones. ERC loads them all too.
@@ -126,6 +128,7 @@
   KiCad run (`Document.left_markers`, `markers-*` in `$TMPDIR/kicad`), and `look` plots instead of letting KiCad draw the editor.
   `kc drc` and `kc export gerbers` fill the zones first (`Board.fill_first`), as part of the last undo group. Whether that is needed
   shows a copy filled in a KiCad of its own (`Board.outdated`): KiCad's own marks miss some, and a needless fill costs the redo list.
+  Compared are the copper and the rings of vias and pads that zones give (`rings`), which KiCad keeps apart from the fills.
   With a window the check itself is made on that copy, too, unless `--show`, or `--parity` with a schematic that isn't on disk as it is in the editor: `as_at_home` puts round it
   what a check reads besides (library tables, sheets, what the person has installed).
   The copy's text differing is no proof: KiCad may cut the same copper into other rings (`same_copper`: area and moments by net and layer).
