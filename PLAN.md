@@ -59,9 +59,8 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
-- [ ] Reported from use on 31 Dec, evening: `kc drc` subtracts findings that the person has accepted (KiCad's own exclusions), and counts them; `kc look --3d` names the parts
-      without a 3D model; `e.flip` and `e.move` of a part in one block; an export right after an edit takes the file from before it; `e.via(near=pad)` tries one bend where
-      nothing straight fits; `kc drc` may fill zones, so check before the last save; API: the title block is that of the sheet on the screen, not the root's
+- [ ] API: the title block is that of the sheet on the screen, not the root's; saving a copy of the board writes the person's .kicad_pro
+- [ ] Tests that go by the clock fail now and then: `place hold` (5 parts far from their pins, 4 allowed), `route demos` (a detour of 68 mm, 60 allowed), `place steps` (a menu is open)
 - [ ] The person's window beside an agent (`agent-loop/speed/lag.py`): 0.9 s at most on a large board but for `kc sync`, 2.7 s (the netlist, the libraries). Putting a fill back takes
       0.45 to 0.9 s, half of it for connections of zones that did not change
 - [ ] With KiCad late: a symbol moved with `m` and a click lands 5 mm off at times, and Return during a drag begins another move
