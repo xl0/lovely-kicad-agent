@@ -47,6 +47,7 @@ STEPS = {
     'route': [['route', 'NET0']],
     'widen': [['widen', 'NET0']],
     'place': [['place', 'REFS0']],
+    'teardrops': [['teardrops'], ['teardrops', '--apply', '1'], ['undo']],
 }
 
 

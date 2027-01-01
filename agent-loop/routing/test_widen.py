@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`kc widen` and `kc exits` on small boards made here, in KiCads without a window: what it promises. A minute. Ends with 1 if something failed.
+"""`kc widen`, `kc exits` and `kc teardrops` on small boards made here, in KiCads without a window: what it promises. A minute. Ends with 1 if something failed.
 
     KICAD_AGENT_PREFIX=dist/NAME test_widen.py [--source KICAD_SOURCE_TREE] [--part lines]"""
 import argparse
@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-PARTS = 'lines', 'left_alone', 'fills', 'rules', 'joints', 'demo', 'exits'  # each on a board of its own
+PARTS = 'lines', 'left_alone', 'fills', 'rules', 'joints', 'demo', 'exits', 'teardrops', 'pads_stay'  # each on a board of its own
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument('--source', default=f'{ROOT}/kicad', help="KiCad's source tree, for a demo")
 p.add_argument('--part', choices=PARTS, action='append', help='only this; default: all, one after the other')
@@ -32,6 +32,14 @@ TEARDROPS = ' (teardrops (best_length_ratio 0.5) (max_length 1) (best_width_rati
 STATE = '''
 import hashlib, re
 print(hashlib.sha1(re.sub(r'\\n\\t\\(property .*', '', pcb.api.get_as_string()).encode()).hexdigest())'''
+
+
+DROPS = '''
+import collections, json
+from kicad_agent import teardrops
+spots = teardrops.spots_of(pcb)
+teardrops.found_on(pcb.api, spots)
+print(json.dumps({s.name: [len(s.drops), s.item.proto.teardrop.mode == 2, s.item.proto.teardrop.best_length_ratio] for s in spots.values()}))'''
 
 
 def check(what, ok, more=''):
@@ -274,6 +282,114 @@ def exits():
     check('the open board has not changed for a plan', b.py(STATE) == state)
     out, now, _ = b.applied('RUN', 'P1*', command='exits')
     check('with nets or parts named only these', over(now, 'RUN') < 0.011 and over(now, 'OUT') < 0.011 and now['TEE'] == was['TEE'], out)
+    b.kc('stop', '--discard')
+
+
+def teardrops():
+    # K: a keep-out beside its track, S: its teardrop would take the third last spoke of GND's pad, BIG: a track nearly as wide as its pad
+    balls = ' '.join(f'(pad "{k}" smd circle (at {k % 3 * 0.8} {k // 3 * 0.8}) (size 0.4 0.4) (layers "F.Cu" "F.Mask") (net 1 "BALL"))' for k in range(9))
+    b = Board('drops', dict(BALL=[(48, 40, 0.5)], A=[(8, 8), (20, 8)], K=[(14, 12.9, 0.5)], GND=[(30, 30), (50, 30)], S=[(31.5, 20, 0.6)], W=[(29.2, 35, 0.3)], BIG=[(8, 40), (20, 40)], ANT1=[(8, 44), (20, 44)]),
+              dict(A=[(8, 8), (20, 8)], K=[(8, 12.9), (14, 12.9)], S=[(31.5, 31.1), (31.5, 20)], W=[(29.2, 35), (29.2, 29.2), (30.35, 29.2)], ANT1=[(8, 44), (20, 44)], BALL=[(44, 40), (48, 40)]),
+              '(via (at 8 12.9) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") NET:K) (via (at 31.5 31.1) (size 1.6) (drill 0.6) (layers "F.Cu" "B.Cu") NET:S) (segment (start 8 40) (end 20 40) (width 0.95) (layer "F.Cu") NET:BIG) '
+              '(segment (start 50 30) (end 54 30) (width 0.3) (layer "F.Cu") NET:GND) (via (at 8 18) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") NET:A) '
+              '(zone (net 0) (net_name "") (layer "F.Cu") (name "calm") (hatch edge 0.5) (keepout (tracks not_allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed)) (polygon (pts (xy 8.35 12) (xy 9 12) (xy 9 12.78) (xy 8.35 12.78)))) '
+              f'(footprint "x:BGA" (layer "F.Cu") (at 44 40) (property "Reference" "U1" (at 0 0) (layer "F.Fab")) (attr smd) {balls})', zones=[('GND', 'F.Cu')])
+    was, state, errors_ = json.loads(b.py(DROPS)), b.py(STATE), b.errors
+    check('as made: the pad has its spokes, nothing is in the keep-out, no teardrops', not errors_['starved_thermal'] and not errors_['items_not_allowed'] and not any(n for n, *_ in was.values()), errors_)
+    ref = {n: f'P{k + 1}' for k, n in enumerate(('BALL', 'A', 'K', 'GND', 'S', 'W', 'BIG', 'ANT1'))}
+
+    def planned(*arguments):
+        """(what it told, {name: [teardrops, whether it has the setting, length]} with the plan on the board, what --apply told)"""
+        out, n = b.widen(*arguments, command='teardrops')
+        code, told = b.kc('teardrops', '--apply', str(n))
+        check('  --apply: as the plan said', not code and 'as the plan said' in told and 'pads changed' in told, told)
+        return out, json.loads(b.py(DROPS)), told
+
+    def anew():
+        b.kc('stop', '--discard')
+        b.kc('start')
+        assert b.py(STATE) == state
+    out, now, told = planned()
+    has = lambda n, k=0: now[f'{ref[n]}{k}.1']
+    check('teardrops on pads, one at each track', has('A')[:2] == [1, True] and has('A', 1)[:2] == [1, True] and '0 vias and pads had teardrops before' in out, f'{now}\n{out}')
+    check('  the via whose teardrop would reach into a keep-out stays without, and is named with why', now['via 8.00,12.90'] == was['via 8.00,12.90'] and re.search(r'left as they were.*(allowed_items|items_not_allowed): via 8.00,12.90 \(K\)', out), out)
+    check('  so does the one that would take a spoke from the pad beside it', now['via 31.50,31.10'] == was['via 31.50,31.10'] and re.search(r'^2 left as they were.*starved_thermal: via 31.50,31.10 \(S\)', out, re.M), out)
+    check('  the other ends of these tracks have theirs', has('K')[0] == has('S')[0] == 1, now)
+    check('  who gets none is counted by why', has('BIG') == [0, True, 0.5] and re.search('no track at it: [1-9]', out) and re.search(r'nearly: 2\n', out) and re.search(r'its zone joins it: 1, P41.1', out), out)
+    check('  an antenna and pads for solder balls are left out', not has('ANT1')[1] and not any(now[f'U1.{k}'][1] for k in range(9)) and 'antenna\'s by the name: ANT1' in out and '9 of U1' in out, out)
+    code, out = b.kc('teardrops', '--apply', re.search(r'plan (\d+) ', told)[1])
+    check('a second time: refused', code and 'nothing done' in out, out)
+    out = b.kc('teardrops', 'A')[1]
+    check('what has some keeps them: nothing to do', 'nothing to do' in out and 'had teardrops before' in out, out)
+    out, now, _ = planned('A', '--size', '40,80', '--curved')
+    check('--size is for those that have some, too', has('A')[2] == 0.4 and has('W')[2] == 0.5, now)
+    out, now, _ = planned('--off', '--leave', 'A')
+    check('--off takes them off, --leave not those', [k for k, (n, *_) in now.items() if n] == [f'{ref["A"]}0.1', f'{ref["A"]}1.1'], now)
+    out, now, _ = planned('--off')
+    check('  all: no teardrop is left', not any(n or on for n, on, _ in now.values()), now)
+    anew()
+    _, now, _ = planned('U1', 'ANT1', '8,12.9', '--leave', '20,44')
+    check('parts, nets and places can be named, also what is left out by itself', [k for k, (_, on, _) in now.items() if on] == [f'{ref["ANT1"]}0.1', *(f'U1.{k}' for k in range(9))] or {k for k, (_, on, _) in now.items() if on} == {f'{ref["ANT1"]}0.1', *(f'U1.{k}' for k in range(9))}, now)
+    anew()
+    _, now, _ = planned('--area', '5,5,25,20', '--only', 'smd')
+    check('--area and --only', {k for k, (_, on, _) in now.items() if on} == {f'{ref["A"]}0.1', f'{ref["A"]}1.1', f'{ref["K"]}0.1'}, now)
+    anew()
+    # The person has been at it since
+    n = b.widen(command='teardrops')[1]
+    b.py('''
+fs = {f.reference_field.text.value: f for f in pcb.api.get_footprints()}
+moved, other, gone = fs['P20'], fs['P60'], fs['P10']
+moved.position = moved.position + type(moved.position).from_xy(0, 1000000)
+net = other.definition.pads[0].net
+net.name = 'GND'
+other.definition.pads[0].net = net
+pcb.api.update_items([moved, other])
+pcb.api.remove_items([gone])''')
+    code, out = b.kc('teardrops', '--apply', n)
+    now = json.loads(b.py(DROPS))
+    check('--apply on a board that has changed: what is gone or of another net is left out and named', not code and f'left out, gone: {ref["BALL"]}0.1' in out and f'of GND now: {ref["W"]}0.1' in out and has('A')[1] and not has('W')[1], out)
+    check('  what the person moved stays there', b.py('\nprint([p.at for p in pcb.parts() if p.ref == "P20"])') == '[(8.0, 9.0)]', out)
+    b.kc('stop', '--discard')
+
+
+def pads_stay():
+    """A real board, parts turned by all angles on both sides: but for teardrops its file says the same afterwards"""
+    b = object.__new__(Board)
+    b.dir = f'{TMP}/stay'
+    shutil.copytree(f'{chosen.source}/demos/stickhub', b.dir, ignore=shutil.ignore_patterns('*.kicad_sch', '*.step', '*.wrl', '*-backups'))
+    b.pro, b.pcb = (f'{b.dir}/StickHub.{x}' for x in ('kicad_pro', 'kicad_pcb'))
+    b.kc('start', '--convert')
+    b.kc('save')
+    b.kc('refill')
+    b.errors = errors(b.pcb)
+    b.py('''
+fs = pcb.api.get_footprints()
+for k, f in enumerate(fs[::7]):
+    f.orientation = type(f.orientation).from_degrees(f.orientation.degrees + 7.3 * (k + 1))
+pcb.api.update_items(fs[::7])''')
+
+    def bare():
+        """The board's text without teardrops, their settings and fills"""
+        b.py(f"\nopen({TMP + '/stay.txt'!r}, 'w').write(pcb.api.get_as_string())")
+        stack = [[]]
+        with open(f'{TMP}/stay.txt') as f:
+            for t in re.findall(r'"(?:[^"\\\\]|\\\\.)*"|[()]|[^\s()]+', f.read()):
+                if t == '(':
+                    stack.append([])
+                elif t != ')':
+                    stack[-1].append(t)
+                elif (x := stack.pop()) and x[0] not in ('teardrops', 'filled_polygon', 'filled_areas_thickness', 'zone_layer_connections') and not (x[0] == 'zone' and any(y[0] == 'attr' for y in x if type(y) is list)):
+                    stack[-1].append(x)
+        return stack[0][0]
+    was = bare()
+    turned = sum(float(y[1]) % 90 != 0 for x in was if x[0] == 'footprint' for t in x if t[0] == 'transform' for y in t if y[0] == 'rotate')
+    sides_ = {next(y[1] for y in x if y[0] == 'layer') for x in was if x[0] == 'footprint'}
+    check('as made: parts on both sides, many turned oddly', turned > 20 and len(sides_) == 2, f'{turned} {sides_}')
+    out, n = b.kc('teardrops')[1], None
+    code, told = b.kc('teardrops', '--apply', re.search(r'^plan (\d+):', out, re.M)[1])
+    check('teardrops on a real board', not code and sum(n for n, *_ in json.loads(b.py(DROPS)).values()) > 100, f'{out}\n{told}')
+    now = bare()
+    check('  nothing else of its file is another: places, angles, shapes, nets of all pads', was == now, [(x[:3], y[:3]) for x, y in zip(was, now) if x != y][:5])
     b.kc('stop', '--discard')
 
 

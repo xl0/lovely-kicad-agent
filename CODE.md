@@ -254,6 +254,10 @@
     beside the grid at a pad for the grid's next lines. Nets that the router then leaves alone (`boardio.grid_steps`) are put back as they were, to the nm, unless
     something new has come too near to them: mended once more from the grid they would end some um elsewhere. A price on these gaps for the router (`dear` lines of net 0, 4 mm a mm) was
     tried on five boards: as many tracks in gaps as without, so there is none.
+    `teardrops.py` (`kc teardrops`): `plan` likewise. They are settings of vias and pads (`Spot`), and KiCad's teardrops, zones, are found back by their ids: that of the track XOR that of the
+    pad, and 2 more for the second of a track across a pad. What the rule check finds goes back: the teardrop's own pad, else the nearest ones, twice as many in each round. The plan holds
+    only the settings: `--apply` (`settled`) puts them on the pads as they are then. A pad is sent alone, in board coordinates; one of a part that isn't at a right angle with the whole part,
+    as KiCad would round its place in the part's frame to another nm. In a window neither way is the slower: 5 s for 4200, most of it KiCad's own work on the teardrops, and the fill.
     `advice.py`: what the answer says beyond the lines: slots that new tracks cut into planes, the part most open lines end at.
     `swap.py` (`--swap`): which net takes which pad of a part. Vias for the pads of zones first, then all pads led out to a ring without a name, then the lines
     to any of these ends, or right to the pads if that is better, then all together; the router knows it as `swap NET FIRST LAST`.

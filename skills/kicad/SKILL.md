@@ -122,7 +122,8 @@ A script ends after 30 minutes, between two blocks and not counting what it wait
 - [references/routing.md](references/routing.md): `kc route 'SPI_*'` plans tracks for open lines, with a rule check and a picture; `kc fanout J3` first where pins are fine;
   `--apply N` puts the plan on the open board as one undo step; `--swap U3`: the lines choose among an FPGA's balls themselves;
   `kc steer` says a word to a search that is at work, where it asks for judgement; `kc exits` leads tracks that lie in the gap
-  between two pads out over the end of their pad (new ones of `route` and `fanout` are so already); last of all `kc widen`: tracks slide apart and get wider where there is room
+  between two pads out over the end of their pad (new ones of `route` and `fanout` are so already); last of all `kc widen`: tracks slide apart and get wider where there is room,
+  and `kc teardrops` on vias and pads, or off
 - [references/placing.md](references/placing.md): `kc place --new` plans places for parts, `--at U3` for those that belong to U3: roles from the netlist,
   what repeats placed alike, routed as a proof; `--apply N` as with routes. Before a board is routed: `--measure` says in seconds which chips and plugs stand badly for
   their lines, `--where J5` where one would stand better

@@ -193,6 +193,26 @@ and is counted with the reason.
 - Locked and grouped tracks and arcs stay. The two lines of a pair move alike or not at all; nets with meanders or a rule for lengths keep theirs within 0.05 mm.
 - Before `kc widen`. `kc route --may-move` and `--from` can still take such lines up: only the pieces next to a pad lie beside the router's grid.
 
+## Teardrops: `kc teardrops`
+
+    kc teardrops                                    # all vias and pads; `kc teardrops U3 J1.4 'SPI_*' 12.5,40`: of these parts, pads, nets, of the via at that place
+    kc teardrops --area 80,50,120,80 --only vias holes    # only what lies in there; vias, pads with a hole, SMD pads (smd)
+    kc teardrops --leave U7 'USB_*' 10,10,30,20     # not these parts, pads, nets, places, boxes
+    kc teardrops --off U3                           # take them off
+    kc teardrops --apply 7                          # the plan on the open board, one undo step
+
+Copper that flares from the track to the pad: the joint holds if the drill is off, or the board bends. A plan as with `kc route`. KiCad shapes them, and anew whenever a track or pad
+changes: they are a setting of each via and pad, and no work to redo. So they come last, after `kc widen`, and a pad that gets its track later gets its teardrop then.
+
+- KiCad fits each to the clearance of its neighbours, but looks neither at keep-outs nor at the spokes that it takes from a pad beside it. What the rule check finds so that was not there
+  before is `left as they were`, named with why; the rest is made.
+- `get none`, by why: no track; a track nearly as wide as the pad (over 90 %); the fill of its zone joins the pad already; too little room.
+- Left out unless named itself: pads for solder balls (nine round SMD pads or more on a part), as the copper within the opening of the mask takes solder from the ball; antennas by the name.
+  Not left out: pairs, lines of one length and pads of fine pitch. A teardrop is no wider than its pad and half as long, some 0.02 pF at a via, which no line below some GHz notices, and
+  changes no length. At the vias of a pair one line's can come out smaller than the other's for want of room: `--leave` those nets if that matters.
+- Sizes: the board setup's for round and other pads; `--size 50,100`: length and width in percent of the pad; `--curved`. What has teardrops already keeps its sizes without these two.
+- Those where a track changes its width are a setting of the whole board, in KiCad's Board Setup > Teardrops: the person's, as no undo takes it back.
+
 ## Reading the answer
 
 - `open:` a line that is left, and why. "other lines took the room" names them: let them move, make a layer cheaper, or move a part.

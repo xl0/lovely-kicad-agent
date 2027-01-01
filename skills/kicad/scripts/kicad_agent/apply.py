@@ -26,6 +26,7 @@ from .children import end_with_us
 from .facts import names as some, violations
 from .route import LONG, copied, copper, judged, kept, opened, picture, rules_of, standstill, wrong_in
 from .session import Busy, Problem
+from .teardrops import settled, shown
 
 TRIES = 3  # so often the person may change the board while we look whether the plan fits
 FEW, MOST = 6, 12  # nets and items told in full; reasons
@@ -56,6 +57,8 @@ def apply(s, number, anyway=False):
         raise Problem(f'nothing done: plan {number} leaves lines open that are joined now: {some(worse)}. If the person wants it all the same: --anyway')
     if not set(plan['new']).difference(plan.get('changed', ())).isdisjoint(copper(api)):
         raise Problem(f'plan {number} is on the board already, or a part of it')
+    if plan.get('teardrops') and not settled(api, plan)[0]:
+        raise Problem(f'nothing done: none of the vias and pads of plan {number} is as it was, or it is on the board already')
     message = f'{plan.get("verb", "Route")} {plan["names"][0] if len(plan["names"]) == 1 else str(len(plan["names"])) + " nets"} (plan {number})'
     step, seconds, base = KIID(value=str(uuid.uuid4())), plan['seconds'], counted(plan['wrong'][0])
 
@@ -85,8 +88,9 @@ def apply(s, number, anyway=False):
                           'at work there, ask them to pause for a moment, or try later')
         if why := refusal(answer):
             raise Problem(f'nothing done: {why}')
-        print(f'plan {number} is on the board, in {seconds:.1f} s: ' + (f'{len(changed)} tracks and vias changed, ' if (changed := plan.get('changed')) else '') +
-              f'{len(plan["new"]) - len(changed or ())} tracks and vias new, {len(plan["removed"]) - len(changed or ())} taken up' +
+        changed = plan.get('changed')
+        print(f'plan {number} is on the board, in {seconds:.1f} s: ' + (by_kind(plan) if plan.get('teardrops') else (f'{len(changed)} tracks and vias changed, ' if changed else '') +
+              f'{len(plan["new"]) - len(changed or ())} tracks and vias new, {len(plan["removed"]) - len(changed or ())} taken up') +
               ('' if s.headless else f'. One undo step, {message!r}: `kc undo` takes it back'), flush=True)  # now: the check may fail
         if answer.zones_stale:
             print('THE ZONES ARE STILL FILLED AS BEFORE: the person has cancelled that, or it failed. `kc refill` does it; what follows is with them filled')
@@ -111,8 +115,20 @@ def copy_of(s, d):
         shutil.rmtree(d)
 
 
+def by_kind(plan):
+    """What a plan of teardrops has changed, and whom it left out"""
+    left = plan['left_out']
+    done = collections.Counter('vias' if x['name'].startswith('via ') else 'pads' for x in plan['teardrops'].values())
+    done.subtract('vias' if name.startswith('via ') else 'pads' for names in left.values() for name in names)
+    return ' and '.join(f'{n:,} {kind}' for kind, n in sorted(done.items(), reverse=True) if n) + ' changed' + ''.join(f'; left out, {why}: {some(names, FEW)}' for why, names in left.items())
+
+
 def sent(api, plan, old, new, message, step, revision=''):
     """The answer to the plan as one ApplyEdits"""
+    if plan.get('teardrops'):
+        items, plan['left_out'] = settled(api, plan)
+        edits, read = [api.update_command(items)], [api.as_read(items)]
+        return once(lambda: api.apply_edits(edits, message, read, refill_zones=True, id=step, unchanged_since=revision))
     changed = set(plan.get('changed', ()))  # tracks that keep their ids: of both `removed` and `new`
     remove, create, update = api.remove_command([KIID(value=i) for i in plan['removed'] if i not in changed]), api.create_command([]), api.update_command([])
     for item, i in zip(new.items, plan['new']):
@@ -127,8 +143,11 @@ def sent(api, plan, old, new, message, step, revision=''):
             f.position, f.orientation = Vector2.from_xy(round(x * 1e6), round(y * 1e6)), Angle.from_degrees(angle)
         edits.insert(0, api.update_command(there))
 
-    def send():
-        return api.apply_edits(edits, message, [read] if old.items else [], refill_zones=True, id=step, unchanged_since=revision)
+    return once(lambda: api.apply_edits(edits, message, [read] if old.items else [], refill_zones=True, id=step, unchanged_since=revision))
+
+
+def once(send):
+    """What KiCad answers to an edit. If the connection is lost it is asked again: it knows the edit by its id"""
     with contextlib.suppress(ConnectionError):
         return send()
     try:  # KiCad knows the id: what it has done it doesn't do again, but tells
@@ -179,7 +198,7 @@ def tried(board, plan, old, new):
     grouped = {i.value for g in api.get_groups() for i in g.proto.items}
     if n := len(grouped.intersection(plan['removed'])):
         why.append(f'{n} tracks or vias that it takes up are in a group now')
-    for n in plan['names']:
+    for n in plan['names'] if not plan.get('teardrops') else ():
         if now[n] < plan['nets'][n][0]:
             why.append(f'{n}: {now[n]} lines are open there, no longer {plan["nets"][n][0]}: laid meanwhile, or pads are gone')
     theirs, t = copper(api), time.time()
@@ -219,8 +238,8 @@ def looked_at(c, plan, base, out):
     """(lines about the board with the plan on it, whether that is as the plan said). `c`: a Session with a copy of it"""
     board, left = c.pcb, ratsnest(c.pcb.api)
     label = {p.id: str(p) for part in board.parts() for p in part.pads}
-    still = [e for e in left if e.net.name in plan['names']]
-    lines = [f'open: {e.net.name} from {ends(e, label)}' for e in still[:FEW]] + [f'open: {len(still) - FEW} more'] * (len(still) > FEW) or ['nothing open in these nets']
+    still = [e for e in left if e.net.name in plan['names']] if not plan.get('teardrops') else []  # these join nothing, and `tried` has looked whether they tear a fill
+    lines = [] if plan.get('teardrops') else [f'open: {e.net.name} from {ends(e, label)}' for e in still[:FEW]] + [f'open: {len(still) - FEW} more'] * (len(still) > FEW) or ['nothing open in these nets']
     markers = judged(board)
     fresh, errors = wrongs(board, markers, base)
     lines += [f'DRC of a copy of the board as it is now, zones filled: {errors} errors that were not there before', *('  ' + x for x in fresh)]
@@ -228,5 +247,5 @@ def looked_at(c, plan, base, out):
         lines.append('as the plan said')
     else:
         lines.append('NOT AS THE PLAN SAID: something came in between. Look at it, or `kc undo`')
-    shown = picture(c, [x for i, x in copper(board.api).items() if i in set(plan['new'])], left, plan['names'], None, out)
-    return [*lines, f'{out}.png\n  {shown}'], good
+    words = shown(c, plan, out) if plan.get('teardrops') else picture(c, [x for i, x in copper(board.api).items() if i in set(plan['new'])], left, plan['names'], None, out)
+    return [*lines, f'{out}.png\n  {words}'], good

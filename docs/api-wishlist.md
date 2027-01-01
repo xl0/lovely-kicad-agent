@@ -52,6 +52,11 @@ Ordered by how much it would help. Seen with our KiCad of 24 December. What the 
   differs; cancelled is when the step is not among the unsaved changes.]
 - `refill_zones` for `UpdateBoardFromSchematic`, as for a commit. [`kc drc` and `kc export gerbers` fill first.]
 
+- **Teardrops that heed keep-outs** and zones' spokes, as they heed the clearance of other nets (`TEARDROP_MANAGER::collidesWithOtherNets`), and why a pad got none.
+  [`kc teardrops` checks the rules, and works out the reasons by its own geometry.]
+- **Teardrops where tracks change their width**: a setting of the board (`SetBoardDesignRules`), in no undo step. [Left to the person.]
+- **Legacy teardrops**: nothing but the dialog takes the mark off a board that had an old plugin's, and with it KiCad makes none. [`kc teardrops` says so.]
+
 ## 6. Running KiCad
 
 - **Library tables of a server without a window**: `kicad-cli api-server` on settings that never saw KiCad has none, silently.

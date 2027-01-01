@@ -3,9 +3,9 @@
 others (0.1 mm more than the rules ask, or less), seconds, and KiCad's command line
 on the board before and after. Boards are KiCad's demos, or your own.
 
-    KICAD_AGENT_PREFIX=dist/NAME bench_widen.py [--routed] [--exits] [--jobs 4] [--keep DIR] [BOARD ...] [-- ARGUMENTS OF kc widen]
+    KICAD_AGENT_PREFIX=dist/NAME bench_widen.py [--routed] [--exits | --teardrops] [--jobs 4] [--keep DIR] [BOARD ...] [-- ARGUMENTS OF kc widen]
 
---routed: all tracks are taken up first and laid by `kc route`, as near to each other as the rules allow. --exits: what `kc exits` finds and mends, in its own words. BOARD: a project, or one below the demos (stickhub/StickHub)."""
+--routed: all tracks are taken up first and laid by `kc route`, as near to each other as the rules allow. --exits: what `kc exits` finds and mends, in its own words; --teardrops: `kc teardrops` likewise. BOARD: a project, or one below the demos (stickhub/StickHub)."""
 import argparse
 import collections
 import concurrent.futures
@@ -20,6 +20,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 BOARDS = ['video/video', 'vme-wren/vme-wren', 'cm5_minima/CM5_MINIMA_3', 'openair-max/One-Air-Max', 'tiny_tapeout/tinytapeout-demo', 'stickhub/StickHub', 'interf_u/interf_u']
+TOLD = 'exits', 'teardrops'  # what is shown in its own words
 BARE = 'pcb.api.remove_items([*pcb.api.get_tracks(), *pcb.api.get_vias()])\npcb.refill()'
 
 
@@ -53,13 +54,13 @@ def run(board, way, a, more):
         kc('save')
         shutil.copytree(f'{tmp}/p', f'{tmp}/start', ignore=shutil.ignore_patterns('.history', '*.lck'))
         before, t = judged(f'{project[:-4]}_pcb', tmp, env), time.time()
-        told = kc('exits', *more) if way == 'exits' else kc('widen', *more, *(['--no-move'] if way == 'stay' else []))
+        told = kc(way, *more) if way in TOLD else kc('widen', *more, *(['--no-move'] if way == 'stay' else []))
         t = time.time() - t
         d = re.search(r'^(/\S+)/plan\.png$', told, re.M)
         if not d:
-            return f'{name:18} {way:5} {told.strip()[:1000 if way == "exits" else 200]}'
+            return f'{name:18} {way:5} {told.strip()[:1500 if way in TOLD else 200]}'
         after = judged(f'{d[1]}/{name}.kicad_pcb', tmp, env)
-        if way == 'exits':
+        if way in TOLD:
             differs = {k: f'{before[k]} -> {after[k]}' for k in before | after if before[k] != after[k]}
             return f'{name}: {told[:told.index(d[1])]}  {t:.0f} s; rule check {differs or "as before"}'
         got, of, slid, grown, less = re.search(r': (\d+) of (\d+) mm .*?; (\d+) pieces .*? ([+-][\d.]+) mm in all.* by (\d+) %', told).groups()
@@ -82,13 +83,14 @@ p.add_argument('boards', nargs='*', default=BOARDS)
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--routed', action='store_true')
 p.add_argument('--exits', action='store_true')
+p.add_argument('--teardrops', action='store_true')
 p.add_argument('--seconds', type=int, default=60, help='for kc route')
 p.add_argument('--jobs', type=int, default=4)
 p.add_argument('--keep', help='the plans go there, and in start/ the boards they are made for')
 cut = sys.argv.index('--') if '--' in sys.argv else len(sys.argv)
 a, more = p.parse_args(sys.argv[1:cut]), sys.argv[cut + 1:]
 with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
-    for x in [pool.submit(run, b, way, a, more) for b in a.boards for way in (('exits',) if a.exits else ('move', 'stay'))]:
+    for x in [pool.submit(run, b, way, a, more) for b in a.boards for way in (('exits',) if a.exits else ('teardrops',) if a.teardrops else ('move', 'stay'))]:
         try:
             print(x.result(), flush=True)
         except RuntimeError as e:

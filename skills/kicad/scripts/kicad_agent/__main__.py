@@ -159,6 +159,16 @@ command('exits', 'plan tracks that leave their pads over the end, not through th
         ('--leave', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets that stay as they are'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
+command('teardrops', "plan teardrops on vias and pads, or take them off: what KiCad's rule check has something against stays without. A plan like those of `route`; only --apply changes the open board",
+        ('which', {'nargs': '*', 'metavar': 'WHAT', 'help': "U3 J1.4 'SPI_*' 12.5,40: parts, pads, nets, or the via or pad at a place; default: all"}),
+        ('--area', {'help': 'x1,y1,x2,y2 in mm: only what lies in there'}),
+        ('--only', {'nargs': '+', 'default': [], 'choices': ['vias', 'holes', 'smd'], 'help': 'of those: vias, pads with a hole, SMD pads'}),
+        ('--leave', {'nargs': '+', 'default': [], 'metavar': 'WHAT', 'help': 'what stays as it is: as above, or boxes x1,y1,x2,y2'}),
+        ('--off', {**FLAG, 'help': 'take the teardrops off'}),
+        ('--size', {'metavar': 'LENGTH,WIDTH', 'help': "in percent of the pad or via, for those that have some too; default: the board setup's (50,100), and what has some keeps its own"}),
+        ('--curved', {**FLAG, 'help': 'with curved edges, for those that have some too'}),
+        ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
+        ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
 command('place', 'plan places for parts: roles from the netlist, routed as a proof, a picture. Only --apply changes the open board',
         ('parts', {'nargs': '*', 'help': "'C*' R7 U2"}), ('--at', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'the parts that belong to these, by the netlist: U3'}),
         ('--new', {**FLAG, 'help': 'those that lie beside the board, as after `kc sync`'}),
@@ -404,6 +414,13 @@ def run(a):
             return 0 if apply(s, a.apply, a.anyway) else 1
         a.line = sys.argv[1:]
         print('\n'.join(exits.plan(s, a)))
+    elif a.command == 'teardrops':
+        from . import teardrops
+        if a.apply:
+            from .apply import apply
+            return 0 if apply(s, a.apply, a.anyway) else 1
+        a.line = sys.argv[1:]
+        print('\n'.join(teardrops.plan(s, a)))
     elif a.command == 'steer':
         print('\n'.join(steer.steer(s, a.words, a.plan)))
     elif a.command == 'place':

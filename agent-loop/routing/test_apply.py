@@ -24,11 +24,12 @@ from windows import PCB, window  # noqa: E402
 from kipy.board_types import Group, Track, Via, unwrap  # noqa: E402
 from kipy.geometry import Vector2  # noqa: E402
 from kipy.proto.board import board_routing_rules_pb2 as rr  # noqa: E402
+from kipy.proto.board.board_types_pb2 import ZT_TEARDROP  # noqa: E402
 from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 
 DEMO, HUB, BUS = (f'{bed.REPO}/kicad/demos/{x}.kicad_pro' for x in ('pic_programmer/pic_programmer', 'stickhub/StickHub', 'interf_u/interf_u'))
 NETS = ['/CLOCK-RB6', '/DATA-RB7']
-CASES = ('nothing_changed', 'far_away', 'takes_up', 'gets_wider', 'part_moved', 'drawn_across', 'pad_deleted', 'net_renamed', 'undoes', 'track_changed', 'track_grouped',
+CASES = ('nothing_changed', 'far_away', 'takes_up', 'gets_wider', 'teardrops', 'part_moved', 'drawn_across', 'pad_deleted', 'net_renamed', 'undoes', 'track_changed', 'track_grouped',
          'once_while_it_runs', 'across_while_it_runs', 'any_moment', 'all_the_time', 'rules_file_changed', 'person_is_busy')  # of beside_a_person; all.sh has a part for each
 MM = 1000000
 
@@ -181,6 +182,18 @@ def beside_a_person(only):
         def gets_wider():
             out = kc(w, 'widen', 'VCC', '--width', 'VCC=0.9,1.2')[1]
             r.goes('wider tracks', re.search(r'^plan (\d+):', out, re.M)[1], r.far_away)
+
+        def teardrops():
+            n = re.search(r'^plan (\d+):', kc(w, 'teardrops')[1], re.M)[1]
+            drops = lambda: sum(z.proto.type == ZT_TEARDROP for z in r.eyes.get_zones())
+            r.goes('teardrops', n, r.far_away)
+            r.moves_part()
+            theirs = [(f.id.value, f.position, f.orientation) for f in r.eyes.get_footprints()]
+            code, out = kc(w, 'teardrops', '--apply', n)
+            ok('teardrops, after a part with pads of the plan was moved: on the board', not code and drops() > 100 and 'as the plan said' in out, out)
+            ok('  it stays where it was put, as all others do', theirs == [(f.id.value, f.position, f.orientation) for f in r.eyes.get_footprints()])
+            ok('  `kc undo`: none is left', not kc(w, 'undo')[0] and not drops())
+            r.back(1)
 
         def part_moved():
             r.refused('a part moved', plan, r.moves_part, r'CLOCK-RB6')

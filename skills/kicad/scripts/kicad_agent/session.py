@@ -143,7 +143,7 @@ def mixed(project):
         return time.time() - json.load(f).get(me(), {}).get('mixed', 0) < 3600
 
 
-DOING = {'route': 'planning routes', 'widen': 'planning wider tracks', 'exits': 'leading tracks out of their pads', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
+DOING = {'route': 'planning routes', 'widen': 'planning wider tracks', 'exits': 'leading tracks out of their pads', 'teardrops': 'planning teardrops', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
          'sync': 'updating the board', 'export': 'writing files', 'look': 'a picture'}
 
 
