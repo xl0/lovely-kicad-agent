@@ -59,16 +59,18 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
       would choose too (`agent-loop/placement/README.md`), roles from the schematic's drawing
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
-- [ ] `window-busy-quick-*` fail on a loaded build host, always "a drag (or a box) that begins with small steps", with the version before as well: does the person lose such a drag when
-      their computer is busy, or is it the test?
-- [ ] `kc route` "took up supply tracks of nets nobody named" (whisper-cam, 31 Dec): could not be made to happen; needs the command
+- [ ] Reported from use on 31 Dec, evening: `kc drc` subtracts findings that the person has accepted (KiCad's own exclusions), and counts them; `kc look --3d` names the parts
+      without a 3D model; `e.flip` and `e.move` of a part in one block; an export right after an edit takes the file from before it; `e.via(near=pad)` tries one bend where
+      nothing straight fits; `kc drc` may fill zones, so check before the last save; API: the title block is that of the sheet on the screen, not the root's
+- [ ] The person's window beside an agent (`agent-loop/speed/lag.py`): 0.9 s at most on a large board but for `kc sync`, 2.7 s (the netlist, the libraries). Putting a fill back takes
+      0.45 to 0.9 s, half of it for connections of zones that did not change
+- [ ] With KiCad late: a symbol moved with `m` and a click lands 5 mm off at times, and Return during a drag begins another move
+- [ ] Undo: `max_undo_items` has no effect, as two classes hold it each for itself
 - [ ] `pcb.first`: what is left of its time is `Room.upset`, which goes through all entries for each place; parts with keep-outs or copper drawings of their own still read it anew
 - [ ] `kr read` finds a net joined by mistake with a neighbour in nine cases of ten, with one far off in one of three to five: nodes of passives only, inputs and plugs on a supply
       are what it misses. `kb check --live` asks ten numbers at most: all of them before an order (user to decide)
 - [ ] KiCad's command line tests (`agent-loop/kicad_cli_tests.sh`) run by hand, not in `all.sh`: the test image has no `PIL`
-- [ ] Speed, measured (`agent-loop/speed/`, `kc log`): an edit's time on a large board is KiCad's zone fill, during which the person's window
-  stands still. First: a script's one fill at its end also in a window, as part of the last undo step; only touched zones and layers;
-  a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
+- [ ] Speed, measured (`agent-loop/speed/`, `kc log`): a rule check of what changed only, once it misses nothing. No native core, no other language: it would touch a fifth of the time
 - [ ] Review: see-through pictures of the copper, tile by tile, for the reader; narrow necks of filled areas on boards without a PROJECT.power.toml
 - [ ] The properties panel keeps what is being typed when the other editor's file changes on disk
 - [ ] BGA of 784 balls, 12 layers (vme-wren): all but some of its 608 lines are laid in ten minutes, if the via fits between the balls. Going on from such a plan lays more of
@@ -97,8 +99,7 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [ ] API: a request to delete a rule check's markers; after `kc drc --show`/`kc erc --show` with findings `kc look` can only plot
 - [ ] Clicks count where they were made, also when KiCad is late, and edits wait for the person's hand. To do: a click whose
       release KiCad gets to after the next press is lost; touchpads and Wayland were not tried
-- [ ] Memory: with a board of 12 MB edited every 5 s, what is in use grows by some 5 MB a minute (`history_test.py --heap`); undo steps
-      with whole zone fills in them, perhaps
+- [ ] Memory: the symbol libraries stay loaded, 1 GB, as ERC and 30 other places read them; what a day of use adds is to be seen (`agent-loop/memory_test.py`)
 - [ ] What an open commit has changed on a board is drawn, and can be clicked, where it is
 - [x] Cheaper saving, `fastsave`: 90 % of an autosave's time on the main thread is making the text (about 140 ms for a
       3 MB board, 230 ms for 6 MB). Same bytes, faster numbers, UUIDs and line breaks. Writing in the background only if that
