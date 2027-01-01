@@ -60,7 +60,9 @@ Beyond KiCad itself, one repository with several skills (user, 25 Dec), each pub
 - [x] Virtual-display test bed in `agent-loop/`, which a person can watch and take part in
 - [x] One branch with everything, on top of the bug-fix project's `fixes`, rebased on upstream of 31 Dec, tested as a whole before each publication (`agent-loop/all.sh`)
 - [ ] API: the title block is that of the sheet on the screen, not the root's
-- [ ] After the undo of a fill, rings of vias are missing in Gerbers until the next fill, on boards with unused rings removed
+- [ ] Rings of vias and pads where unused ones are removed: a zone's outline moved without a fill, then filled, then only the fill undone; a zone deleted with nothing else to fill.
+      Both are right again after the next fill, which `kc export` makes
+- [ ] RoyalBlue54L (demo): after an undo some teardrops have another priority or are missing; older than our changes, not looked into
 - [ ] Tests that go by the clock fail now and then: `place hold` (5 parts far from their pins, 4 allowed), `route demos` (a detour of 68 mm, 60 allowed), `place steps` (a menu is open)
 - [ ] The person's window beside an agent (`agent-loop/speed/lag.py`): about 1 s at most on a large board. What is left is drawing it anew and rebuilding all connections
 - [ ] A fill gives a loose track at a free via another net, silently and beyond undo
