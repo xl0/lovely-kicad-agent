@@ -191,11 +191,12 @@ For KiCads without a window on a machine that others work on: waits until none r
 keeps its turn until that has ended. It ends a KiCad that COMMAND left behind, never another's. It helps only as far as all go through it:
 the KiCads of those who don't are waited for, but may start in the middle.
 
-    agent-loop/test_fills.py [headless|window|steps|random|random-window ...] [--demo DEMO] [--seeds 1:3]
+    agent-loop/test_fills.py [headless|window|steps|random|random-window ...] [--demo DEMO] [--seeds 1:3] [--teardrops]
 
 Does `kc` know when zones are filled (fills.py)? After each kind of change, by a client, by the person, on disk, it must look again; a script that fills once
 at its end, or is killed before it, must leave the board as one that fills after each block. `steps`: in a window, undo and redo of all or some of its blocks, by `kc`
-and by the person, bring back the board to the byte; and `kc drc`, on a copy, says what a check in the window does. 2 to 4 minutes each.
+and by the person, bring back the board to the byte; and `kc drc`, on a copy, says what a check in the window does. 2 to 4 minutes each. `--teardrops`: steps and random on a copy whose pads
+and vias all have teardrops (`with_teardrops` writes them into the text of any board).
 
     agent-loop/test_bed.py PROJECT.kicad_pro [OUT_DIR]
 
@@ -272,7 +273,7 @@ or lay tracks with and without a fill, fill, save, checks, pictures, sync, undo:
 call stacks (`files/heapprof.c`, preloaded). Growth of the resident size alone is freed memory that malloc keeps.
 `--pings`: another client asks all the time, and the line says how long the answers took. Where KiCad calls `malloc_trim` the line says how often, how long, and how long
 the main thread waited for memory meanwhile; `HEAP_NO_TRIM=1` leaves it out, to see what it is worth.
-On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills`, `window-undo-fills-dropped` and `window-undo-limit` (`max_undo_items`) hold what was mended. `window-undo-rings` and `window-undone-fill`: the rings of vias and pads after undo and redo of fills, in the file and in the picture.
+On a large board it takes gigabytes: on the build host, with `RUN=` of all.sh. The checks `memory-given-back`, `window-undo-fills`, `window-undo-fills-dropped` and `window-undo-limit` (`max_undo_items`) hold what was mended. `window-undo-rings` and `window-undone-fill`: the rings of vias and pads after undo and redo of fills, in the file and in the picture. `window-undo-teardrops`: teardrops likewise, and none left behind beside its successor.
 Whisper-cam's array (14 MB, 790 parts), window, stock libraries: 4.2 GB when opened, of which 1.4 GB are the stock footprints and 1.0 GB the symbols; without a window 0.5 GB.
 
 ## After a merge of KiCad branches

@@ -1202,6 +1202,9 @@ def lay_open(c, a, d):
     spared = {n: of for n, of in cost.items() if n in names and still[n] and n not in of_pairs}
     lines = [f'{len(names)} net{"s" * (len(names) > 1)}, ' + (f'{wanted} lines: {max(wanted - lines_left, 0)} laid, {lines_left} open' if wanted else f'laid again, {lines_left} open') +
              f'. {sum(t.length() for t in tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
+    has_drops = lambda x: isinstance(x, Via) and x.proto.teardrop.mode == bt.PTM_ENABLED
+    if any(map(has_drops, before.values())) and (bare := sum(not has_drops(x) for x in vias)):
+        lines.append(f'{bare} of these vias have no teardrops, as others here do: last of all `kc teardrops` gives them some')
     more_mm = sum(t.length() for t in tracks if t.net.name not in names) / MM
     if more_mm > max(30, 0.2 * sum(t.length() for t in tracks if t.net.name in names) / MM):
         lines.append(f'{more_mm:.0f} mm OF IT IN OTHER NETS, not asked for: the new tracks cut their zones, and this joins the pieces again: {some(sorted({t.net.name for t in tracks} - names))}. '

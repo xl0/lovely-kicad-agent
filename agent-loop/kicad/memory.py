@@ -8,7 +8,7 @@ import tempfile
 import time
 import uuid
 
-from support import Headless, bed, note, ok, read, same, write  # first: it finds kipy
+from support import Headless, bed, differences, note, ok, read, same, write  # first: it finds kipy
 
 from headless import STOCK
 from kipy.common_types import Commit
@@ -249,6 +249,72 @@ def undo_rings(project):
         subprocess.run([f'{bed.PREFIX}/bin/kicad-cli', 'pcb', 'drc', '--refill-zones', '--save-board', '-o', f'{scratch}/drc.rpt', copy], capture_output=True)
         fresh = rings(read(copy))
         ok('all undone: the rings are those of a fresh fill of a copy', now == fresh, f'{sum(now.get(i) != fresh.get(i) for i in fresh)} are not')
+
+
+def undo_teardrops(project):
+    """Edits make the teardrops round them anew. None stays behind beside its successor, also at vias without rings on layers where nothing is joined to them,
+    and undo and redo, by the person and by the client, with fills at once and with zones that are only marked, bring back those that were: in the file, too"""
+    import collections
+    from kipy.proto.board import board_types_pb2 as bt
+    from kipy.proto.common.commands.editor_commands_pb2 import ApplyEdits, ApplyEditsResponse
+    from kipy.proto.common.types.base_types_pb2 import KIID
+    from kipy.geometry import Vector2
+    from kipy.util import pack_any
+    from windows import PCB, window
+    with window(project, PCB) as w:
+        b = w.client(100000).get_board()
+        path = w.project.removesuffix('pro') + 'pcb'
+        fill = lambda: b.refill_zones(poll_interval_seconds=0.1, max_poll_seconds=100)
+        vias = b.get_vias()
+        for v in vias:
+            v.padstack.unconnected_layer_removal = bt.ULR_REMOVE
+        b.update_items(vias)
+        fill()
+
+        def teardrops():
+            """By layer, net and outline: two alike are one too many"""
+            return collections.Counter((z.net.name, str(z.proto.layers), str(z.proto.outline), z.priority) for z in b.get_zones() if z.proto.type == bt.ZT_TEARDROP)
+
+        def saved():
+            b.save()
+            return b'\n'.join(sorted(re.split(rb'\n(?=\t\()', re.sub(rb'\n\)\s*$', b'\n', read(path)))))
+
+        # Moved parts, and vias of another size: their teardrops on all layers go
+        parts = sorted((f for f in b.get_footprints() if len(f.definition.pads) == 2), key=lambda f: f.id.value)[:3]
+        some = sorted((v for v in vias if v.net.name and v.net.name != 'GND'), key=lambda v: v.id.value)
+        for mark in False, True:
+            states, steps = [(saved(), teardrops())], []
+            for k in range(6):
+                if k % 2:
+                    items = b.get_items_by_id([v.id for v in some[k::6]])
+                    for v in items:
+                        v.diameter += 20000
+                else:
+                    items = b.get_items_by_id(parts[k // 2].id)
+                    items[0].position = Vector2.from_xy(items[0].position.x + 200000, items[0].position.y + 100000)
+                steps.append(KIID(value=str(uuid.uuid4())))
+                command = ApplyEdits(id=steps[-1], message='x', edits=[pack_any(b.update_command(items))], mark_zones=mark, refill_zones=not mark)
+                command.header.document.CopyFrom(b.document)
+                b._kicad.send(command, ApplyEditsResponse)
+                states.append((saved(), teardrops()))
+            changed = [sum(((x[1] - y[1]) + (y[1] - x[1])).values()) for x, y in zip(states, states[1:])]
+            ok(f'zones {"only marked" if mark else "filled"}: six edits, {changed} teardrops come or gone', all(changed[1::2]), changed)
+            alike = lambda t: sum(n - 1 for n in collections.Counter(key[:3] for key in t.elements()).values())
+            fill()
+            pairs = alike(states[-1][1]), alike(teardrops())  # a few are as they should be, of two tracks to one place: a fill of all makes all teardrops anew
+            ok('  none stays behind beside its successor', pairs[0] <= pairs[1], pairs)
+            w.undo('PCB Editor')
+            by_client = {'undone': lambda k: b.undo_commit(Commit(steps[-k])), 'done again': lambda k: b.redo_commit(Commit(steps[k - 1]))}
+            for who, back, again in ('by the person', *[lambda k, r=r: w.undo('PCB Editor', redo=r) for r in (False, True)]), ('by the client', by_client['undone'], by_client['done again']):
+                for turn, go, wanted in ('undone', back, states[-2::-1]), ('done again', again, states[1:]):
+                    wrong = []
+                    for k, (text, there) in enumerate(wanted, 1):
+                        go(k)
+                        now, file = teardrops(), saved()
+                        if mark:  # rings that zones give follow their fills, which are out of date here
+                            text, file = (re.sub(rb'\(zone_layer_connections[^)]*\)', b'', x) for x in (text, file))
+                        wrong += [f'step {k}: {sum((there - now).values())} gone, {sum((now - there).values())} that were not there; {differences(text, file)}'] * (now != there or file != text)
+                    ok(f'  {turn} {who}: teardrops and file as they were', not wrong, wrong)
 
 
 def footprints_on_demand(project):

@@ -1,13 +1,13 @@
 #!/usr/bin/python3
 """Does `kc` know when the zones of a board are filled (skills/kicad, fills.py)? A stale fill passed as good is what must not happen.
 
-    agent-loop/test_fills.py [headless|window|steps|random|random-window ...] [--demo openair-max/One-Air-Max] [--seeds 1:6]
+    agent-loop/test_fills.py [headless|window|steps|random|random-window ...] [--demo openair-max/One-Air-Max] [--seeds 1:6] [--teardrops]
 
 headless, window: after each kind of change `kc` must not take the fills for proven; after a fill, a check and a look it must. In a window the
 person makes the changes, too. steps: in a window, the one fill of a script with several blocks, and undo and redo of all or some of them by kc and by the
 person: the board to the byte as it was, and no stale fill passed as good; and `kc drc` on a copy says what a check in the window would. random: scripts of random
 edits, once with a fill after each block, once with the one at the end: the copper by net and layer and the net of every item must be the same, and another
-fill must change nothing (random-window: in a window)."""
+fill must change nothing (random-window: in a window). --teardrops: steps and random on a board whose pads and vias all have teardrops."""
 import argparse
 import json
 import os
@@ -48,12 +48,14 @@ if os.path.exists(pcb.fills.proof): os.remove(pcb.fills.proof)
 print('STALE', pcb.outdated())"""
 CONTENT = """
 import json
+from kipy.proto.board.board_types_pb2 import ZT_TEARDROP
 from kicad_agent.board import copper
 zones = [z for z in pcb.api.get_zones() if not z.is_rule_area()]
 nets = {i.id.value: i.net.name for i in (*pcb.api.get_tracks(), *pcb.api.get_vias(), *pcb.api.get_pads(), *zones) if i.net}
 key = lambda i: json.dumps([type(i).__name__, i.net.name, str(i.start if hasattr(i, 'start') else i.position), str(getattr(i, 'end', '')), getattr(i, 'layer', 0)])
 print('CONTENT ' + json.dumps([sorted(map(key, (*pcb.api.get_tracks(), *pcb.api.get_vias()))), sorted(nets[p.id.value] for p in pcb.api.get_pads() if p.net),
-                               sorted([net, layer, [round(x, 3) for x in s]] for (net, layer), s in copper(zones, (0, 0)).items())]))
+                               sorted([net, layer, [round(x, 3) for x in s]] for (net, layer), s in copper(zones, (0, 0)).items()),
+                               sorted([z.net.name, str(z.proto.layers), str(z.proto.outline)] for z in zones if z.proto.type == ZT_TEARDROP)]))
 """
 # In the same KiCad: with a via that joins two nets by mistake one that opens the board anew fills it otherwise, whatever was filled before
 AGAIN = """from kicad_agent.board import same_copper
@@ -84,11 +86,31 @@ pcb.api.get_project().set_net_classes(c, MapMergeMode.MMM_MERGE)''',
 }
 
 
+TEARDROPS = ('(teardrops (best_length_ratio 0.5) (max_length 1) (best_width_ratio 1) (max_width 2) (curved_edges no) (filter_ratio 0.9) (enabled yes) (allow_two_segments yes)'
+             ' (prefer_zone_connections yes))')
+
+
+def with_teardrops(project):
+    """Every pad and via of the board gets teardrops with the next fill of all zones"""
+    path = f'{project}.kicad_pcb'
+    with open(path) as f:
+        text = re.sub(r'\n\t*\(teardrops\n.*?\n\t*\)(?=\n)', '', f.read(), flags=re.S)
+    for start, end in (r'\t\t\(pad "', r'\t\t'), (r'\t\(via\n', r'\t'):
+        text = re.sub(rf'(\n{start}(?:(?!\n{end}\)).)*?)(\n\t*\(uuid )', rf'\1\n{TEARDROPS}\2', text, flags=re.S)
+    with open(path, 'w') as f:
+        f.write(text)
+
+
+PREPARE = []  # what is done to each project before it is opened
+
+
 class Headless:
     def __init__(self, demo, d):
         shutil.copytree(os.path.dirname(f'{DEMOS}/{demo}'), f'{d}/p')
         os.mkdir(f'{d}/t')
         self.project = f'{d}/p/{os.path.basename(demo)}'
+        for change in PREPARE:
+            change(self.project)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('KICAD_API', 'KC_', 'CLAUDE'))} | {'TMPDIR': f'{d}/t', 'KICAD_PROJECT': self.project}
         kc(self.env, 'start', '--convert')
 
@@ -100,15 +122,16 @@ class Headless:
 
 
 class Window:
-    def __init__(self, demo, d, prepare=None):
+    def __init__(self, demo, d, *prepare):
         os.environ['KICAD_BEDS'] = d
         import bed as beds
         beds.BEDS = d
         source = f'{DEMOS}/{demo}'
-        if prepare:
+        if prepare := [*PREPARE, *prepare]:
             shutil.copytree(os.path.dirname(source), f'{d}/s/p')
             source = f'{d}/s/p/{os.path.basename(demo)}'
-            prepare(source)
+            for change in prepare:
+                change(source)
         self.bed = beds.Bed.up(f'{source}.kicad_pro', 'b')
         self.project = self.bed.project.removesuffix('.kicad_pro')
         self.env = self.bed.env() | {'KICAD_PROJECT': self.project}
@@ -311,7 +334,8 @@ def steps(demo, _):
         check('redo: as after them', not owed() and text() == after)
         key('ctrl+z')
         check('undo by the person: it is known that fills are owed', owed())
-        check('and they are made for who asks', not stale() and not owed())
+        # As long as there is something to redo no teardrop comes or goes: then `outdated` may find, and say, that others are needed
+        check('and they are made for who asks', (not stale() or PREPARE) and not owed())
         key('ctrl+y')
         check('redo by the person: as after the script', not owed() and text() == after)
         for _ in range(3):
@@ -321,7 +345,7 @@ def steps(demo, _):
             key('ctrl+y')
         check('and redo', not owed() and text() == after)
         kc(env, 'undo', '--block')
-        check('undo of the last block: filled for the others', not owed() and not stale())
+        check('undo of the last block: filled for the others', not owed() and (not stale() or PREPARE))
         kc(env, 'redo')
         check('and what was undone can be redone', not owed() and text() == after)
         said = kc(env, 'py', script='\n'.join(MOVE % (p, -0.3) + f'\npcb.routing(pcb.part({p!r}).pads[0].net)\n' + OWED for p in parts[:2]))
@@ -400,6 +424,7 @@ import random
 r = random.Random(%d)
 import contextlib, io
 from kipy.board_types import Track, Via
+from kipy.proto.board.board_types_pb2 import ZT_COPPER
 parts = [p.ref for p in pcb.parts() if p.pads and not p.item.locked]
 for k in range(%d):
     kind = r.choice(['move', 'move', 'track', 'via', 'unroute', 'zone', 'text', 'turn', 'remove'])
@@ -415,7 +440,7 @@ for k in range(%d):
             elif kind == 'remove': e.remove(sorted(pcb.api.get_vias(), key=lambda v: (v.position.x, v.position.y))[int(a * 5)])
             elif kind == 'text': e.note('T', (q.at[0] + dx, q.at[1] + dy))
             elif kind == 'zone':
-                z = sorted((z for z in pcb.api.get_zones() if not z.is_rule_area()), key=lambda z: z.id.value)[0]
+                z = sorted((z for z in pcb.api.get_zones() if z.proto.type == ZT_COPPER), key=lambda z: z.id.value)[0]
                 z.clearance = round(100000 * (1 + 5 * a)); e.update(z)
     except Problem as error:
         print('Problem:', error)
@@ -431,13 +456,17 @@ def random_(demo, seeds, kind=Headless):
         found = {}
         for way in ('each', 'end'):
             with tempfile.TemporaryDirectory(prefix='tf', dir='/tmp') as d, kind(demo, d) as h:
-                if kind is Window:  # where only what an edit touches is filled, either way, and nothing is proven: so both begin with all filled
+                if kind is Window or PREPARE:  # where only what an edit touches is filled, either way, and nothing is proven: so both begin with all filled. That makes teardrops, too
                     kc(h.env, 'refill')
                 script, t = RANDOM % (seed, 12), time.time()
                 said = kc(h.env, 'py', script=EACH * (way == 'each') + script)
                 t = time.time() - t
                 if kind is Window:
                     check(f'seed {seed}: nothing owed at the end', 'OWED False' in kc(h.env, 'py', script=OWED))
+                    if PREPARE and way == 'each':  # KiCad by itself judges by the old fill which teardrops a zone spares
+                        kc(h.env, 'refill')
+                    elif PREPARE:
+                        check(f'seed {seed}: and a fill of a copy finds nothing else', 'STALE False' in kc(h.env, 'py', script=TRUTH))
                 elif way == 'each':
                     kc(h.env, 'refill')
                 else:
@@ -450,6 +479,7 @@ def random_(demo, seeds, kind=Headless):
         check(f'seed {seed}: the same said', a[0] == b[0], f'\n{a[0]}\n---\n{b[0]}')
         for n, what in enumerate(('tracks and vias, their nets', 'nets of pads')):
             check(f'seed {seed}: the same {what} ({len(a[1][n])})', a[1][n] == b[1][n], str([x for x in a[1][n] if x not in b[1][n]][:5] + ['|'] + [x for x in b[1][n] if x not in a[1][n]][:5]))
+        check(f'seed {seed}: the same teardrops ({len(a[1][3])})', a[1][3] == b[1][3], str([x for x in a[1][3] if x not in b[1][3]][:5] + ['|'] + [x for x in b[1][3] if x not in a[1][3]][:5]))
         far = [(x, y) for x, y in zip(a[1][2], b[1][2]) if x[:2] != y[:2] or any(abs(p - q) > 0.01 + 1e-6 * abs(p) for p, q in zip(x[2], y[2]))]
         check(f'seed {seed}: the same copper ({len(a[1][2])} by net and layer), {a[2]:.1f} s and {b[2]:.1f} s', len(a[1][2]) == len(b[1][2]) and not far, str(far[:3]))
 
@@ -459,7 +489,10 @@ if __name__ == '__main__':
     p.add_argument('parts', nargs='*', default=[])
     p.add_argument('--demo', default='openair-max/One-Air-Max')
     p.add_argument('--seeds', default='1:3')
+    p.add_argument('--teardrops', action='store_true')
     a = p.parse_args()
+    if a.teardrops:
+        PREPARE.append(with_teardrops)
     first, _, last = a.seeds.partition(':')
     for part in a.parts or ['headless', 'window', 'steps', 'random', 'random-window']:
         print(f'== {part}', flush=True)

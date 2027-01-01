@@ -144,7 +144,13 @@
   Putting a fill back takes 0.3 s on a board of 800 parts, a third each for the fills, for all connections anew and for drawing. Tried and dropped: to update only the
   connections of these zones. It gains 0.03 to 0.08 s, and loose tracks at a free via get another net than by KiCad's full rebuild, which goes by the order of items.
   The copies (`SaveCopyOfDocument`) get the project's settings as they are in memory, saved or not; the files of the person's project are left alone.
-  On a board with teardrops, which are zones, KiCad fills at once. How long a window stands still: `agent-loop/speed/lag.py`.
+  How long a window stands still: `agent-loop/speed/lag.py`.
+  Teardrops are zones that KiCad makes itself. A push makes those round an edit anew, their outline for a fill, and marks the new ones; what could change the fill of another has had it made
+  anew, too. Which pads need none, as a zone joins them to their track, only a fill of all zones settles, and the clearance of those it drops stays in the other zones. So of a board
+  with teardrops the copy is always filled whole, also where that is quick, and what became of its teardrops comes back with the marked zones (`RefillZones.teardrops`, `TEARDROP_MANAGER::TakeFromCopy`:
+  by layer, net and outline, as a file has no ids of them): else every check of a copy would find the fills out of date. Not while there is something to redo: then none comes or goes.
+  A teardrop's id is its track's and its pad's together. Undo finds items by id: where the one before stayed on the board beside its successor, undo took the wrong one.
+  New vias have no teardrops of their own accord, by hand or by `kc route`: the setting is each via's.
   `sheets.py` (`e.new_sheet`, `e.to_sheet`, `e.sheet_pins`): works on each sheet as the block is to leave it (`Drawn`) and sends the difference at the end, all
   sheets in one `ApplyEdits`. An item goes to another sheet by a delete there and a create here with its id. Wires to what stays are cut at the point nearer to either
   side (`_cut`); names are kept by net (`published`), as a global label's name must be no other net's. A hierarchical label never goes: it is its sheet's port.

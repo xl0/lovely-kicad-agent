@@ -51,6 +51,7 @@ CHECKS = {
     'window-undo-fills': ('memory', 'undo_fills', (), ['cm5_minima/CM5_MINIMA_3']),
     'window-undo-fills-dropped': ('memory', 'undo_fills_dropped', (), ['cm5_minima/CM5_MINIMA_3']),
     'window-undo-rings': ('memory', 'undo_rings', (), ['stickhub/StickHub', 'cm5_minima/CM5_MINIMA_3']),
+    'window-undo-teardrops': ('memory', 'undo_teardrops', (), ['royalblue54L_feather/RoyalBlue54L-Feather']),
     'window-undo-limit': ('memory', 'undo_limit', (), [PIC]),
     'window-footprints-on-demand': ('memory', 'footprints_on_demand', (), [PIC]),
     'library-update-symbols': ('library_update', 'updated_symbols', (), [TWICE]),
