@@ -1153,7 +1153,7 @@ def gui(out, film):
 
         before, files = run.kc('py', stdin=STATE), [text(f) for f in run.files]
         run.kc('py', stdin=MOVE)
-        run.says('whose changes are unsaved', run.kc('status'), "board: unsaved: 2 through the API ('Move R8', 'Update Netlist')", 'the person sees: Active layer')
+        run.says('whose changes are unsaved', run.kc('status'), "board: unsaved: 2 through the API ('Move R8', 'Update Netlist')", 'the person sees: Active layer', 'the person last clicked, scrolled or typed in this KiCad ')
         run.says("the person's file is not saved unasked", run.kc('save', code=1), 'saving is for them', 'Move R8')
         run.check('nor by anything else', files == [text(f) for f in run.files])
         run.kc('py', stdin="show('R8')")
@@ -1304,6 +1304,26 @@ def gui(out, film):
                   "the person's view of the board" in run.kc('look'), r)
         variants(run)
         run.says('selection names the variant', run.kc('selection'), "schematic, showing design variant 'Lite':", "board, showing design variant 'Lite':")
+        # last: the scenes before count on where pointer and view are
+        def idle(act):
+            """How much longer ago the person's last input is, by `kc status`, than `act`"""
+            at = time.time()
+            act()
+            told = re.search(r'the person last clicked, scrolled or typed in this KiCad (\d+) s ago', run.kc('status'))
+            return int(told[1]) - (time.time() - at) if told else None
+        for what, act in (('wheel', lambda: bed.click(955, 606, 'PCB', button=4)), ('key', lambda: bed.key('Escape', 'PCB'))):
+            time.sleep(4)
+            run.check(f'the {what} is input of theirs', (r := idle(act)) is not None and r < 1, r)
+        time.sleep(4)
+
+        def nobody():
+            bed.focus('Schematic')
+            bed.focus('PCB')
+            for x in range(600, 800, 20):
+                beds.xtest.fake_input(bed.x, beds.X.MotionNotify, x=x, y=500)
+                bed.x.sync()
+            run.kc('py', stdin="show('R8')")
+        run.check('a pointer that moves, focus and an agent are not', (r := idle(nobody)) is not None and r > 2, r)
     finally:
         bed.down()
     bed = beds.Bed.up(TWICE, f'test-{os.getpid()}')  # one that KiCad changes on opening it

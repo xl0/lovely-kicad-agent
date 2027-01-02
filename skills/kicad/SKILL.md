@@ -28,13 +28,14 @@ Units are mm, y points down. Parts go by reference (`U1`), pins and pads as `U1.
    last one: take it into account. If they undid an edit of yours, don't make it again: ask. So too if `kc undo` refuses.
 4. **Ask first**, and do it only after their yes: converting a project in an older format (`kc start --convert`; until then it is read-only, after it
    the older KiCad can't open it any more), a window on their screen (`kc start --window`), ending their KiCad (`kc stop --asked`).
+   If they have agreed but not said when: once `kc status` says that they have done nothing in it for a quarter of an hour and nothing is unsaved.
 5. **"Locked"**: another KiCad has the project. Pass on what it says. Don't delete lock files, and don't work on the files instead.
 6. **Other agents**: each takes a name, `kc --as NAME COMMAND` in every command (or `KC_AGENT`); put it into a sub-agent's brief. `kc undo` keeps to
    your own steps then.
 
 ## Start
 
-    kc status        # which projects are open, whose changes are unsaved, what the person sees
+    kc status        # which projects are open, whose changes are unsaved, what the person sees, when they last clicked, scrolled or typed there
     kc start         # connect to the KiCad that has the project; if none has, start one without a window. `kc stop` ends that one
     kc reload        # after files of the project were changed on disk (git, a script)
 

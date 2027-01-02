@@ -1479,7 +1479,7 @@ def state(project=None):
     here = running(0)
     for path, client, projects in here:
         for p, kinds in projects.items():
-            session = Session(p, path, client)
+            session, idle = Session(p, path, client), None
             session.tells &= bool(project) and p == os.path.realpath(project)  # of another project it is for the agent that works there
             lines.append(f'{p}  ({"a KiCad without a window" if session.headless else "open in KiCad"})')
             if working := workers(p):
@@ -1500,9 +1500,13 @@ def state(project=None):
                         continue
                     lines.append(f'  {name}{showing}: {"unsaved: " + unsaved if unsaved else "saved"}' + ('; read-only: older format' if read_only else ''))
                     if not session.headless:
-                        lines.append('    the person sees: ' + '; '.join(d.api.get_view().text.splitlines()))
+                        view = d.api.get_view()
+                        lines.append('    the person sees: ' + '; '.join(view.text.splitlines()))
+                        idle = getattr(view, 'seconds_since_input', None)
                 elif os.path.exists(p + SUFFIX[k]):
                     lines.append(f'  {"board" if k == PCB else "schematic"}: its editor is closed')
+            if idle is not None:
+                lines.append(f'  the person last clicked, scrolled or typed in this KiCad {f"{idle} s" if idle < 120 else f"{idle // 60} min"} ago')
             session.remember()
         if client.waits:
             lines.append(f'{started_with(client.pid) or "a KiCad"}  (process {client.pid}) does not say what it has open: {client.waits}')

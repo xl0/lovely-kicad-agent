@@ -52,6 +52,8 @@ What one breaks there without noticing:
   reload, takes a `KEEP_WINDOWS`.
 - Only what the person has *begun* keeps an edit out, not a tool that is merely on. It is known from what tools set anyway: the
   view pans by itself, or the pointer is kept in the canvas, until the end. A new tool that does as the others needs nothing more.
+- KiCad keeps the time of the person's last click, key or wheel turn in any of its windows (`PGM_BASE::FilterAppEvent`, `seconds_since_input` of
+  `GetEditorView`, `kc status`): an agent that has to close it waits until nobody works there.
 - A click counts where it was made, however late KiCad gets to it; a tool that is slow to begin asks
   `VIEW_CONTROLS::IsPointerAhead` before it warps the pointer.
 - A dialog that would open during a request is a refusal with its reason instead. An older format opens read-only until
