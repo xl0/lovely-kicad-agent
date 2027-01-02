@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`kc widen`, `kc exits` and `kc teardrops` on small boards made here, in KiCads without a window: what it promises. A minute. Ends with 1 if something failed.
+"""`kc widen`, `kc teardrops` and how new tracks lead out of their pads, on small boards made here, in KiCads without a window: what it promises. A minute. Ends with 1 if something failed.
 
     KICAD_AGENT_PREFIX=dist/NAME test_widen.py [--source KICAD_SOURCE_TREE] [--part lines]"""
 import argparse
@@ -96,9 +96,9 @@ class Board:
             check(f'KiCad\'s command line finds nothing new in: {command} {" ".join(arguments)}', not code and not new and '0 errors and 0 warnings' in out, f'{new}\n{out}')
         return out, d and os.path.basename(d)
 
-    def applied(self, *arguments, command='widen'):
+    def applied(self, *arguments):
         """(what the plan told, {net: its tracks (width, x, y, x, y)}, open lines) with the plan on the board, which is taken back after that"""
-        out, number = self.widen(*arguments, command=command)
+        out, number = self.widen(*arguments)
         before = self.py(STATE)
         code, told = self.kc('route', '--apply', str(number))
         check('  --apply: as the plan said', not code and 'as the plan said' in told, told)
@@ -265,23 +265,26 @@ def exits():
         return worst
     state, was = b.py(STATE), by_net(b.was)
     check('as made: tracks lie beside their pads', all(over(was, n) > 0.03 for n in ways if n not in ('Y_N',)), {n: over(was, n) for n in ways})
-    out, now, left = b.applied(command='exits')
-    check('exits: a track that sticks out over the edge of its pad, or runs beside it, leaves over the end', all(over(now, n) < 0.011 for n in ('OUT', 'RUN', 'TEE', 'FAT')), f'{ {n: over(now, n) for n in ways} }\n{out}')
+    out, now, _ = b.applied('OUT', 'FAT', 'LONE')
+    check('widen: no wider than the pad beside its neighbour, wide beyond that', long(now['OUT'], 0.4) > 3 and over(now, 'OUT') <= over(was, 'OUT') + 1e-6 and over(now, 'FAT') <= over(was, 'FAT') + 1e-6, f'{now["OUT"]}\n{out}')
+    check('the open board has not changed for a plan', b.py(STATE) == state)
+    out = b.py("""
+from kicad_agent.exits import lead_out
+print(*lead_out(pcb, pcb.api.get_tracks())[0])""")  # as on the copy of a plan
+    now, left = json.loads(b.py(TRACKS))
+    now = by_net(now)
+    b.kc('save')
+    check('KiCad\'s command line finds nothing new with tracks led out', not (new := errors(b.pcb) - b.errors), new)
+    check('a track that sticks out over the edge of its pad, or runs beside it, leaves over the end', all(over(now, n) < 0.011 for n in ('OUT', 'RUN', 'TEE', 'FAT')), f'{ {n: over(now, n) for n in ways} }\n{out}')
     check('  nothing is open, what joins it on the way stays joined', not left, out)
     check('  the pad at its other end keeps its place', all(any(ways[n][1][-1] in ((a, c), (u, v)) for _, a, c, u, v in now[n]) for n in ('OUT', 'RUN', 'TEE', 'FAT')), dict(now))
     check('  no piece lies within a pad alone', not [t for n in ('OUT', 'RUN', 'TEE') for t in now[n] if all(abs(p - x) < w / 2 and abs(q - ways[n][0]) < h / 2 for p, q in (t[1:3], t[3:]))], dict(now))
     check('  a track wider than its pad is as narrow as that beside it, and as wide as it was after it', {t[0] for t in now['FAT']} == {0.3, 0.5} and long(now['FAT'], 0.5) > 4, now['FAT'])
-    check('  a pad with nothing beside it, one that is shut in, a locked track stay as they are, the last two with a word why', all(now[n] == was[n] for n in ('LONE', 'SHUT', 'KEPT')) and
-          re.search('left, .* in the way: .*SHUT', out) and re.search('locked.*: 1: ', out), out)
+    check('  a pad with nothing beside it, one that is shut in, a locked track stay as they are', all(now[n] == was[n] for n in ('LONE', 'SHUT', 'KEPT')), out)
     grown = {n: long(now[n], 0) - long(was[n], 0) for n in ways}
     check('  a pair moves alike', over(now, 'X_P') < 0.011 and over(now, 'X_N') < 0.011 and abs(grown['X_P'] - grown['X_N']) < 0.03, f'{grown}\n{out}')
-    check('  or not at all', now['Y_P'] == was['Y_P'] and now['Y_N'] == was['Y_N'] and 'alike: 1' in out, out)
+    check('  or not at all', now['Y_P'] == was['Y_P'] and now['Y_N'] == was['Y_N'], out)
     check('  a net of a rule for lengths keeps its length', abs(grown['SPAN']) < 0.051, f'{grown}\n{out}')
-    out, now, _ = b.applied('OUT', 'FAT', 'LONE')
-    check('widen: no wider than the pad beside its neighbour, wide beyond that', long(now['OUT'], 0.4) > 3 and over(now, 'OUT') <= over(was, 'OUT') + 1e-6 and over(now, 'FAT') <= over(was, 'FAT') + 1e-6, f'{now["OUT"]}\n{out}')
-    check('the open board has not changed for a plan', b.py(STATE) == state)
-    out, now, _ = b.applied('RUN', 'P1*', command='exits')
-    check('with nets or parts named only these', over(now, 'RUN') < 0.011 and over(now, 'OUT') < 0.011 and now['TEE'] == was['TEE'], out)
     b.kc('stop', '--discard')
 
 
@@ -315,22 +318,17 @@ def teardrops():
     check('  the via whose teardrop would reach into a keep-out stays without, and is named with why', now['via 8.00,12.90'] == was['via 8.00,12.90'] and re.search(r'left as they were.*(allowed_items|items_not_allowed): via 8.00,12.90 \(K\)', out), out)
     check('  so does the one that would take a spoke from the pad beside it', now['via 31.50,31.10'] == was['via 31.50,31.10'] and re.search(r'^2 left as they were.*starved_thermal: via 31.50,31.10 \(S\)', out, re.M), out)
     check('  the other ends of these tracks have theirs', has('K')[0] == has('S')[0] == 1, now)
-    check('  who gets none is counted by why', has('BIG') == [0, True, 0.5] and re.search('no track at it: [1-9]', out) and re.search(r'nearly: 2\n', out) and re.search(r'its zone joins it: 1, P41.1', out), out)
-    check('  an antenna and pads for solder balls are left out', not has('ANT1')[1] and not any(now[f'U1.{k}'][1] for k in range(9)) and 'antenna\'s by the name: ANT1' in out and '9 of U1' in out, out)
+    check('  who gets none is counted', has('BIG') == [0, True, 0.5] and re.search('[1-9] more have the setting now but get none', out), out)
+    check('  pads for solder balls are left out', not any(now[f'U1.{k}'][1] for k in range(9)) and '9 of U1' in out, out)
     code, out = b.kc('teardrops', '--apply', re.search(r'plan (\d+) ', told)[1])
     check('a second time: refused', code and 'nothing done' in out, out)
     out = b.kc('teardrops', 'A')[1]
     check('what has some keeps them: nothing to do', 'nothing to do' in out and 'had teardrops before' in out, out)
-    out, now, _ = planned('A', '--size', '40,80', '--curved')
-    check('--size is for those that have some, too', has('A')[2] == 0.4 and has('W')[2] == 0.5, now)
-    under = 'A', '--again', '--keep-off', '12,0,16,60:F.Cu'  # A has to go to the back and up again
-    check('`kc route` tells of new vias without teardrops on a board that has some', re.search('[1-9] of these vias have no teardrops', out := b.kc('route', *under)[1]), out)
     out, now, _ = planned('--off', '--leave', 'A')
     check('--off takes them off, --leave not those', [k for k, (n, *_) in now.items() if n] == [f'{ref["A"]}0.1', f'{ref["A"]}1.1'], now)
     out, now, _ = planned('--off')
     check('  all: no teardrop is left', not any(n or on for n, on, _ in now.values()), now)
     anew()
-    check('  on one without it does not', ' 2 vias' in (out := b.kc('route', *under)[1]) and 'teardrops' not in out, out)
     area = '''
 with pcb.edit('area') as e:
     e.zone(None, [sys.argv[3]], [(x, y) for x, y in zip(*[iter(map(float, sys.argv[1].split(',')))] * 2)], keepout='teardrops', name=sys.argv[2] or None)'''
@@ -348,8 +346,8 @@ with pcb.edit('area') as e:
     _, now, _ = planned('U1', 'ANT1', '8,12.9', '--leave', '20,44')
     check('parts, nets and places can be named, also what is left out by itself', [k for k, (_, on, _) in now.items() if on] == [f'{ref["ANT1"]}0.1', *(f'U1.{k}' for k in range(9))] or {k for k, (_, on, _) in now.items() if on} == {f'{ref["ANT1"]}0.1', *(f'U1.{k}' for k in range(9))}, now)
     anew()
-    _, now, _ = planned('--area', '5,5,25,20', '--only', 'smd')
-    check('--area and --only', {k for k, (_, on, _) in now.items() if on} == {f'{ref["A"]}0.1', f'{ref["A"]}1.1', f'{ref["K"]}0.1'}, now)
+    _, now, _ = planned('5,5,25,10')
+    check('a box', {k for k, (_, on, _) in now.items() if on} == {f'{ref["A"]}0.1', f'{ref["A"]}1.1'}, now)
     anew()
     # The person has been at it since
     n = b.widen(command='teardrops')[1]

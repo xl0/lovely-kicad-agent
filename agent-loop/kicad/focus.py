@@ -317,7 +317,7 @@ def requests_of(a):
         ('kc sync', call('sync')),
         ('kc sync --dry', call('sync', '--dry')),
         ('kc update --dry', call('update', '--dry')),
-        ('kc update', call('update', 'R1', 'U1', '--texts', '--anyway')),
+        ('kc update', call('update', 'R1', 'U1', '--anyway')),
         ('kc refill', call('refill')),
         ('kc drc --parity', call('drc', '--parity')),
         ('kc erc', call('erc')),

@@ -1,4 +1,4 @@
-"""`kc exits`: a pad's track leaves over the end of the pad, not through the gap to the pad beside it. Runs on the copy, as `route.lay_open` does.
+"""A pad's track leaves over the end of the pad, not through the gap to the pad beside it: what `kc route` and `kc fanout` do with their new tracks, on the copy.
 
 Where a pad of another net stands close beside a pad, copper in the gap between the two fits the rules, but is where solder bridges. Such a track gets its
 first pieces laid anew: from the middle of the pad straight out past its end, then on to the old line, which keeps its place from there on, or onto the next
@@ -6,23 +6,18 @@ piece of it that this straight meets (then all of the first piece slides over). 
 KiCad's rule check has the last word: what it finds goes back."""
 import collections
 import copy
-import fnmatch
 import math
-import time
 
 from kipy.board_types import ArcTrack, Pad, Track, Via
 from kipy.geometry import Vector2
 from kipy.proto.board import board_types_pb2 as bt
-from kipy.proto.common.commands import editor_commands_pb2
-from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 from kipy.proto.common.types.enums_pb2 import KiCadObjectType
 
 from . import progress
-from .boardio import EDGE, MM, PAD, TRACK, VIA, distance, inside, ratsnest, refill
-from .facts import names as some, short, violations
+from .boardio import MM, distance, inside, ratsnest, refill
 from .pairs import like_pairs
 from .room import Room, sides
-from .route import copper, judged, matching, other_of_pair, picture, plan as planned, wrong_in
+from .route import copper, judged, other_of_pair
 from .widen import CELL, SLACK, Lines, Piece, apart, cells, left_out, nearest
 
 CLOSE = 0.6  # mm: a pad of another net so near stands beside a pad
@@ -182,10 +177,10 @@ def pins_of(things, parts):
 class Line:
     """Tracks in a row between two places where they end or others join. at: its corners; widths: between them; pins: the Pin in which it begins, or None, and that in which it ends;
     pieces: what of it lies in the grid"""
-    __slots__ = 'strand', 'net', 'layer', 'at', 'widths', 'pins', 'pieces', 'was', 'known', 'why', 'like'
+    __slots__ = 'strand', 'net', 'layer', 'at', 'widths', 'pins', 'pieces', 'was', 'known', 'like'
 
     def __init__(self, strand, net, layer, at, widths, pins):
-        self.strand, self.net, self.layer, self.at, self.widths, self.pins, self.pieces, self.was, self.known, self.why = strand, net, layer, at, widths, pins, [], (at, widths), {}, {}
+        self.strand, self.net, self.layer, self.at, self.widths, self.pins, self.pieces, self.was, self.known = strand, net, layer, at, widths, pins, [], (at, widths), {}
 
     def seen(self, end):
         """(corners, widths) from that end on"""
@@ -330,7 +325,7 @@ class Exits(Lines):
             self.put(p)
 
     def hinders(self, p, line, olds, pin):
-        """What is in the way of a piece that is to take the place of these: something it would come too near to, and nearer than they are"""
+        """Whether something is in the way of a piece that is to take the place of these: it would come too near to it, and nearer than they are"""
         r, start = p.width / 2, p.a
         if pin.has(p.a):  # in the pad it may touch what else leaves there
             ux, uy, far = pin.ways[0]
@@ -349,18 +344,17 @@ class Exits(Lines):
             for x1, y1, x2, y2, other in o.sides:
                 d = apart(*a, *p.b, x1, y1, x2, y2)
                 if d < r + (0 if same else need - SLACK) + other - 1e-5 and d < min(apart(*q.a, *q.b, x1, y1, x2, y2) + (q.width - p.width) / 2 for q in olds) - 1e-6:
-                    return o
-        return None
+                    return True
+        return False
 
     def mend(self, line, end, budget=math.inf, near=False):
-        """Lays the end of a line anew if there is a way. Returns whether; else line.why[end] says why not. budget: mm that its length may change; near: it has to be soon where it was"""
+        """Lays the end of a line anew if there is a way. Returns whether. budget: mm that its length may change; near: it has to be soon where it was"""
         pin, (at, widths) = line.pins[end], line.seen(end)
         if (i := inner(at, pin)) is None:  # the pad joins what it joins
             self.lay(line, at[:1], [])
             return True
         other = line.pins[1 - end]
         if other and pin.beside(at, widths) < 2 and min(apart(*a, *b, *c, *d) for a, b in sides(pin.core) for c, d in sides(other.core)) - pin.r - other.r < CLOSE:
-            line.why[end] = 'to the pad of its net beside it'
             return False
         wide = widths[i]
         neck = min(wide, 2 * pin.half) if wide > 2 * (pin.half + OVER) else None  # so narrow it is as far as the pad goes, and half its width on
@@ -375,7 +369,6 @@ class Exits(Lines):
                     found += [(cost + (abs(y) > 0) * 3 * BEND, k, knee + corners[1:]) for cost, k, corners in ways(at, i, start, [(vx, vy, far)], wide)]
             line.known[end] = at, sorted(found, key=lambda x: x[0])
         was = other.beside(at, widths) if other else 0
-        line.why.pop(end, None)
         for _, k, corners in line.known[end][1]:
             if neck:
                 a, b = corners[:2]
@@ -389,7 +382,6 @@ class Exits(Lines):
             new, n = corners + at[k + 1:], len(corners) - 1
             back = corners[-2] if distance(corners[-2], at[k - 1], at[k]) < 1e-5 else at[k]
             if abs(length(new) - length(at)) > budget or near and math.dist(back, pin.at) > pin.ways[0][2] + APART:
-                line.why.setdefault(end, 'its length or its place beside the other of its pair has to stay')
                 continue
             for ws in dict.fromkeys([(neck or wide, *(wide,) * (n - 2), widths[k - 1])[-n:], (neck or wide, *(wide,) * (n - 1))]):
                 all_ws = [*ws, *widths[k:]]
@@ -397,11 +389,9 @@ class Exits(Lines):
                     continue
                 pieces = [self.piece(line.like, a, b, w, line) for a, b, w in zip(corners, corners[1:], ws)]
                 olds = line.pieces[len(line.pieces) - k:] if end else line.pieces[:k]
-                if not (o := next(filter(None, (self.hinders(p, line, olds, pin) for p in pieces)), None)):
+                if not any(self.hinders(p, line, olds, pin) for p in pieces):
                     self.lay(line, *((new[::-1], all_ws[::-1]) if end else (new, all_ws)))
                     return True
-                line.why.setdefault(end, self.named(o))
-        line.why.setdefault(end, 'no way over the end without a sharp bend or a detour')
         return False
 
     def mend_pair(self, line, end, other, todo):
@@ -416,18 +406,10 @@ class Exits(Lines):
         for (x, _), was in zip(two, were):
             if (x.at, x.widths) != was:
                 self.lay(x, *was)
-        for x, e in two:
-            x.why[e] = "of a pair whose lines can't move alike"
         return False
 
     def all(self):
         return (line for s in self.strands for line in s.lines)
-
-    def named(self, o):
-        if isinstance(o, Piece):
-            return 'a track in the way' if o.net else 'copper without a net in the way'
-        rule = self.asking[o.key].rule
-        return {PAD: 'a pad in the way', VIA: 'a via in the way', TRACK: 'a track in the way', EDGE: "the board's edge"}.get(rule[0] if isinstance(rule, tuple) else None, 'something else in the way')
 
     def home(self, strand):
         """Its lines where they were, and whoever has taken that room meanwhile likewise. Returns the strands changed"""
@@ -481,99 +463,26 @@ def made(strand):
 
 # ---- the work
 
-def plan(s, a):
-    a.which, a.nets, a.may_move = a.nets, (), ()  # `route.plan` takes no parts among the nets
-    return planned(s, a, over_the_ends)
-
-
-def over_the_ends(c, a, d):
-    """What `route.plan` does on the copy for `kc exits`"""
-    board, api = c.pcb, c.pcb.api
-    refill(api)
-    every = {n.name for n in api.get_nets() if n.name}
-    refs = {p.ref for p in board.parts()}
-    by_part = {r for x in a.which for r in refs if fnmatch.fnmatchcase(r, x)}
-    nets = matching([x for x in a.which if not any(fnmatch.fnmatchcase(r, x) for r in refs)], every)
-    stays = matching(a.leave, every) if a.leave else set()
-    before, was_open = copper(api), collections.Counter(e.net.name for e in ratsnest(api))
-    led = lead_out(board, before.values(), lambda pin: (not a.which or pin.net in nets or pin.name.rpartition('.')[0] in by_part) and pin.net not in stays)
-    api.save()
-
-    after, still, summary = copper(api), collections.Counter(e.net.name for e in ratsnest(api)), led.told()
-    differs = {x.id.value for s in led.lines.strands for x in made(s)[1]}
-    new, removed = [x for i, x in after.items() if i not in before or i in differs], [x for i, x in before.items() if i not in after or i in differs]
-    if not new:
-        return ['nothing changed: ' + summary[0], *summary[1:]], None
-    names = sorted({x.net.name for x in new})
-    summary.insert(1, f'{sum(s.changed for s in led.lines.strands)} tracks of {len(names)} nets laid anew at a pad, {sum(length(x.at) - length(x.was[0]) for x in led.lines.all()):+.2f} mm in all')
-    if worse := {n: still[n] - was_open[n] for n in still if still[n] > was_open[n]}:
-        summary.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(worse.items())))
-    if unheeded := led.lines.room.rules.unheeded:
-        summary.append(f'rules that only the rule check goes by: {some(sorted(set(unheeded)))}')
-    errors = sum(m.severity == RuleSeverity.RS_ERROR for m in led.fresh)
-    summary.append(f'DRC, zones filled anew: {errors} errors and {len(led.fresh) - errors} warnings that were not there before')
-    summary += ['  ' + x for x in violations(board, led.fresh)[0]] if led.fresh else []
-    edits = editor_commands_pb2.ApplyEdits(as_read=[api.as_read(removed), api.as_read(new)]).SerializeToString()
-    return summary, dict(verb="Lead over the pads' ends", edits=edits, swap=None, seconds=led.seconds, names=names, nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
-                         wrong=[wrong_in(led.errors_before), wrong_in(led.errors)], picture=picture(c, new, [], names, None, f'{d}/plan'),
-                         errors=errors, open=sum(still[n] for n in names), new=[x.id.value for x in new], removed=[x.id.value for x in removed], changed=sorted(differs))
-
-
-class Led:
-    """What `lead_out` did. lines: the Exits; first, now: {name of a pad: 1 if a track of it sticks out into a gap, 2 if one runs in it} before and after; near: the Pins with one beside them;
-    fixed: names of those whose track may not change; went_back: {Strand: why}; errors_before, errors: `judged`, None if there was nothing to do; fresh: markers that were not there before"""
-
-    def __init__(self, lines, first, near, fixed, asked):
-        self.lines, self.first, self.now, self.near, self.fixed, self.asked = lines, first, first, near, fixed, asked
-        self.went_back, self.errors_before, self.errors, self.fresh, self.seconds = {}, None, None, [], 0
-
-    def left(self):
-        """{why: names of pads}"""
-        why = collections.defaultdict(set)
-        for line in self.lines.all():
-            for e, pin in enumerate(line.pins):
-                if pin and pin.name in self.now and self.asked(pin) and pin.beside(line.at, line.widths):
-                    why[f'taken back for {self.went_back[line.strand]}' if line.strand in self.went_back else line.why.get(e, 'not tried')].add(f'{pin.name} ({short(pin.net)})')
-        if self.fixed:
-            why['locked, in a group or an arc'] = self.fixed
-        return dict(sorted(why.items(), key=lambda i: -len(i[1])))
-
-    def told(self):
-        n = collections.Counter(self.first.values())
-        return [f'{len({x.name for x in self.near})} pads have one of another net within {CLOSE:g} mm beside them; at {len(self.first)} of them a track lies in that gap: {n[1]} stick out over the '
-                f'edge of the pad, {n[2]} run beside it. {len(self.first) - len(self.now)} mended, {len(self.now)} left'] + \
-            [f'  left, {w}: {len(x)}: {some(sorted(x), 8)}' for w, x in self.left().items()]
-
-    def in_short(self):
-        """The same in a line, for a plan of new tracks; [] if there is nothing to tell"""
-        if not self.first:
-            return []
-        return [f'{len(self.first)} tracks lay in the gap between their pad and the one beside it: {len(self.first) - len(self.now)} lead out over the end of the pad now' +
-                (f', {len(self.now)} stay: ' + '; '.join(f'{w}: {some(sorted(x), 5)}' for w, x in self.left().items() if w != 'locked, in a group or an arc') if self.now else '')]
-
-
-def lead_out(board, tracks, asked=lambda pin: True, same=()):
+def lead_out(board, tracks, same=()):
     """Lays the tracks of a copy that lie in the gap beside their pad out over its end, as far as that is easy, and has KiCad check it. tracks: those that may change, but for arcs, vias and
-    what is locked or grouped; asked: which Pins to look at; same: nets that keep their length, beside those that a look at the board tells. Returns a Led"""
+    what is locked or grouped; same: nets that keep their length, beside those that a look at the board tells. Returns (the lines to tell, the board's errors as `judged`, None if nothing was done)"""
     api, parts = board.api, board.parts()
     progress.at('looking for tracks between pads')
     held = {i.value for g in api.get_groups() for i in g.proto.items} | {i.value for x in api.get_items(KiCadObjectType.KOT_PCB_GENERATOR) for i in getattr(x.proto, 'members', ())}
     lines = Exits(Room(api, [p.item for p in parts]), [t for t in tracks if not isinstance(t, (Via, ArcTrack)) and not t.locked and t.id.value not in held and t.length()])
     pins = pins_of(lines.room.near(ALL), parts)
     lines.arrange(pins)
-    near = [x for x in {id(x): x for xs in pins.values() for x in xs}.values() if x.gaps and asked(x)]
 
     def count():
-        out = collections.Counter()
-        for line in lines.all():
-            for pin in line.pins:
-                if pin and pin.gaps and asked(pin):
-                    out[pin.name] = max(out[pin.name], pin.beside(line.at, line.widths))
-        return +out
-    fixed = {x.name for x in near for t in lines.still.get(x.net, ()) if isinstance(t.item, (Track, ArcTrack)) and x.layer in t.layers and any(map(x.has, t.core)) and x.beside(t.core, [2 * t.r])}
-    led = Led(lines, count(), near, fixed, asked)
-    if not led.first:
-        return led
+        """The pads that have a track in a gap"""
+        return {pin.name for line in lines.all() for pin in line.pins if pin and pin.gaps and pin.beside(line.at, line.widths)}
+
+    def told():
+        left = len(count())
+        return [f'{len(first)} tracks lay in the gap between their pad and the one beside it: {len(first) - left} lead out over the end of the pad now' + f', {left} stay' * bool(left)]
+    first = count()
+    if not first:
+        return [], None
 
     every = {n.name: n for n in api.get_nets() if n.name}
     of_class = api.get_netclass_for_nets(list(every.values()))
@@ -582,8 +491,8 @@ def lead_out(board, tracks, asked=lambda pin: True, same=()):
     kept = left_out(api, set(every), every, on_pads, classes, {})[0]
     pairs = {n for why, x in kept.items() if 'pair' in why for n in x}
     long_as = {n for why, x in kept.items() if 'length' in why or 'meanders' in why for n in x} | set(same)
-    partner = {n: o for n in pairs if (o := other_of_pair(n, every))} | {x: y for p, n, _ in like_pairs(on_pads) for x, y in ((p, n), (n, p))}
-    todo = sorted(((line, e) for line in lines.all() for e in (0, 1) if (p := line.pins[e]) and p.gaps and asked(p) and p.beside(line.at, line.widths)), key=lambda x: (x[0].pins[x[1]].at, x[1]))
+    partner = {n: o for n in pairs if (o := other_of_pair(n, every))} | {x: y for p, n in like_pairs(on_pads) for x, y in ((p, n), (n, p))}
+    todo = sorted(((line, e) for line in lines.all() for e in (0, 1) if (p := line.pins[e]) and p.gaps and p.beside(line.at, line.widths)), key=lambda x: (x[0].pins[x[1]].at, x[1]))
     long = lambda net: sum(length(x.at) for x in lines.all() if x.net == net)
     was_long = {n: long(n) for n in long_as & {line.net for line, _ in todo}}
     progress.at('leading tracks over the ends of their pads')
@@ -596,10 +505,10 @@ def lead_out(board, tracks, asked=lambda pin: True, same=()):
         if not done:
             break
     if not (anew := [s for s in lines.strands if s.changed]):
-        return led
+        return told(), None
 
     # KiCad has the last word
-    one, was_open, led.errors_before = {t.id.value: s for s in lines.strands for t in s.items}, collections.Counter(e.net.name for e in ratsnest(api)), judged(board)
+    one, was_open, errors_before = {t.id.value: s for s in lines.strands for t in s.items}, collections.Counter(e.net.name for e in ratsnest(api)), judged(board)
 
     def keyed(markers):
         """{what is wrong with what: its markers}, all tracks of a strand taken for one"""
@@ -607,10 +516,10 @@ def lead_out(board, tracks, asked=lambda pin: True, same=()):
         for (kind, severity, ids, *_), ms in markers.items():
             found[kind, severity, tuple(sorted({one[i].items[0].id.value if i in one else i for i in ids}))] += ms
         return found
-    known = keyed(led.errors_before)
+    known = keyed(errors_before)
     for k in range(CHECKS + 1):
         progress.at('laying them on the copy')
-        there, t0 = copper(api), time.time()
+        there = copper(api)
         now = {s: made(s) for s in anew}
         back = {x.id.value: x for stay, other, _ in now.values() for x in (*stay, *other)}
         ours = {i for s in anew for i in (*s.made, *(t.id.value for t in s.items))}
@@ -620,35 +529,29 @@ def lead_out(board, tracks, asked=lambda pin: True, same=()):
             api.update_items(update)
         if lost := [x for i, x in back.items() if i not in there]:
             api.create_items(lost)
-        fresh = [(s, x) for s in anew for x in now[s][2]]
+        more = [(s, x) for s in anew for x in now[s][2]]
         for s in anew:
             s.made = []
-        for (s, _), x in zip(fresh, api.create_items([x for _, x in fresh]) if fresh else ()):
+        for (s, _), x in zip(more, api.create_items([x for _, x in more]) if more else ()):
             s.made.append(x.id.value)
             one[x.id.value] = s
         refill(api)
-        led.seconds = led.seconds or time.time() - t0
-        led.errors, edges = judged(board), ratsnest(api)
+        errors, edges = judged(board), ratsnest(api)
         still = collections.Counter(e.net.name for e in edges)
-        led.fresh = [m for key, ms in keyed(led.errors).items() if len(ms) > len(known[key]) for m in ms]
+        fresh = [m for key, ms in keyed(errors).items() if len(ms) > len(known[key]) for m in ms]
         torn = [e for e in edges if still[e.net.name] > was_open[e.net.name]]
-        if not led.fresh and not torn or k == CHECKS:
+        if not fresh and not torn or k == CHECKS:
             break
         changed, blamed = [s for s in lines.strands if s.changed], {}
         far = lambda s, at: min((distance(at, *x) for line in s.lines for x in zip(line.at, line.at[1:])), default=math.inf)
-        for m in led.fresh:
+        for m in fresh:
             at = m.position.x_nm / MM, m.position.y_nm / MM
             own = {one[i.value] for i in m.items if i.value in one and one[i.value].changed} or nearest({s: far(s, at) for s in changed}, min(k, 2))
-            blamed.update(dict.fromkeys(own, 'the rule check'))
+            blamed.update(dict.fromkeys(own))
         for e in torn:
             ends = [(x.position.x_nm / MM, x.position.y_nm / MM) for x in (e.start, e.end)]
-            blamed.update(dict.fromkeys(nearest({s: min(far(s, p) for p in ends) for s in changed}, k), f'an open line of {short(e.net.name)}'))
-        anew = {}
-        for s, why in blamed.items():
-            for x in lines.home(s) if s.changed else ():
-                led.went_back.setdefault(x, why)
-                anew[x] = None
+            blamed.update(dict.fromkeys(nearest({s: min(far(s, p) for p in ends) for s in changed}, k)))
+        anew = {x for s in blamed if s.changed for x in lines.home(s)}
         if not anew:
             break
-    led.now = count()
-    return led
+    return told(), errors

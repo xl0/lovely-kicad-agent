@@ -3,10 +3,7 @@
 
     lab.py strip BOARD.kicad_pro OUT           OUT/original and OUT/bare: converted, zones filled; bare without tracks
     lab.py batch BARE_DIR OUT_DIR [...]        the router on a snapshot, the result put on a copy
-    lab.py freerouting BARE_DIR OUT_DIR --jar JAR
     lab.py judge DIR... [--original DIR]       a line each, and a picture
-    lab.py distance DIR OUT CLASS CLASS MM MOST   lays anew what runs nearer than MM to the other class for more than MOST mm
-    lab.py beside DIR CLASS CLASS MM           which nets run how far nearer than that to each other
     lab.py picture DIR OUT.png
 
 Run it with the skill's Python: skills/kicad/.venv/bin/python."""
@@ -14,7 +11,6 @@ import argparse
 import collections
 import contextlib
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -29,10 +25,8 @@ sys.path[:0] = [f'{KICAD}/python', HERE, f'{HERE}/../../skills/kicad/scripts']
 from kipy import KiCad  # noqa: E402
 from kipy.proto.board import board_types_pb2 as bt  # noqa: E402
 from kipy.proto.common.types.base_types_pb2 import DocumentType  # noqa: E402
-from kipy.proto.common.types.enums_pb2 import KiCadObjectType as Kind  # noqa: E402
 
-import job  # noqa: E402
-from kicad_agent.boardio import MM, distance, flat, lay, ratsnest, refill, snapshot  # noqa: E402
+from kicad_agent.boardio import MM, flat, lay, ratsnest, refill, snapshot  # noqa: E402
 
 CLI = f'{KICAD}/bin/kicad-cli'
 LAB = os.environ.get('ROUTING_LAB', tempfile.gettempdir())
@@ -122,39 +116,6 @@ def batch(bare, out, step, planes, rounds, options, costs=None, pairs=(), guides
     print(f'{out}: {time.time() - t0:.0f} s, of it ' + ', '.join(f'{k} {v:.1f}' for k, v in spent.items()), flush=True)
 
 
-def freerouting(bare, out, jar, passes, threads, seconds):
-    """Specctra out, Freerouting without network, Specctra back"""
-    pcb = copy_of(bare, out)
-    out = os.path.abspath(out)
-    cli('pcb', 'export', 'specctra', '-o', f'{out}/board.dsn', pcb)
-    t = time.time()
-    # unshare: a network of its own with nothing in it. This version has no switch for its look at new releases
-    command = ['unshare', '-rn', 'java', f'-Djava.io.tmpdir={out}', '-jar', os.path.abspath(jar), f'--user_data_path={out}/fr', '-da',
-               '--gui.enabled=false', '--api_server.enabled=false', '--profile.allow_telemetry=false', '--usage_and_diagnostic_data.disable_analytics=true',
-               '-de', f'{out}/board.dsn', '-do', f'{out}/board.ses', '-mt', str(threads),
-               # -mp is not heeded without a window; the time limit is, and then writes what there is
-               f'--router.max_passes={passes}', f'--router.job_timeout={seconds // 3600:02}:{seconds // 60 % 60:02}:{seconds % 60:02}']
-    with open(f'{out}/log0', 'w') as log:
-        try:
-            subprocess.run(command, stdout=log, stderr=log, timeout=seconds + 120, cwd=out)
-        except subprocess.TimeoutExpired:
-            print(f'{out}: did not stop by itself')
-    spent = time.time() - t
-    if not os.path.exists(f'{out}/board.ses'):
-        raise SystemExit(f'{out}: no session, see log0')
-    from kipy.proto.board import board_commands_pb2 as bc
-    with opened(pcb, save=True) as board:
-        command = bc.ImportSpecctraSession(board=board.document) if 'board' in bc.ImportSpecctraSession.DESCRIPTOR.fields_by_name else bc.ImportSpecctraSession()
-        for field in bc.ImportSpecctraSession.DESCRIPTOR.fields:
-            if field.type == field.TYPE_STRING:
-                setattr(command, field.name, f'{out}/board.ses')
-            elif field.message_type and field.message_type.name == 'DocumentSpecifier':
-                getattr(command, field.name).CopyFrom(board.document)
-        print(board.client.send(command, bc.ImportSpecctraSessionResponse))
-        refill(board)
-    json.dump({'total': time.time() - t, 'router': spent}, open(f'{out}/.times', 'w'))
-
-
 # ---- judging
 
 SERIOUS = ('clearance', 'shorting_items', 'tracks_crossing', 'hole_clearance', 'hole_to_hole', 'holes_co_located', 'copper_edge_clearance', 'track_width',
@@ -187,43 +148,6 @@ def judge(directory, original=None):
     return r
 
 
-def beside(directory, one, other, gap):
-    """[(mm, net, net)]: how far tracks of nets in class `one` run nearer than gap to one of class `other` on the same layer"""
-    with opened(pcb_of(directory)) as board:
-        classes = {n: c.name for n, c in board.get_netclass_for_nets(board.get_nets()).items()}
-        tracks = [(t.net.name, t.layer, t.width / MM, (t.start.x / MM, t.start.y / MM), (t.end.x / MM, t.end.y / MM)) for t in board.get_tracks()]
-    near, out = collections.defaultdict(list), collections.Counter()
-    for net, layer, w, a, b in tracks:
-        if other in classes[net]:
-            for k in range(n := max(1, int(math.dist(a, b)))):  # by pieces of a millimetre, found by their place
-                p, q = [(a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n) for t in (k, k + 1)]
-                near[layer, int(p[0]), int(p[1])].append((net, w, p, q))
-    for net, layer, w, a, b in tracks:
-        if one in classes[net]:
-            for k in range(n := max(1, round(math.dist(a, b) / 0.2))):
-                p = (a[0] + (b[0] - a[0]) * (k + 0.5) / n, a[1] + (b[1] - a[1]) * (k + 0.5) / n)
-                for who in {m for x in range(-2, 3) for y in range(-2, 3) for m, v, c, d in near[layer, int(p[0]) + x, int(p[1]) + y]
-                            if distance(p, c, d) < (w + v) / 2 + gap - 0.001}:
-                    out[net, who] += math.dist(a, b) / n
-    return sorted(((round(v, 1), *k) for k, v in out.items()), reverse=True)
-
-
-def distances(directory, out, one, other, gap, most, planes, costs, options):
-    """Lays those of `other` anew that run beside one of `one` for more than `most` mm; a few of the rest may give way"""
-    copy_of(directory, out)
-    pairs = set()
-    for _ in range(5):
-        bad = [x for x in beside(out, one, other, gap) if x[0] > most]
-        print('beside for too long:', bad or 'none', flush=True)
-        if not bad:
-            return
-        pairs |= {(a, b, gap) for _, a, b in bad}
-        with opened(pcb_of(out), save=True) as board:
-            poured = {z.net.name for z in board.get_zones() if z.net}
-            print(job.route(board, ROUTER, sorted({b for *_, b in bad}), redo=True, planes=planes, costs=costs,
-                            pairs=sorted(pairs), movable=[n.name for n in board.get_nets() if n.name and n.name not in poured], options=options))
-
-
 def _sum(pairs):
     out = collections.Counter()
     for k, v in pairs:
@@ -254,12 +178,7 @@ def main():
     s.add_argument('--step', type=float, default=0.1); s.add_argument('--planes', default=''); s.add_argument('--rounds', type=int, default=3)
     s.add_argument('--costs', default='', help='LAYER:COST[:h|v],...'); s.add_argument('--pairs', default='', help='CLASS_OR_NET:CLASS_OR_NET:MM,...: more clearance between these')
     s.add_argument('options', nargs='*', help='key=value for batch')
-    s = sub.add_parser('freerouting'); s.add_argument('bare'); s.add_argument('out'); s.add_argument('--jar', required=True)
-    s.add_argument('--passes', type=int, default=30); s.add_argument('--threads', type=int, default=1); s.add_argument('--seconds', type=int, default=600)
     s = sub.add_parser('judge'); s.add_argument('dirs', nargs='+'); s.add_argument('--original'); s.add_argument('--picture', action='store_true')
-    s = sub.add_parser('distance'); s.add_argument('dir'); s.add_argument('out'); s.add_argument('one'); s.add_argument('other'); s.add_argument('gap', type=float)
-    s.add_argument('most', type=float); s.add_argument('--planes', default=''); s.add_argument('--costs', default=''); s.add_argument('options', nargs='*')
-    s = sub.add_parser('beside'); s.add_argument('dir'); s.add_argument('one'); s.add_argument('other'); s.add_argument('gap', type=float)
     s = sub.add_parser('picture'); s.add_argument('dir'); s.add_argument('out'); s.add_argument('--layers'); s.add_argument('--dpi', type=int, default=200)
     a = p.parse_args()
     costs = {x.split(':')[0]: (float(x.split(':')[1]), (x.split(':') + ['-'])[2]) for x in getattr(a, 'costs', '').split(',') if x}
@@ -268,8 +187,6 @@ def main():
     elif a.what == 'batch':
         pairs = [(x.split(':')[0], x.split(':')[1], float(x.split(':')[2])) for x in a.pairs.split(',') if x]
         batch(a.bare, a.out, a.step, a.planes.split(','), a.rounds, a.options, costs, pairs)
-    elif a.what == 'freerouting':
-        freerouting(a.bare, a.out, a.jar, a.passes, a.threads, a.seconds)
     elif a.what == 'judge':
         original = judge(a.original) if a.original else None
         for r in ([original] if original else []) + [judge(d, original) for d in a.dirs]:
@@ -278,11 +195,6 @@ def main():
         if a.picture:
             for d in a.dirs:
                 picture(d, f'{d}.png')
-    elif a.what == 'distance':
-        distances(a.dir, a.out, a.one, a.other, a.gap, a.most, a.planes.split(','), costs, a.options)
-    elif a.what == 'beside':
-        for x in beside(a.dir, a.one, a.other, a.gap)[:10]:
-            print(*x)
     else:
         picture(a.dir, a.out, a.layers, a.dpi)
 

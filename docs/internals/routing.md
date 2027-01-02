@@ -81,7 +81,7 @@ Over 127 real plans of the whisper-cam work, 39 % of the time went into step 4, 
 | `other lines took the room: A B C` | A way exists, others have it | Lay them together, or let them move (`--may-move A B C`) |
 | `stuck at 145.30,96.40 near pad ..., track [X] B.Cu` | The end of the line that can't get out, and what stands round it | Look there: `kc look --area ...` |
 | `NO BETTER WAY, so left as they were` | A new way was found but would have torn a joined line | Take these nets up first, or leave it |
-| `CUTS INTO THE PLANE of ...` | Tracks on an inner layer make a slot | Weigh it: what runs over the slot? |
+| `CUTS FILLED COPPER OF SUPPLIES` | Tracks make a slot in a plane or a zone | Weigh it: what runs over the slot? |
 | `U601 has 19 of the 24 open lines` | It is about one part, not about routing | Move it, or lay its lines first |
 | `also new, where the tracks cut zones apart` | A filled area was cut and joined again by tracks | If it carries current: `kp drop` |
 

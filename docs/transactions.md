@@ -35,7 +35,7 @@ message ApplyEditsResponse {
 calls the handler of each edit, then pushes or drops it. No second set of handlers.
 
 - **Allowed inside** is a flag at registration, as `AllowedDuringTask` is. Yes: create, update, delete, move, connect,
-  autoplace, flip, place from library, paste, route, shorten, drag. No: begin/end of a commit, save, revert, `RunAction`,
+  autoplace, flip, place from library, paste, route. No: begin/end of a commit, save, revert, `RunAction`,
   netlist import and update from schematic (they push commits of their own), and settings, title block, page and stackup
   (no undo step).
 - **All or nothing.** Handlers report a refused item *inside* an OK response, so each editor needs one function that tells

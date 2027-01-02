@@ -6,7 +6,6 @@
 Every tool in two states, by mouse and keys in a bed: switched on, and with something begun. In each a read and an edit are tried.
 `table` prints what KiCad answers, without a judgement. `drawn`: what the person draws after such an edit.
 `late`: what they draw while KiCad does not answer. `quick`: what they do before KiCad has got to what they did just now.
-`slow`: what they drag while KiCad gets a quarter of its time, as on a busy computer, or stands. `--times 10`: `quick` and `slow`, each scene as often.
 `waits`: an edit lets the person's hand go first. `box`: what is begun by key while a box is drawn.
 """
 import argparse
@@ -25,7 +24,7 @@ import uuid
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--build')
-    p.add_argument('--check', choices=['table', 'tools', 'drawn', 'chance', 'notice', 'freed', 'late', 'quick', 'slow', 'waits', 'box'], default='tools')
+    p.add_argument('--check', choices=['table', 'tools', 'drawn', 'chance', 'notice', 'freed', 'late', 'quick', 'waits', 'box'], default='tools')
     p.add_argument('--only', nargs='+')
     p.add_argument('--times', type=int)
     p.add_argument('--editor', choices=['board', 'schematic'])
@@ -593,28 +592,6 @@ def stands(w):
         os.kill(w.pid, signal.SIGCONT)
 
 
-@contextlib.contextmanager
-def slowed(w, run=0.02, stop=0.06):
-    """KiCad's process gets `run` of every `run` + `stop` seconds, the person all of theirs"""
-    going = threading.Event()
-    going.set()
-
-    def halts():
-        while going.is_set():
-            os.kill(w.pid, signal.SIGSTOP)
-            time.sleep(stop)
-            os.kill(w.pid, signal.SIGCONT)
-            time.sleep(run)
-
-    thread = threading.Thread(target=halts)
-    thread.start()
-    try:
-        yield
-    finally:
-        going.clear()
-        thread.join()
-
-
 # Name: (the tool's action, and what the person does; places as in Person.free())
 LATE = {
     BOARD: {
@@ -726,8 +703,8 @@ def taken_back(p, name, base):
     same(f'{name}: the person takes it all back', base, contents(p.d))
 
 
-def quick(project, title, only=(), slow=False, often=None, **inputs):
-    """What the person's quick hands do while KiCad is at work on what they did just before: no stop, and no agent. `slow`: other scenes, see slow()"""
+def quick(project, title, only=(), often=None, **inputs):
+    """What the person's quick hands do while KiCad is at work on what they did just before: no stop, and no agent"""
     with editor(project, title, **inputs) as w:
         p = person(w, title)
         hand = Hand(p, 0)
@@ -782,7 +759,6 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
             time.sleep(0.4)
             hand.up()
 
-        boxes = []
         def around():
             p.point(p.found[1][0] - 60, p.found[1][1] - 60)
 
@@ -796,8 +772,7 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
             return do
 
         def selected():
-            boxes.append(sorted(str(i.id) for i in p.d.get_selection()))
-            return boxes[-1] == boxes[0] and boxes[0], [len(b) for b in boxes]
+            return (n := len(p.d.get_selection())) > 0, n
 
         def moved_by(gap, *then):
             def do():
@@ -807,7 +782,7 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
                     step()
             return do
 
-        def moves(while_slow=None):
+        def moves():
             """It stays where it is until the person moves it: by nothing, or a step of the grid. On a board, where a part off the grid is put on it, as at leisure"""
             for name, steps, *then in ('a click', 0, hand.click), ('an arrow and Return', 1, lambda: hand.key('Right'), lambda: time.sleep(0.6), lambda: hand.key('Return')), \
                     ('two arrows and Return', 1 - 1j, lambda: hand.key('Right'), lambda: hand.key('Up'), lambda: time.sleep(0.6), lambda: hand.key('Return')):
@@ -818,60 +793,9 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
                     return leisure[-1] is not None and abs(leisure[-1] - leisure[0]) < 0.01 and abs(leisure[0]) < 6, leisure
 
                 for gap in 1.5, 0, 0.1, 0.2, 0.4:
-                    do = moved_by(gap, *then)
-                    if while_slow and gap < 1:
-                        scene(f'move, and {name} {gap} s later while KiCad is slow', over, while_slow(do), as_at_leisure, 1)
-                    else:
-                        scene(f'move, and {name} {gap} s later', over, do, as_at_leisure, 1)
+                    scene(f'move, and {name} {gap} s later', over, moved_by(gap, *then), as_at_leisure, 1)
             scene('move, the pointer goes on and a click', over, moved_by(1.5, lambda: hand.by(150, -100), lambda: time.sleep(0.4), hand.click),
                   lambda: ((d := went()) is not None and d.real > 10 and d.imag < -5, d), 1)
-
-        small = (0.02, 0.05, 0.1, *(i / 20 for i in range(4, 21)))
-
-        if slow:
-            left, _, right, _ = CANVAS[title]
-
-            def all_the_way():
-                """The part lies as far from where it was as the pointer went, give or take what it was taken hold of by: a pin, at leisure"""
-                way = complex(150, -100) * p.view().visible_area.size.x_nm / (right - left) / MM
-                return (d := went()) is not None and abs(d - way) < 0.3 * abs(way), (d, way)
-
-            def while_slow(do):
-                def slowly():
-                    with slowed(w):
-                        do()
-                        time.sleep(3)
-                return slowly
-
-            def while_it_stands(do):
-                """And the person has gone on when it does"""
-                def late():
-                    with stands(w):
-                        do()
-                        hand.by(-60, 90)
-                return late
-
-            def click_and_stop():
-                """KiCad knows of the press, and is at work until long after the release"""
-                hand.send(X.ButtonPress, 1, wait=0.15)
-                with stands(w):
-                    hand.up()
-                    time.sleep(0.8)
-
-            chosen = []
-            def taken():
-                """The same as by a click at leisure, and no menu asks which of the things there is meant"""
-                chosen.append(sorted(str(i.id) for i in p.d.get_selection()))
-                return chosen[-1] == chosen[0] and chosen[0] and not p.busy_with(), (chosen, p.busy_with())
-
-            on_it = lambda: over(False, (12, 14) if title == BOARD else (0, 0))
-            scene('a click at leisure', on_it, hand.click, taken)
-            scene('a click, and KiCad stands before its end', on_it, click_and_stop, taken)
-            for name, way in ('at leisure', lambda do: do), ('while KiCad is slow', while_slow), ('while KiCad stands', while_it_stands):
-                scene(f'a drag {name}', over, way(by_hand), all_the_way)
-                scene(f'a box {name}', around, way(box(small, 0.03)), selected)
-            moves(while_slow)
-            return
 
         moves()
 
@@ -891,53 +815,6 @@ def quick(project, title, only=(), slow=False, often=None, **inputs):
         scene('a drag that begins with small steps', over, by_hand, lambda: ((d := went()) is not None and d.real > 10 and d.imag < -5, d), 2)
 
         scene('a box drawn slowly', around, box([i / 20 for i in range(1, 21)], 0.05), selected, 1)
-        scene('a box that begins with small steps', around, box(small, 0.03), selected)
-
-        def ended_by(key, press, *way):
-            """A key ends what is dragged while the button is down, and then the button comes up where it is"""
-            def before():
-                ended[:] = [contents(p.d)]
-                press()
-
-            def do():
-                hand.pause = 0.4
-                hand.down()
-                hand.by(*way, steps=(0.3, 0.6, 1))
-                hand.key(key)
-                at_rest()
-                ended.append(state())
-                hand.up()
-                hand.pause = 0
-            return before, do
-
-        def state():
-            return {'selected': sorted(str(i.id) for i in p.d.get_selection()), 'drawn': contents(p.d), 'begun': p.busy_with()}
-
-        def only_the_key(steps):
-            """The release changes neither what is selected nor what is drawn, and makes no step to undo"""
-            def judge():
-                (base, was), now, back = ended, state(), [went()]
-                while contents(p.d) != base and len(back) < 6:
-                    p.key('ctrl+z')
-                    back.append(went())
-                return was == now and was['drawn'] != base and len(back) - 1 == steps, {
-                    'others': [k for k in was if was[k] != now[k]], 'begun': was['begun'], 'something was done': was['drawn'] != base, 'step by step back': back}
-            return judge
-
-        def on_a_track():
-            """The middle of the longest one that lies level"""
-            t = max((t for t in p.d.get_tracks() if t.start.y == t.end.y), key=lambda t: abs(t.start.x - t.end.x))
-            p.select(t)
-            p.point(*p.on_screen((t.start.x + t.end.x) / 2, t.start.y))
-            time.sleep(0.4)
-
-        ended = []
-        scene('a part is dragged, Return, then the button up', *ended_by('Return', over, 150, -100), only_the_key(1))
-        # The move is a step of its own
-        scene('a part is dragged, Delete, then the button up', *ended_by('Delete', over, 150, -100), only_the_key(2))
-        scene('a box is drawn, Return, which is not for it, then the button up', *ended_by('Return', around, 120, 120), selected)
-        if title == BOARD:
-            scene('a track is dragged, Return, then the button up', *ended_by('Return', on_a_track, 0, 30), only_the_key(1))
 
         vias = []
         def in_hand():
@@ -1082,15 +959,6 @@ def late_without_warp(project, title):
 
 def quick_without_warp(project, title):
     quick(project, title, warp_mouse_on_move=False)
-
-
-def slow(project, title, only=(), often=None):
-    """What the person drags and boxes counts in full, from where the button went down to where it came up, however late KiCad gets to it"""
-    quick(project, title, only, slow=True, often=often)
-
-
-def slow_without_warp(project, title):
-    quick(project, title, slow=True, warp_mouse_on_move=False)
 
 
 def notice(project, title, only=()):
@@ -1321,6 +1189,6 @@ def new_in(base, after, but):
 
 if __name__ == '__main__':
     project = f'{REPO}/kicad/demos/pic_programmer/pic_programmer.kicad_pro'
-    what = {'table': table, 'tools': tools, 'drawn': drawn, 'chance': chance, 'notice': notice, 'freed': freed, 'late': late, 'quick': quick, 'slow': slow, 'waits': waits, 'box': in_a_box}[arguments.check]
+    what = {'table': table, 'tools': tools, 'drawn': drawn, 'chance': chance, 'notice': notice, 'freed': freed, 'late': late, 'quick': quick, 'waits': waits, 'box': in_a_box}[arguments.check]
     for title in {'board': [BOARD], 'schematic': [SHEET]}.get(arguments.editor, [BOARD, SHEET]):
         what(project, title, only=arguments.only or (), **({'often': arguments.times} if arguments.times else {}))

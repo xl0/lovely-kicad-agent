@@ -66,7 +66,7 @@ def draw(symbol, unit, pins):
 
 def make_symbol(session, lib_id, left=(), right=(), top=(), bottom=(), units=(), reference='U', value=None, footprint='', datasheet='', description='',
                 keywords=''):
-    """See references/schematic.md. units: [dict(left=, right=, top=, bottom=, name=)], a box for each. Returns the lines to tell: the pins as
+    """See references/libraries.md. units: [dict(left=, right=, top=, bottom=, name=)], a box for each. Returns the lines to tell: the pins as
     they were numbered."""
     nickname, _, entry = lib_id.partition(':')
     sides = {'left': left, 'right': right, 'top': top, 'bottom': bottom}

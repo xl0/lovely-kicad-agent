@@ -4,7 +4,7 @@ not find before. Errors are fine by a rule that the answer names as one that onl
 of KiCad's demos and unit tests, and a few that board makers' sets have. Some ten seconds each; one with a creepage of 25 mm takes three
 minutes, all of it in KiCad's check. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_rules.py [--source KICAD_SOURCE_TREE] [--demo stickhub|interf_u|royalblue54L_feather] [FILE.kicad_dru ...]"""
+    KICAD_AGENT_PREFIX=dist/NAME test_rules.py [--source KICAD_SOURCE_TREE] [--demo stickhub|interf_u|royalblue54L_feather] [--own | FILE.kicad_dru ...]     --own: only ours (`OWN`), two minutes"""
 import argparse
 import collections
 import glob
@@ -85,12 +85,13 @@ def main():
     p.add_argument('--source', default=f'{ROOT}/kicad')
     p.add_argument('--demo', default='stickhub', choices=NETS)
     p.add_argument('--seconds', type=int, default=4, help='for each search; royalblue54L_feather wants 30')
+    p.add_argument('--own', action='store_true')
     p.add_argument('files', nargs='*')
     a = p.parse_args()
     sets = {}
     if not a.files:
         sets = {name: (f'(version 1)\n{text}\n', says) for name, (text, says) in OWN.items()}
-        a.files = [f for f in sorted(glob.glob(f'{a.source}/demos/**/*.kicad_dru', recursive=True) + glob.glob(f'{a.source}/qa/data/pcbnew/**/*.kicad_dru', recursive=True)) if os.path.getsize(f) > 30]
+        a.files = [] if a.own else [f for f in sorted(glob.glob(f'{a.source}/demos/**/*.kicad_dru', recursive=True) + glob.glob(f'{a.source}/qa/data/pcbnew/**/*.kicad_dru', recursive=True)) if os.path.getsize(f) > 30]
     seen = set()
     for path in a.files:
         with open(path, encoding='utf-8', errors='replace') as f:

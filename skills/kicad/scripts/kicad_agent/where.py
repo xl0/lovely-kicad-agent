@@ -4,11 +4,10 @@ one in y, both convex: so the best place for them is known at once, and the free
 import collections
 import fnmatch
 import math
-import os
 
 from . import mating, progress
 from .facts import names as some
-from .placeio import REACHES, in_board, is_chip, is_connector, listed, outline_area, placement, planes_of, roles_on, segment_near, supplies
+from .placeio import REACHES, is_chip, is_connector, listed, outline_area, placement, planes_of, roles_on, segment_near, supplies
 from .schematic import natural
 from .session import Problem
 
@@ -494,7 +493,7 @@ def chosen(lie, ref):
 
 
 def offers(board, ref):
-    """(the lines to tell, the Lie, the Group, [Place]) of the places a part could go to"""
+    """What `kc place --where` tells: the places a part could go to"""
     lie = Lie(*read(board.api))
     progress.at('looking for places')
     group = chosen(lie, ref)
@@ -511,7 +510,7 @@ def offers(board, ref):
     for k, q in enumerate(places, 1):
         out.append(f'  {k}. {say(lie, group, q)}: {q.mm:.0f} mm ({q.mm - now:+.0f}), {lie.crossed(group, q)} crossings{fit(lie, group, q)}')
     if not places:
-        return [*out, 'NO FREE PLACE for it elsewhere'], lie, group, places
+        return [*out, 'NO FREE PLACE for it elsewhere']
     if places[0].mm > (1 - SHARE) * now:
         out.append('it stands well: nowhere would its lines be much shorter')
     nets = {n for i in ours for n in lie.parts[i].nets if n in lie.lines}
@@ -523,7 +522,7 @@ def offers(board, ref):
   from kicad_agent.where import go
   go(pcb, {ref!r}, {q.x:g}, {q.y:g}, {q.angle:g}{', alone=True' * bool(q.how)})
   EOF""" + f"\nand `kc place --at {ref}{' --unroute' * bool(laid)}` finds places for its small parts there" * (len(ours) > 1))
-    return out, lie, group, places
+    return out
 
 
 def go(board, ref, x, y, angle, alone=False):
@@ -536,25 +535,3 @@ def go(board, ref, x, y, angle, alone=False):
             p = lie.parts[i]
             u, v = turned((p.x - head.x, p.y - head.y), angle - head.angle)
             e.move(p.ref, to=(x + u, y + v), angle=(p.angle + angle - head.angle) % 360)
-
-
-def offered(s, ref, picture=False):
-    """What `kc place --where` tells, for the project of Session `s`"""
-    out, lie, group, places = offers(s.pcb, ref)
-    if not picture or not places:
-        return out
-    from . import place, route
-    from .look import cut
-    with route.new_plan(s.project, place.ROOT) as (number, d):
-        copy = f'{d}/{os.path.basename(s.project)}'
-        route.copied(s, copy)
-        head = lie.parts[group.head]
-        body = max((line for side, line in lie.yards[group.head] if side == head.side), key=len, default=None) or [(-1, -1), (1, -1), (1, 1), (-1, 1)]
-        marks = [(in_board(p.item, p.body), p.ref, i == group.head, p.side) for i, p in enumerate(lie.parts) if p.body and p.pads and p.ref]
-        marks += [([lie.at(group.head, q, p[1:4]) for q in body], str(k), True, head.side) for k, p in enumerate(places, 1)]
-        progress.at('drawing the picture')
-        with route.opened(copy, d) as c:
-            route.drawn(c, [], [], (), f'{d}/where', marks)
-        xs, ys = zip(*(p for e in lie.edges for p in e))
-        box, scale = cut(f'{d}/where.pdf', (min(xs) - ROUND, min(ys) - ROUND, max(xs) + ROUND, max(ys) + ROUND), 1600, f'{d}/where.png')
-    return [*out, f'{d}/where.png\n  the places by their numbers, {"violet" if head.side else "green"}, {ref} as it stands too; the others grey']

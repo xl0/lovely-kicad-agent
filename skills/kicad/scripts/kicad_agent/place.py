@@ -24,7 +24,6 @@ from .look import side_by_side, widened
 from .placeio import GROUND, LARGE, SUPPLY, Part, bodies, corners, farads, hull, in_board, is_chip, is_connector, is_light, dear_ground, listed, outline_area, placement, planes_of, put, result_of, roles_on, copper_of, size
 from .schematic import natural
 from .session import Problem
-from .stepwise import Watch, groups, walk
 
 from google.protobuf.any_pb2 import Any
 from kipy.board_types import Via, unwrap
@@ -47,7 +46,6 @@ HAIR = 0.3  # mm: so little is no move worth making
 ROUNDS = 5  # of putting back what does not route
 KIND = 0.03  # each further kind of unit has to route that much better
 FULL = 40  # parts told one by one; of more those in units are told together
-STEPS = 90, 45, 15  # degrees, of --turn
 AWAY = 700  # mm
 ROUND = 3  # mm: what is so near to the parts that move counts as at them
 PACKED = 0.6  # so much of the free ground under parts is what the search still copes with
@@ -93,30 +91,6 @@ def chosen(board, a):
     if in_group:
         left.append(f'in a group, so they stay: {some(sorted(in_group, key=natural))}')
     return {p.item.id.value for p in asked if not p.item.locked and p.item.id.value not in grouped and not fits(p, a.fix) and any(q.net for q in p.pads)}, left
-
-
-def turning(board, a):
-    """{id: ((x, y) in the part's frame, step in degrees, words for the point)} of --turn, and lines about what can't"""
-    out, notes, parts = {}, [], board.parts()
-    grouped = {i.value for g in board.api.get_groups() for i in g.proto.items}
-    for text in a.turn:
-        name, _, step = text.partition('=')
-        pattern, _, number = name.partition('.')
-        if step not in ('', *map(str, STEPS)):
-            raise Problem(f'--turn {text}: steps of {", ".join(map(str, STEPS))} degrees, not {step}')
-        found = [p for p in parts if fnmatch.fnmatchcase(p.ref, pattern)]
-        if not found:
-            raise Problem(f'--turn: no part {pattern!r} on the board')
-        for p in found:
-            pads = [q.item for q in p.pads if q.number == number] if number else []
-            if number and not pads:
-                raise Problem(f'--turn {text}: {p.ref} has no pad {number!r}')
-            if p.item.locked or p.item.id.value in grouped:
-                notes.append(p.ref)
-            else:
-                at = (pads[0].position.x / MM, pads[0].position.y / MM) if number else (0, 0)
-                out[p.item.id.value] = at, int(step or 90), f'pad {number}' if number else 'origin'
-    return out, [f'locked or in a group, so they do not turn: {some(sorted(notes, key=natural))}'] if notes else []
 
 
 def with_their_chips(board, a, ids):
@@ -516,7 +490,7 @@ def plan(s, a):
     """Makes a plan for the project of Session `s`, by the arguments `a` of `kc place`. Returns the lines to tell."""
     if not os.path.exists(PLACER):
         raise Problem(f'the KiCad at {PREFIX} is older than `kc place`: it needs one from build/build.sh with bin/kicad-placer')
-    if not (a.parts or a.at or a.area or a.new or a.turn):
+    if not (a.parts or a.at or a.area or a.new):
         raise Problem("say which parts: 'C*' R7, --at U3 for those that belong to it, --new for those beside the board, --area x1,y1,x2,y2")
     t0, name = time.time(), os.path.basename(s.project)
     with progress.told('place', 'copying the open board'), new_plan(s.project, ROOT) as (number, d):
@@ -547,8 +521,6 @@ def work(c, a, d):
     ids, notes = chosen(board, a)
     if a.at:
         ids = with_their_chips(board, a, ids)
-    turns, more = turning(board, a)
-    ids, notes = ids | set(turns), notes + more
     if not ids:
         raise Problem('no part is left to place' + ''.join(f'; {x}' for x in notes))
     ignored = {x.rule_type for x in api.get_design_rules().rules.proto.severities if x.severity == RuleSeverity.RS_IGNORE}
@@ -619,7 +591,7 @@ def work(c, a, d):
     owner = {q.item.id.value: p.item.id.value for p in moving for q in p.pads}
     amiss = shorts(base, owner)
     may_go = free(api, nets)
-    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, turns, a.anew, a.at, through, joined, known, clear, lanes, amiss)
+    ground = lambda: placement(api, lambda p: p.id in ids, planes, loose, box or window, near, a.anew, a.at, through, joined, known, clear, lanes, amiss)
     # What begins from nothing needs the lines out of its way; what is mended keeps those that others use too
     wide, wide_text = set(), None
     if a.unroute and not a.anew:
@@ -672,11 +644,6 @@ def work(c, a, d):
     idle_ = lambda places: not any(shifted(was[i], to) for i, to in places.items())
     tries = few(list({(t[2]['kept'], *((i, *(round(v, 3) for v in to[:3])) for i, to in sorted(t[1].items()))): t for t in tries[::-1]}.values())[::-1])
     tries.sort(key=lambda t: t[2]['kept'] == '1' and idle_(t[1]))  # one that found nothing better than what is there comes last: it is routed with that
-
-    for _, places, _ in tries:  # the point that stays, stays to the nanometre
-        for i, (x, y, angle, *more) in places.items():
-            if parts[i].id in turns:
-                places[i] = (*pinned(parts[i], turns[parts[i].id][0], angle), angle, *more)
 
     def stand(places, bare=a.anew):
         return set_up(board, parts, was, places, there, wide or removed if bare else removed, nets, poured, bare, base)
@@ -824,8 +791,7 @@ def work(c, a, d):
     left = {n: v[0] for n, v in laid[best][3].items() if v[0]}
 
     # In words
-    all_, turned = len(places) - len(turns), sum(parts[i].id in turns for i in moved_)
-    lines = [f'{len(moved_) - turned} parts placed{f", {turned} turned where they are" if turns else ""}{f", {all_ + turned - len(moved_)} best left where they are" if all_ + turned > len(moved_) else ""}, the best of {seeds} tries, {len(tries)} of them routed' + (', by mending the places as they were' if figures['kept'] == '1' else '')]
+    lines = [f'{len(moved_)} parts placed{f", {len(places) - len(moved_)} best left where they are" if len(places) > len(moved_) else ""}, the best of {seeds} tries, {len(tries)} of them routed' + (', by mending the places as they were' if figures['kept'] == '1' else '')]
     say = lambda r: f'{r[0]} open, {r[1]:.0f} mm, {r[2]} vias'
     if first:
         cost, now = (x[1] + VIA * x[2] for x in (laid[best], first))
@@ -898,10 +864,10 @@ def work(c, a, d):
         lines.append(f'FAR ALONG THE COPPER of the proof, though near in a straight line: {say_far(xs)}. Lay these first, by the short way')
     if xs := [x for x in long_ if x[0] not in moved_]:
         lines.append(f'FAR ALONG THE COPPER, and they stay where they are: {say_far(xs)}. What a pin draws at once has to come that way')
-    why = {i: moved_told(parts, i, was, places, told, first and first[3], laid[best][3], nets - poured, ways[0] if first else {}, ways[best]) for i in moved_ if parts[i].id not in turns}
+    why = {i: moved_told(parts, i, was, places, told, first and first[3], laid[best][3], nets - poured, ways[0] if first else {}, ways[best]) for i in moved_}
     lines += each_moved(parts, places, why)
     lines[1:1] = [n for n in notes if '--area' in n.partition(':')[0]]  # they explain what follows
-    lines += [n for n in notes if n not in lines] + angles(parts, places, turns) + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if parts[i].id not in turns and i not in why}, told, ways[best])
+    lines += [n for n in notes if n not in lines] + units(parts, places) + roles_told(parts, {i: p for i, p in places.items() if i not in why}, told, ways[best])
     ref_ = {p.id: p.ref for p in parts}
     if amiss:
         on = {i: f'{"via" if isinstance(x, Via) else "track"} {x.net.name}' for i, x in there.items()} | {q.item.id.value: f'pad {q}' for p in every for q in p.pads}
@@ -913,31 +879,8 @@ def work(c, a, d):
                          + ('The plan ends that' if p not in ended else f'NO FREE PLACE FOUND for it: `pcb.room_for({parts[i].ref!r}, near=...)` looks farther, or take those tracks up'))
     if labels := sorted((ref_[i] for i in letters if i not in ids), key=natural):
         lines.append(f'the texts of {some(labels)} go aside, as a part comes to lie there')
-    heads = belonging(parts, moved_, places, told)
-    keep = [dict(id=parts[i].id, ref=parts[i].ref, group=heads.get(i, ''), side=parts[i].side, was=was[i], to=places[i][:3], texts=letters.get(parts[i].id, {}), why=why.get(i, '')) for i in sorted(moved_)]
+    keep = [dict(id=parts[i].id, ref=parts[i].ref, side=parts[i].side, was=was[i], to=places[i][:3], texts=letters.get(parts[i].id, {}), why=why.get(i, '')) for i in sorted(moved_)]
     return lines, dict(picture=drawing, asked=sorted((parts[i].ref for i in places), key=natural), parts=keep, removed=sorted(removed), open=laid[best][0], wrong=[wrong_in(after)], solder=runs, bare=figures['kept'] == '0', labels=[dict(id=i, ref=ref_[i], texts=x) for i, x in letters.items() if i not in ids])
-
-
-def belonging(parts, among, places, told):
-    """{part: the reference of what it belongs to}, a chip mostly: by its role, on from there (a crystal's capacitor to the chip of the crystal); without
-    one the nearest chip that it shares a line with. A chip belongs to itself; what belongs to nothing is not in it"""
-    ref, out = {p.ref: i for i, p in enumerate(parts)}, {}
-    chips = [j for j, p in enumerate(parts) if is_chip(p)]
-    near = lambda i, j: math.dist(*(places[k][:2] if k in places else (parts[k].x, parts[k].y) for k in (i, j)))
-    for i in among:
-        j, passed = i, set()
-        while not is_chip(parts[j]) and j not in passed and j in told and (k := told[j].pin[0] if told[j].pin else ref.get(told[j].of)) is not None:
-            passed.add(j)
-            j = k
-        if j == i and not is_chip(parts[i]):
-            lines = {n for n in parts[i].nets if n and not GROUND.search(n) and not SUPPLY.match(n)}
-            j = min((c for c in chips if lines.intersection(parts[c].nets)), key=lambda c: near(i, c), default=i)
-        if j != i or is_chip(parts[i]):
-            out[i] = parts[j].ref
-    for i in among:  # such as a lamp, to which its resistor belongs
-        if i not in out and parts[i].ref in out.values():
-            out[i] = parts[i].ref
-    return out
 
 
 def nearest(parts, i, places):
@@ -1105,29 +1048,6 @@ def near_of(text):
     return ref, pad
 
 
-def pinned(p, point, angle):
-    """Where a part's origin lies when it is turned to `angle` about a point of its frame"""
-    if point == (0, 0):
-        return p.x, p.y
-    out = [p.x, p.y]
-    for sign, a in ((1, math.radians(p.angle)), (-1, math.radians(angle))):
-        out[0] += sign * (point[0] * math.cos(a) + point[1] * math.sin(a))
-        out[1] += sign * (point[1] * math.cos(a) - point[0] * math.sin(a))
-    return tuple(out)
-
-
-def angles(parts, places, turns):
-    """Lines on the angles that were chosen for those that only turn"""
-    by = collections.defaultdict(list)
-    for i, (_, _, angle, *_) in places.items():
-        if parts[i].id in turns:
-            by[parts[i].name.rpartition(':')[2], turns[parts[i].id][2], round(angle, 2) % 360].append(parts[i].ref)
-    kinds = collections.defaultdict(list)
-    for (name, point, angle), refs in sorted(by.items(), key=lambda x: -len(x[1])):
-        kinds[name, point].append(f'{angle:g} degrees: {len(refs)} ({some(sorted(refs, key=natural), 12)})')
-    return [f'turned about their {point}, {name}: ' + '; '.join(x) for (name, point), x in kinds.items()]
-
-
 def units(parts, places):
     """Lines on what repeats"""
     slots, singles, chips = collections.defaultdict(list), [], collections.defaultdict(set)
@@ -1190,122 +1110,40 @@ def plan_of(s, number):
         return there[int(number)], json.load(f)
 
 
-def apply(s, number, but=(), back=False, pause=None, view=False):
-    """Puts plan `number` on the board of Session `s`, without the parts named by `but`, or with `back` takes it from there: all as one undo step or nothing.
-    pause: group by group, each an undo step, so many seconds between; view: what the person sees follows. Of a plan that stopped on the way the rest.
-    Returns whether all is done"""
+def apply(s, number, but=(), back=False):
+    """Puts plan `number` on the board of Session `s`, without the parts named by `but`, or with `back` takes it from there: all as one undo step or nothing"""
     s.pcb.writable()
-    watch = Watch(s.pcb) if pause is not None else None
     d, made = plan_of(s, number)
     reverse, again = f'{d}/back.json', f'\nMake the plan anew: {made["command"]}'
-    done = []  # what takes back each step that was taken
-    if os.path.exists(reverse):
-        with open(reverse) as f:
-            done = json.load(f)
-        done = done if isinstance(done, list) else [done]
-        if not back and not lies(s.pcb, [y for x in done for y in x['parts']], 'was', any):  # all taken back, or the board opened again without it
-            done = []
-    begun, fewer, alone = bool(done) and not back, False, []
     if back:
-        if not done:
+        if not os.path.exists(reverse):
             raise Problem(f'nothing to take back: `kc place --apply {number}` was not the last that was done with this plan')
-        done = [x for x in done if not lies(s.pcb, x['parts'], 'to')]  # but what the person took back
-        if not done:
+        with open(reverse) as f:
+            made, again = json.load(f), ''
+        now = {f.id.value: f for f in s.pcb.api.get_items_by_id([KIID(value=x['id']) for x in made['parts']])}
+        if all(x['id'] in now and not shifted(x['to'], (now[x['id']].position.x / MM, now[x['id']].position.y / MM, now[x['id']].orientation.degrees)) for x in made['parts']):
             raise Problem(f'nothing to take back: the parts of plan {number} are where they were before it')
-        made, again = {**{k: [y for x in done for y in x[k]] for k in ('parts', 'labels', 'add', 'lying')}, 'removed': [], 'wrong': [[]], 'solder': []}, ''
-    elif begun:
-        made, undone, theirs, blocked = rest(s.pcb, made, done, pause is not None)
-        done = [x for x in done if not lies(s.pcb, x['parts'], 'to')]
-        undone, fewer = undone if pause is not None else [], bool(theirs or blocked or undone and pause is not None)
-        alone = [f'undone, so left alone: {some(undone)}; `kc place --apply {number}` without --steps places these too'] * bool(undone) + \
-            [f'moved or locked meanwhile, so left alone: {some(theirs)}'] * bool(theirs) + [f'and with them those that were to go where they lie: {some(blocked)}'] * bool(blocked)
-        if not made['parts']:
-            raise Problem('; '.join([f'nothing is left of plan {number} to be placed', *alone]))
-        print('\n'.join(alone), end='\n' * bool(alone))
     if not made['parts']:
         raise Problem(f'plan {number} moves nothing')
     if why := misfit(s.pcb, made):
         raise Problem(f'nothing done: the board has changed, and plan {number} does not fit it any more: {some(why)}{again}')
-    if but or back or begun or s.pcb.api.revision() != made['revision'] or rules_of(s.project) != made['rules']:
+    if but or back or s.pcb.api.revision() != made['revision'] or rules_of(s.project) != made['rules']:
         with copy_of(s, d) as (c, _):
-            made, wrong = tried(c.pcb, made, but, back, fewer)
+            made, wrong = tried(c.pcb, made, but, back)
         if wrong:
             why = 'without these parts' if but else 'with what has changed on the board'
             raise Problem(f'nothing done: {why}, plan {number}{" taken back" if back else ""} would now make errors there\n  ' + '\n  '.join(wrong) + again)
-
-    def take(step, message, more=''):
-        """One undo step; what takes it back is noted before it, as we may be ended right after"""
-        before = undoing(s.pcb, step)
-        kept_ = [] if back else [*done, before]
-        if not back:
-            noted(reverse, kept_)
-        try:
-            moved(s.pcb, step, message, more)
-        except Exception:  # not a signal: that comes while KiCad does it
-            if not back:
-                noted(reverse, done)
-            raise
-        done[:] = kept_
-    if pause is None:
-        way = '' if back else f'to take it back: `kc place --back {number}`' if s.headless else 'to take it back: `kc undo`'
-        take(made, f'{"Take back" if back else "Place"} {len(made["parts"])} parts (plan {number})', way)
-        if back:
-            os.remove(reverse)
-        return True
-
-    steps, s.steps_apart = groups(s.pcb, made), True
-    with children.end_with_us():
-        n, why = walk(s.pcb, steps, lambda g: take(g, f'Place {g["name"]}'), pause, watch, view)
-    names = lambda gs: '; '.join(g['name'] for g in gs)
-    undo = '' if s.headless else ' `kc undo` takes back the last,'
-    if not why:
-        print(f'{"what was left of " if begun else ""}plan {number} is on the board{", but for those named above" if alone else ""}, in {n} steps.{undo} `kc place --back {number}` all of them')
-        return True
-    print(f'STOPPED after {n} of {len(steps)} steps: {why}\nplaced: {names(steps[:n]) or "nothing"}\nNOT placed: {names(steps[n:])}\n'
-          f'Ask the person. To go on: `kc place --apply {number} --steps`, which leaves alone what they undid, moved or locked. `kc place --apply {number}` places all that is left at once, what they '
-          f'undid too.' + (f'{undo} `kc place --back {number}` all that is placed' if done else ''))
-    return False
+    if not back:
+        with open(reverse, 'w') as f:  # before the edit, as we may be ended right after it
+            json.dump(undoing(s.pcb, made), f)
+    way = '' if back else f'to take it back: `kc place --back {number}`' if s.headless else 'to take it back: `kc undo`'
+    moved(s.pcb, made, f'{"Take back" if back else "Place"} {len(made["parts"])} parts (plan {number})', way)
+    if back:
+        os.remove(reverse)
 
 
-def noted(path, what):
-    with open(f'{path}.new', 'w') as f:
-        json.dump(what, f)
-    os.replace(f'{path}.new', path)
-
-
-def lies(board, parts, where, how=all):
-    """Whether all (or any) of these are now where the plan has them by `where`, 'was' or 'to'"""
-    now = {f.id.value: f for f in board.api.get_items_by_id([KIID(value=x['id']) for x in parts])}
-    return how(x['id'] in now and at_place(now[x['id']], x[where]) for x in parts)
-
-
-def at_place(f, to):
-    return math.dist((f.position.x / MM, f.position.y / MM), to[:2]) < 1e-3 and abs(math.remainder(f.orientation.degrees - to[2], 360)) < 1e-3
-
-
-def rest(board, made, done, steps):
-    """(what is left of a plan of which some steps were taken, [references of those that the person undid], [of those they moved or locked], [of those whose
-    new places are taken by any of these]). steps: without what they undid"""
-    now, there = {p.item.id.value: p.item for p in board.parts()}, copper(board.api)
-    every = [x for x in made['parts'] if x['id'] in now]
-    taken = {x['id'] for g in done for x in g['parts']}
-    was = {x['id'] for x in every if at_place(now[x['id']], x['was'])}
-    undone = {x['id'] for x in every if x['id'] in taken & was}
-    theirs = {x['id'] for x in made['parts'] if x['id'] not in taken and (x['id'] not in was or now[x['id']].locked)}
-    stay = [k for k, x in enumerate(every) if x['id'] in theirs or steps and x['id'] in undone]
-    lie = lambda f: (f.position.x / MM, f.position.y / MM, f.orientation.degrees)
-    ties = tied([Part(now[x['id']]) for x in every], {k: lie(now[x['id']]) if x['id'] in theirs else x['was'] for k, x in enumerate(every)}, {k: (*x['to'], '-') for k, x in enumerate(every)})
-    blocked = {every[k]['id'] for k in bound(ties, stay)} - taken - theirs
-    out = blocked | theirs | (undone if steps else set())
-    gone = {x['id'] for g in done if not {x['id'] for x in g['parts']} <= undone for x in g['labels']}  # texts that lie aside already
-    refs = lambda ids: sorted((x['ref'] for x in made['parts'] if x['id'] in ids), key=natural)
-    return {**made, 'parts': [x for x in every if x['id'] in was - out], 'removed': [i for i in made['removed'] if i in there],
-            'labels': [x for x in made.get('labels', []) if x['id'] not in gone]}, refs(undone), refs(theirs), refs(blocked)
-
-
-def tried(board, made, but, back, fewer=False):
-    """Puts a plan on a copy of the board as it is now. Returns (the plan, without the parts named by `but` and what is taken up only for these; new errors).
-    fewer: the plan has fewer parts already than it was made for"""
+def tried(board, made, but, back):
+    """Puts a plan on a copy of the board as it is now. Returns (the plan, without the parts named by `but` and what is taken up only for these; new errors)"""
     api = board.api
     left = [x for x in made['parts'] if not any(fnmatch.fnmatchcase(x['ref'], b) for b in but)]
     for b in but:
@@ -1316,7 +1154,7 @@ def tried(board, made, but, back, fewer=False):
     made = {**made, 'parts': left}
     parts, ids = [Part(f) for f in api.get_footprints()], {x['id'] for x in left}
     base, lying = judged(board, True), on_bodies(parts, ids) | set(map(tuple, made.get('lying', ())))
-    if but or fewer:
+    if but:
         place_ = {p.id: i for i, p in enumerate(parts)}
         was, to = ({place_[x['id']]: tuple(x[k]) for x in left} for k in ('was', 'to'))
         nets = {n for i in was for n in parts[i].nets if n}

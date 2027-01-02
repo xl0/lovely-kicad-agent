@@ -1,11 +1,11 @@
 #!/usr/bin/python3
 """Is this KiCad safe to work with? Our fixes and additions, checked on scratch copies of KiCad's demos, side by side.
 
-    check.py [--build DIR] [--project DIR]... [--only WORD...] [--jobs 3] [--list]
+    check.py [--build DIR] [--project DIR]... [--only WORD...] [--skip WORD] [--jobs 3] [--list]
 
 DIR of --build: an install as build/build.sh makes them (default dist/lovely-kicad; dist/upstream shows what upstream has wrong).
 --project: a directory with a .kicad_pro, or that file, instead of the demos; every check runs on each. --only: the checks with
-WORD in their name. Ends with 1 if something failed. Nothing opens a window on your display.
+WORD in their name; --skip: without those. Ends with 1 if something failed. Nothing opens a window on your display.
 """
 import argparse
 import glob
@@ -109,9 +109,6 @@ CHECKS = {
     'window-busy-quick-board': ('busy', 'quick', ('PCB Editor',), [PIC]),
     'window-busy-quick-schematic': ('busy', 'quick', ('Schematic Editor',), [PIC]),
     'window-busy-quick-no-warp': ('busy', 'quick_without_warp', ('PCB Editor',), [PIC]),
-    'window-busy-slow-board': ('busy', 'slow', ('PCB Editor',), [PIC]),
-    'window-busy-slow-schematic': ('busy', 'slow', ('Schematic Editor',), [PIC]),
-    'window-busy-slow-no-warp': ('busy', 'slow_without_warp', ('PCB Editor',), [PIC]),
     'window-busy-symbol-editor': ('busy', 'symbol_editor', (), [PIC]),
     'window-busy-waits': ('busy', 'waits', ('PCB Editor',), [PIC]),
     'window-busy-box-board': ('busy', 'in_a_box', ('PCB Editor',), [PIC]),
@@ -152,6 +149,7 @@ def main():
     p.add_argument('--build', default=f'{REPO}/dist/lovely-kicad')
     p.add_argument('--project', action='append')
     p.add_argument('--only', action='extend', nargs='+')
+    p.add_argument('--skip')
     p.add_argument('--jobs', type=int, default=3)
     p.add_argument('--list', action='store_true')
     p.add_argument('--one', nargs=2, help=argparse.SUPPRESS)
@@ -161,10 +159,10 @@ def main():
         import support
         support.part(getattr(__import__(module), function), a.one[1], *more)
         sys.exit(bool(support.failed))
-    names = [n for n in CHECKS if not a.only or any(w in n for w in a.only)]
+    names = [n for n in CHECKS if (not a.only or any(w in n for w in a.only)) and not (a.skip and a.skip in n)]
     if a.list:
         for n in names:
-            print(f'{n:18} {getattr(__import__(CHECKS[n][0]), CHECKS[n][1]).__doc__.splitlines()[0]}')
+            print(f'{n:18} {(getattr(__import__(CHECKS[n][0]), CHECKS[n][1]).__doc__ or "").partition(chr(10))[0]}')
         return
     build = os.path.abspath(a.build)
     if not os.path.exists(f'{build}/bin/kicad-cli'):

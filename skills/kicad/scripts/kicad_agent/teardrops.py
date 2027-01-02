@@ -9,7 +9,7 @@ import re
 import time
 import uuid
 
-from kipy.board_types import BoardCircle, BoardPolygon, Pad, Via
+from kipy.board_types import BoardCircle, BoardPolygon
 from kipy.geometry import Vector2
 from kipy.proto.board import board_rules_pb2, board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2
@@ -20,18 +20,15 @@ from .board import layer_name
 from .boardio import MM, distance, flat, inside, ratsnest, refill
 from .facts import names as some, short, violations
 from .look import cut, widened
-from .room import Area, Room, line_of, radius, sides
-from .route import OPEN, box_of, color, copper_layers, drawn, drawn_on, judged, matching, number_of, plan as planned, wrong_in
+from .room import sides
+from .route import OPEN, box_of, color, copper_layers, drawn, drawn_on, judged, matching, plan as planned, wrong_in
 from .session import Problem
-from .widen import ANTENNA, apart, cells
 
 KINDS = {'vias': 'vias', 'holes': 'pads with a hole', 'smd': 'SMD pads'}
 BALLS = 9  # round SMD pads that make a part one with solder balls
 NO_DROPS = re.compile(r'\bno[ _-]*(teardrops?|td)\b', re.I)  # the name of a rule area that keeps them out
 CHECKS = 8  # rounds of rule checks at most
 FAR = 5.0  # mm: what is wrong so far from a new teardrop is not because of it
-# Why there is none, the later the nearer it came to one
-WHY = 'no track at it', 'its track is as wide as it is, or nearly', 'its track does not leave it', 'the fill of its zone joins it', 'too little room, or its track only grazes it'
 number = lambda item: uuid.UUID(item.id.value).int
 
 
@@ -105,18 +102,14 @@ def kept_out(api, spots):
                                                (inside(line, s.at) or min(distance(s.at, *side) for side in sides(line)) < s.size / 2) for layers, line in areas)}
 
 
-def settings_of(api, a):
-    """{whether it is round: PadTeardropSettings}, those of the board setup but for what was asked for"""
-    size = a.size and [number_of(v, '--size') / 100 for v in a.size.split(',')]
-    if size and (len(size) != 2 or size[1] > 1):
-        raise Problem(f'--size LENGTH,WIDTH in percent of the pad or via, the width no more than 100, not {a.size!r}')
-    of, out = {x.target: x.params for x in api.get_design_rules().rules.proto.teardrops.target_params}, {}
-    for key, p in ((True, of[board_rules_pb2.TDT_ROUND]), (False, of[board_rules_pb2.TDT_RECT])):
-        out[key] = bt.PadTeardropSettings(
-            mode=bt.PTM_ENABLED, curved_edges=p.curved_edges or a.curved, allow_multiple_track_segments=p.allow_two_tracks, prefer_zone_connection=not p.on_pads_in_zones,
-            best_length_ratio=size[0] if size else p.best_length_ratio, best_width_ratio=size[1] if size else p.best_width_ratio, max_track_width_ratio=p.width_to_size_filter_ratio,
-            max_length=p.max_length if p.HasField('max_length') else None, max_width=p.max_width if p.HasField('max_width') else None)
-    return out
+def settings_of(api):
+    """{whether it is round: PadTeardropSettings} of the board setup"""
+    of = {x.target: x.params for x in api.get_design_rules().rules.proto.teardrops.target_params}
+    return {key: bt.PadTeardropSettings(
+        mode=bt.PTM_ENABLED, curved_edges=p.curved_edges, allow_multiple_track_segments=p.allow_two_tracks, prefer_zone_connection=not p.on_pads_in_zones,
+        best_length_ratio=p.best_length_ratio, best_width_ratio=p.best_width_ratio, max_track_width_ratio=p.width_to_size_filter_ratio,
+        max_length=p.max_length if p.HasField('max_length') else None, max_width=p.max_width if p.HasField('max_width') else None)
+        for key, p in ((True, of[board_rules_pb2.TDT_ROUND]), (False, of[board_rules_pb2.TDT_RECT]))}
 
 
 def is_round(spot):
@@ -140,36 +133,6 @@ def found_on(api, spots):
     return owner
 
 
-def reasons(board, spots):
-    """{number: number in WHY} of these spots, which have the setting but no teardrop"""
-    grid, fills, out = collections.defaultdict(list), collections.defaultdict(list), dict.fromkeys(spots, 0)
-    nets = {s.net for s in spots.values()}
-    for t in board.api.get_tracks():
-        if t.net.name in nets:
-            line, r = line_of(t), radius(t)
-            for c in {c for p, q in zip(line, line[1:]) for c in cells(*p, *q, r)}:
-                grid[t.net.name, t.layer, c].append((t, line, r))
-    for z in board.api.get_zones():
-        if z.proto.type == bt.ZT_COPPER and z.net and z.net.name in nets:
-            for layer, polygons in z.filled_polygons.items():
-                fills[z.net.name, layer] += [side for p in polygons for line in (p.proto.outline, *p.proto.holes) for side in sides(flat(line))]
-    fills = {k: Area(v) for k, v in fills.items()}
-    for thing in Room(board.api, [p.item for p in board.parts()]).near((-math.inf, -math.inf, math.inf, math.inf)):
-        if not isinstance(thing.item, (Pad, Via)) or thing.hole or (k := number(thing.item)) not in spots:
-            continue
-        s, shape = spots[k], sides(thing.core)
-        has = lambda p: min(distance(p, *side) for side in shape) <= thing.r + 1e-6 or len(thing.core) > 2 and inside(thing.core, p)
-        for layer in thing.layers:
-            for t, line, r in {id(x): x for c in {c for p, q in shape for c in cells(*p, *q, thing.r)} for x in grid.get((s.net, layer, c), ())}.values():
-                if not (has(line[0]) or has(line[-1]) or any(apart(*p, *q, *u, *v) < thing.r + r for p, q in zip(line, line[1:]) for u, v in shape)):
-                    continue
-                widest = min([s.size * s.now.best_width_ratio, s.size * s.now.max_track_width_ratio, *([s.now.max_width.value_nm / MM] if s.now.max_width.value_nm else [])])
-                why = 1 if 2 * r >= widest - 1e-6 else 2 if has(line[0]) and has(line[-1]) else \
-                    3 if s.kind != 'vias' and s.now.prefer_zone_connection and (s.net, layer) in fills and any(fills[s.net, layer].has(p) for p in (line[0], line[-1], tuple((u + v) / 2 for u, v in zip(line[0], line[-1])))) else 4
-                out[k] = max(out[k], why)
-    return out
-
-
 def by_kind(spots):
     n = collections.Counter(s.kind for s in spots)
     return ', '.join(f'{n[k]} {words}' for k, words in KINDS.items() if n[k]) or 'nothing'
@@ -191,13 +154,9 @@ def drops(c, a, d):
     spots = spots_of(board)
     owner = found_on(api, spots)
     had = [s for s in spots.values() if s.drops]
-    there, n = f'{len(had)} vias and pads had teardrops before' + f' ({by_kind(had)})' * bool(had), sum(k is None for k in owner.values())
-    there += f'; {n} teardrops more are where tracks change their width, by the board setup' * bool(n)
+    there = f'{len(had)} vias and pads had teardrops before' + f' ({by_kind(had)})' * bool(had)
     asked = meant(a.which, spots) if a.which else set(spots)
-    if a.area:
-        asked &= meant([a.area], spots)
     asked -= meant(a.leave, spots)
-    asked = {k for k in asked if spots[k].kind in (a.only or KINDS)}
     told, barred = [], set() if a.off else asked & kept_out(api, spots)
     asked -= barred
     taken = [spots[k] for k in barred if spots[k].was.mode == bt.PTM_ENABLED]
@@ -205,26 +164,22 @@ def drops(c, a, d):
         told.append(f'left out, in a rule area named `no teardrops`: {by_kind([spots[k] for k in barred])}' +
                     f'; {len(taken)} of them had the setting, which comes off' * bool(taken))
     if not a.off:
-        # What is better without, but for what is named itself
         named = lambda *names: any(fnmatch.fnmatchcase(n, p) for n in names for p in a.which)
         placed = meant([p for p in a.which if p.count(',') == 1], spots)
         part = lambda s: s.name.rpartition('.')[0]
         round_ = collections.Counter(part(s) for s in spots.values() if s.kind == 'smd' and is_round(s))
         balls = {k for k in asked - placed if (s := spots[k]).kind == 'smd' and is_round(s) and round_[part(s)] >= BALLS and not named(part(s), s.name)}
-        antennas = {k for k in asked - placed if short(net := spots[k].net) != '-' and ANTENNA.search(net) and not named(net, net.split('/')[-1])}
         if balls:
             told.append(f'left out, pads for solder balls: {len(balls)} of {some(sorted({part(spots[k]) for k in balls}), 8)}. Copper that flares out within the opening of the mask takes solder from the '
                         'ball. Name such a part to have them there')
-        if antennas:
-            told.append(f'left out, an antenna\'s by the name: {some(sorted({short(spots[k].net) for k in antennas}), 8)}. Name such a net to have them there')
-        asked -= balls | antennas
-    sizes = settings_of(api, a)
+        asked -= balls
+    sizes = settings_of(api)
     for k in asked | {number(s.item) for s in taken}:
         s = spots[k]
         if a.off or k in barred:
             s.now = bt.PadTeardropSettings.FromString(s.was.SerializeToString())
             s.now.mode = bt.PTM_DISABLED
-        elif s.was.mode != bt.PTM_ENABLED or a.size or a.curved:
+        elif s.was.mode != bt.PTM_ENABLED:
             s.now = sizes[is_round(s)]
     todo = {k for k in asked | barred if spots[k].now != spots[k].was}
     if not todo:
@@ -288,12 +243,8 @@ def drops(c, a, d):
             why[x].append(str(spots[i]))
         summary.append(f'{len(went_back)} left as they were, for what the rule check found with them: ' + '; '.join(f'{x}: {some(sorted(v), 12)}' for x, v in why.items()))
     summary += told
-    if not a.off and (none := {i: spots[i] for i in todo - barred if not spots[i].drops}):
-        why = collections.defaultdict(list)
-        for i, n in reasons(board, none).items():
-            why[n].append(spots[i].name)
-        summary.append(f'{len(none)} more have the setting now but get none:')
-        summary += [f'  {WHY[n]}: {len(v)}' + f', {some(sorted({*v}), 6)}' * (n > 1) for n, v in sorted(why.items())]
+    if not a.off and (none := sum(not spots[i].drops for i in todo - barred)):
+        summary.append(f'{none} more have the setting now but get none: no track ends there that has room for one')
     if worse := {n: still[n] - was_open[n] for n in still if still[n] > was_open[n]}:
         summary.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(worse.items())))
     errors = sum(m.severity == RuleSeverity.RS_ERROR for m in fresh)

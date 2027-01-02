@@ -18,7 +18,7 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__)
-SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned', 'between_pads', 'behind_a_wall'  # each on boards of its own
+SMALL = 'bundles', 'pockets', 'going_on', 'pushing', 'steering', 'wide_line', 'in_the_way', 'currents', 'balls', 'ways_out', 'on_time', 'not_asked', 'fanned', 'between_pads'  # each on boards of its own
 p.add_argument('--source', default=f'{ROOT}/kicad')
 p.add_argument('--part', choices=(*SMALL, 'demos'), action='append', help='only this; default: all, one after the other')
 chosen = p.parse_args()
@@ -404,14 +404,8 @@ def wide_line():
     board = Supplied('wide', dict(VPP=((12, 20), (42, 20)), **thin), [])
     board.kc('start', '--convert')
     code, out, plan, d = board.route('--all', '--cost', 'via=1')
-    check('a wide line among thin ones: they give way, though vias are cheap', not code and plan and not plan['open'] and 'WIDE LINES' not in out
+    check('a wide line among thin ones: they give way, though vias are cheap', not code and plan and not plan['open']
           and sum(w[0] == 'VPP' and w[1:3] == w[3:5] for w in laid(board, d)) == 0, out)
-    board.kc('stop', '--discard')
-    # The thin ones lie there already, on the wide one's layer: it has to step over each pair
-    board = Supplied('wide2', dict(VPP=((12, 20), (42, 20)), **thin), [('F.Cu', (x, 5.6), (x, 49.4), n) for n, ((x, _), _) in thin.items()] + [('B.Cu', (x, 5.6), (x, 49.4), None) for x in (22.5, 31)])
-    board.kc('start', '--convert')
-    code, out, plan, _ = board.route('VPP')
-    check('  where it has to hop: told, with the place', not code and plan and not plan['open'] and re.search(r'WIDE LINES THAT HOP.*VPP \(1 mm\): [456] vias in a row from 1\d\.\d,', out), out)
     board.kc('stop', '--discard')
 
 
@@ -485,7 +479,7 @@ def not_asked():
     board = Small('neck', {'A': ((20, 20), (45, 20))}, [(layer, a, b, None) for layer in ('F.Cu', 'B.Cu') for a, b in zip(cage, cage[1:])], wide={'A': 0.2})
     board.kc('start', '--convert')
     code, out, plan, _ = board.route('A', '--width', 'A=1.2')
-    check('--width: no way to a pad, also half as wide: told that a smaller one might do', not code and plan and plan['open'] == 1 and 'no way at all for a line of A: a smaller --width' in out, out)
+    check('--width: no way to a pad, also half as wide: its line is open, and why', not code and plan and plan['open'] == 1 and 'no way through' in out, out)
     board.kc('stop', '--discard')
 
 
@@ -671,27 +665,7 @@ def bundles():
     code, out, plan, _ = bus.route('/D[1-7]', '--bundle', '/D[1-7]', '--gap', '0')
     near = re.search(r'half of the way ([\d.]+) mm', out)
     check('  --gap 0: as near as they come', not code and near and m and float(near[1]) <= float(m[3]) and not plan['open'], out)
-    code, out, plan, _ = bus.route('/D[1-7]', '--cost', 'via=0.1', '--cost', 'F.Cu=5', checked=False)
-    check('lines in the same order that come with vias or stay open: --bundle is named', not code and ('7 lines from U1 to U9 stand in the same order at both ends' in out) == (', 0 vias' not in out or '0 open' not in out), out)
     bus.kc('stop', '--discard')
-
-
-def behind_a_wall():
-    """What is said of the lines that stay open, or go a long way round, when they have a part in common"""
-    # Three lines of one chip and one of another part, all behind a wall
-    chip = Small('chip', {**{f'N{k}': ((15, 20 + 2 * k), (45, 20 + 2 * k)) for k in range(3)}, 'M': ((20, 35), (40, 35))}, [(x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
-    chip.kc('start', '--convert')
-    code, out, plan, _ = chip.route('N*', 'M')
-    check('the part that most open lines end at is named', plan and plan['open'] == 4 and 'U1 has 3 of the 4 open lines, 30 mm as the crow flies on average; it is on 3 of the 4 nets of this plan. If it can' in out, out)
-    chip.kc('stop', '--discard')
-    # The same three behind a wall with a way round its lower end, 6 mm from the pads or 20. Farther down the outermost of them now and then is a detour, which stays open without --far
-    for low, told in (40, True), (27, False):
-        long = Small('long%d' % low, {f'N{k}': ((27, 20 + 2 * k), (33, 20 + 2 * k)) for k in range(3)}, [(x, (30, 5.7), (30, low), None) for x in ('F.Cu', 'B.Cu')], chip=('N0', 'N1', 'N2'))
-        long.kc('start', '--convert')
-        code, out, plan, _ = long.route('N*')
-        check(f'lines that go {"a long way round: the part they have in common is named" if told else "a little way round: nothing said"}', plan and not plan['open'] and
-              (re.search(r'^U1 has 3 of the 3 lines that go a long way round, 6 mm as the crow flies on average and \d\d mm as laid; it is on 3 of the 3 nets', out, re.M) is not None) == told, out)
-        long.kc('stop', '--discard')
 
 
 def demos():
@@ -745,9 +719,7 @@ def demos():
     check('only this user can read plans', os.stat(PLANS).st_mode & 0o777 == 0o700 and os.stat(d).st_mode & 0o777 == 0o700)
     check('no KiCad of a plan is left', not servers())
     code, out, plan, _ = pic.route('VCC', '--again', '--width', 'VCC=0.9')
-    check('--again takes up tracks but not the locked one', not code and plan['removed'] and locked not in plan['removed'], out)
-    now, vias, was, old = map(int, re.search(r'0 open\. (\d+) mm, (\d+) vias[\s\S]*takes up \d+ tracks, (\d+) mm, and (\d+) vias', out).groups())
-    check('  and says if that is longer than what was there', ('MORE THAN WAS THERE' in out) == (now - was >= 1 or vias > old) or abs(now - was) <= 1, out)
+    check('--again takes up tracks but not the locked one, and tells how much', not code and plan['removed'] and locked not in plan['removed'] and re.search(r'takes up \d+ tracks, \d+ mm, and \d+ vias', out), out)
     code, out, plan, _ = pic.route('CLOCK-RB6', 'DATA-RB7', '--may-move', '*')
     check('--may-move: the locked net is not moved', not code and plan and locked not in plan['removed'] and re.search(r'could not be moved.*VCC', out), out)
     code, out, plan, _ = pic.route('CLOCK-RB6', '--width', 'CLOCK-RB6=0.01', '--width', 'DATA-RB7=0.5')  # the first is not forgotten
@@ -828,8 +800,6 @@ print(*next((n, n[:-1] + '-') for n in sorted(names) if n.endswith('+') and n[:-
     check('--apply of a plan that opens what is joined: refused, names it', code and 'nothing done' in out and '/LED2 (1)' in out and '--anyway' in out, out)
     code, out = hub.kc('route', '--apply', os.path.basename(d), '--anyway')
     check('  with --anyway: on the board', 'is on the board' in out, out)
-    code, out, plan, _ = hub.route('/LED3', '/LED4', '--again', '--pairs', checked=False)
-    check('--pairs on what is no pair by its names: says so', not code and plan and 'no pairs by their names' in out, out)
     hub.kc('stop', '--discard')
 
     air = Project('openair-max', 'One-Air-Max')
@@ -855,23 +825,23 @@ print(max((t.length(), t.net.name) for t in pcb.api.get_tracks() if t.net.name n
 
     dense = Dense()
     dense.kc('start', '--convert')
-    code, out, plan, _ = dense.route('D1', 'D2', checked=False)
-    check('a BGA that the usual grid fits: nothing is said of it', not code and plan and 'the grid is' not in out and 'places for a via' not in out, out)
-    for angle, told in (45, 'laid through U1: it has 225 of the 225 places for a via'), (30, 'on the grid, as it is turned by 30 degrees'):
+    grid = lambda d: open(f'{d}/snapshot0').read().split('grid ')[1].split()[0]
+    code, out, plan, d = dense.route('D1', 'D2', checked=False)
+    check('a BGA that the usual grid fits', not code and plan, out)
+    usual = grid(d)
+    for angle in 45, 30:
         dense.py(f"\nwith pcb.edit('Turn it') as e: e.move('U1', angle={angle})")
         dense.errors = errors(dense.pro.replace('.kicad_pro', '.kicad_pcb'))[0]
-        code, out, plan, _ = dense.route('D?', 'D1?', checked=angle == 45)
-        check(f'turned by {angle} degrees: a grid that goes between its pads, or that there is none', not code and plan and told in out, out)
+        code, out, plan, d = dense.route('D?', 'D1?', checked=angle == 45)
+        check(f'turned by {angle} degrees: {"one that goes between its pads" if angle == 45 else "none goes there"}', not code and plan and (grid(d) != usual) == (angle == 45), f'{usual} {d and grid(d)}\n{out}')
         check('  and what is laid on it breaks no rule', plan and not plan['errors'], out)
     dense.kc('stop', '--discard')
 
-    # Lines to a BGA in a random order, which may exchange their balls; four of the resistors in them stand beside the board
+    # Lines to a BGA in a random order, which may exchange their balls
     any_order = Dense('--shuffle')
     any_order.kc('start', '--convert')
-    any_order.py("\nwith pcb.edit('Aside') as e:\n    for k in range(4): e.move(f'RD{k}', to=(230 + 3 * k, 60))")
     lines = 'D*', 'CLK*', 'MCLK*'
-    for what, why in (('U9',), "no part 'U9'"), (('U1:GND',), 'none of the nets to lay'), (('U1:D1=T99',), 'no pad T99'), (('U1:D1,D2=T1',), '2 nets for 1 pads'), (('U1:D1=G7',), 'not to be exchanged'), \
-            (('U1:D*', '--series', 'C1'), 'not between'), (('U1:D*', '--again'), 'goes with none of'):
+    for what, why in (('U9',), "no part 'U9'"), (('U1:GND',), 'none of the nets to lay'), (('U1:D1=T99',), 'no pad T99'), (('U1:D1,D2=T1',), '2 nets for 1 pads'), (('U1:D1=G7',), 'not to be exchanged'), (('U1:D*', '--again'), 'goes with none of'):
         code, out = any_order.kc('route', *lines, '--swap', *what)
         check(f'--swap {" ".join(what)}: refused', code and why in out, out)
     # Two ground balls have their via already, D17 a piece of track
@@ -888,19 +858,17 @@ with pcb.edit('Begun') as e:
     e.track(str(d17), (d17.at[0], d17.at[1] + 0.3))''')
     code, out = any_order.kc('route', *lines, '--swap', 'U1:D*')
     check('--swap: a line with a piece of track at its ball is named', code and 'tracks lie at U1.' in out and '(D17)' in out, out)
-    code, out, plan, d = any_order.route(*lines, '--seconds', '40', '--swap', 'U1:D*', '--fix', 'D29', 'D17', '--series', 'RD?')
+    code, out, plan, d = any_order.route(*lines, '--seconds', '40', '--swap', 'U1:D*', '--fix', 'D29', 'D17')
     listed = {r['pad']: r['net'] for r in csv.DictReader(open(f'{d}/swap.csv'))} if d else {}
     check('--swap: every line, each on a pad of its own, and no error', not code and plan and not plan['open'] and not plan['errors'] and set(listed.values()) >= {f'D{k}' for k in range(29) if k != 17} and len(set(listed.values())) == len(listed), out)
     check('  --fix: that net has its pad still', listed.get(k29 := any_order.py('\nprint(next(p.number for p in pcb.part("U1").pads if p.net == "D29"))').split()[-1], 'D29') == 'D29', (k29, listed))
     supplies = re.search(r'U1, vias for .*: (\d+) pads have one each(?:, (\d+) pairs)?', out)
     check('  each supply ball that had no via has one, or shares it with a neighbour', supplies and int(supplies[1]) + 2 * int(supplies[2] or 0) == 98 and 'NO PLACE' not in out, out)
-    where = f"\nprint({{p.ref: p.at for p in pcb.parts() if p.ref in {[f'RD{k}' for k in range(4)]}}})"
-    aside = any_order.py(where)
     code, out = any_order.kc('route', '--apply', os.path.basename(d or '0'))
-    check('  --apply before the pads have these nets: refused, and why', code and 'have not the nets yet' in out and any_order.py(where) == aside, out)
+    check('  --apply before the pads have these nets: refused, and why', code and 'have not the nets yet' in out, out)
     any_order.py(GIVE, 'U1', f'{d}/swap.csv')
     code, out = any_order.kc('route', '--apply', os.path.basename(d or '0'))
-    check('  then it goes on the board as planned, the resistors too', not code and 'as the plan said' in out and any_order.py(where) != aside, out)
+    check('  then it goes on the board as planned', not code and 'as the plan said' in out, out)
     any_order.kc('stop', '--discard')
     fenced = Fenced()
     fenced.kc('start', '--convert')
@@ -917,16 +885,7 @@ with pcb.edit('Begun') as e:
     check('  what went back is tried once more in the room that is left', plan and not plan['open'] and not plan['removed'] and not plan['errors'], out)
     code, out, plan, _ = fenced.route('C', '--planes', 'B.Cu')
     check('a line of 2 mm that would go more than 50 is left open and told', not code and plan and plan['nets']['C'] == [1, 1] and not plan['new'] and re.search(r'a detour: 5\d mm with 0 vias for 2.0 mm', out), out)
-    code, out, plan, _ = fenced.route('C', '--planes', 'B.Cu', '--far')
-    check('  --far lays it', not code and plan and not plan['open'] and plan['new'], out)
     fenced.kc('stop', '--discard')
-
-    over = Small('over', dict(D5=((12, 20), (26, 20)), D7=((30, 12), (30, 28))), [('In2.Cu', (10, 20), (50, 20), 'D6')], 2, 'B.Cu')
-    over.kc('start', '--convert')
-    code, out, plan, _ = over.route('D5', 'D7', '--planes', 'F.Cu,In1.Cu,In2.Cu', '--cost', 'via=9')
-    told = re.search(r'1 pairs of lines run over one another .*: D5 on B.Cu (\d+)[\d.]* mm over D6 on In2.Cu', out)
-    check('a new line along another one on the next copper layer is told, one across it is not', not code and plan and told and int(told[1]) >= 3 and "D7 on" not in out, out)
-    over.kc('stop', '--discard')
 
     # Ten plans one after the other, all with V, whose thin track lies in a lane too narrow for its 0.8 mm, and which always has a pad that is shut in
     ring = [((47, 37), (53, 37)), ((53, 37), (53, 43)), ((53, 43), (47, 43)), ((47, 43), (47, 37))]
@@ -959,16 +918,8 @@ with pcb.edit('Begun') as e:
     for named in ('--cost', 'In2.Cu=3'), ('--planes', 'none'), ('--planes', 'In1.Cu'):
         code, out, plan, _ = plane.route('A', *named)
         check(f'  {" ".join(named)}: it does', not code and plan and not plan['open'] and re.search(r'In2.Cu \d+ mm', out) and 'LEFT ALONE' not in out, out)
-        check('    and the answer says what it cuts, if that is not just a millimetre', re.search(r'In2.Cu [1-4] mm', out) or re.search(r'CUTS INTO THE PLANE of GND on In2.Cu: \d+ mm of tracks lie in it; the longest slot is \d+ mm across, x \d+..\d+, y \d+..\d+, of A; the plane stays in one piece', out), out)
+        check('    and the answer says what it cuts, if that is not just a millimetre', re.search(r'In2.Cu [1-4] mm', out) or re.search(r'CUTS FILLED COPPER.*GND \d+ mm \(In2.Cu', out), out)
     plane.kc('stop', '--discard')
-    # Both halves of a plane hang on a neck 0.4 mm wide, and the only way for A leads through it
-    neck = Small('neck', dict(A=((37, 15), (27, 40))), [*((x, (5.7, y), (59.3, y), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for y in (22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)), *((x, (32, a), (32, b), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu') for a, b in ((5.7, 22), (32, 49.3))),
-                 ('In2.Cu', (31.5, 5.7), (31.5, 30), None), ('In2.Cu', (32.5, 24), (32.5, 49.3), None)],
-                 2, planes={'In2.Cu': 'GND'})
-    neck.kc('start', '--convert')
-    code, out, plan, _ = neck.route('A', '--cost', 'In2.Cu=3')
-    check('a plane that a track cuts through: told, and into how many pieces', plan and not plan['open'] and 'the plane falls into 2 pieces, 1 before' in out, out)
-    neck.kc('stop', '--discard')
     # With 5 m of tracks of another net on 25 cm2 the same layer is a signal layer with a pour
     pour = Small('pour', dict(A=((20, 20), (40, 20))), [*((x, (30, 5.7), (30, 49.3), None) for x in ('F.Cu', 'In1.Cu', 'B.Cu')), *(('In2.Cu', (7, 8 + k), (58, 8 + k), f'N{k % 5}') for k in range(0, 40, 2) if not 16 < 8 + k < 24)],
                  2, planes={'In2.Cu': 'GND'})
@@ -988,23 +939,11 @@ with pcb.edit('Begun') as e:
     code, out, plan, _ = ring.route('GND')
     check('pads that their zone must not join get a track to it', not code and plan and not plan['open'] and plan['new'] and 'does not take it for joined' not in out, out)
     ring.kc('stop', '--discard')
-    # Pairs by other customs than KiCad's; the pads of SEL_H and SEL_L do not lie side by side
-    nets = 'SEL_H', 'USB0_DP', 'USB0_DM', 'CAN_H', 'CAN_L', 'SEL_L', 'OK_P', 'OK_N'
-    custom = Small('custom', {n: ((15, 12 + 3 * k), (45, 12 + 3 * k)) for k, n in enumerate(nets)}, [], chip=nets)
-    custom.kc('start', '--convert')
-    code, out, plan, _ = custom.route(*nets, '--pairs')
-    check('names that look like a pair to people, but not to KiCad: told, with what renames them', not code and re.findall(r'^(\S+) and (\S+) look like .*: `(.*?)`', out, re.M) ==
-          [('CAN_H', 'CAN_L', 'kc rename CAN_H CAN_P && kc rename CAN_L CAN_N'), ('USB0_DP', 'USB0_DM', 'kc rename USB0_DM USB0_DN')], out)
-    code, out, plan, _ = custom.route('SEL_*', 'USB0_DP', '--single', 'USB0_DP')
-    check('  not of nets that --single names', not code and 'look like' not in out, out)
-    custom.kc('stop', '--discard')
     nets = 'RX0_P', 'RX0_N', 'RX1_P', 'RX1_N'
     lanes = Small('lanes', {n: ((15, 12 + 2 * k), (45, 12 + 2 * k)) for k, n in enumerate(nets)}, [], chip=nets, plug=nets)
     lanes.kc('start', '--convert')
     code, out, plan, _ = lanes.route('--bundle', 'RX*')
-    check('--bundle takes nets that KiCad knows as pairs, as who names them wants it, and says so', not code and plan and not plan['open'] and 'laid as single lines of the bundle' in out, out)
-    code, out, plan, _ = lanes.route('RX*', '--pairs', checked=False)
-    check('  after --pairs no bundle of these is proposed', not code and '--bundle' not in out, out)
+    check('--bundle takes nets that KiCad knows as pairs, as who names them wants it', not code and plan and not plan['open'] and plan['new'], out)
     lanes.kc('stop', '--discard')
     poured = Small('poured', {'S': ((15, 20), (45, 20)), '5V': ((15, 30), (45, 30)), 'GND': ((15, 35), (45, 35))}, [], planes={'F.Cu': '5V'})
     poured.kc('start', '--convert')
@@ -1023,18 +962,13 @@ with pcb.edit('Begun') as e:
     check('  on one layer: the other one is free', plan and not plan['open'] and re.search(r'B.Cu \d+ mm', out) and '4 vias' in out, out)
     code, out, plan, _ = around_.route('A', 'B', '--keep-off', '18,18,22,22')
     check('  a pad in it: its line is open, and told why', plan and plan['open'] == 1 and '1 of the open lines end in a --keep-off' in out, out)
-    # What a plan has laid is known from what a hand has
-    code, out, plan, d = around_.route('A', 'B', '--keep-off', '28,15,32,25')
-    around_.kc('route', '--apply', os.path.basename(d))
-    code, out, plan, _ = around_.route('A', '--again')
-    check('--again on what a plan has laid says nothing of hands', plan and plan['removed'] and 'a hand has' not in out, out)
-    check('the open board has got no area by --keep-off', around_.py('\nprint(len(pcb.api.get_zones()), len(pcb.api.get_tracks()) > 2)') == '0 True')
+    check('the open board has got no area by --keep-off', around_.py('\nprint(len(pcb.api.get_zones()))') == '0')
     around_.kc('stop', '--discard')
     hand = Small('hand', dict(A=((20, 20), (40, 20)), B=((20, 30), (40, 30))),
                  [('F.Cu', p, q, n) for n, y in (('A', 20), ('B', 30)) for p, q in (((20, y), (25, y + 5)), ((25, y + 5), (35, y + 6)), ((35, y + 6), (40, y)))])  # longer than need be, also from the box on
     hand.kc('start', '--convert')
     code, out, plan, _ = hand.route('A', 'B', '--again')
-    check('--again on tracks laid by hand: how much of them it takes up, and how to spare them', plan and len(plan['removed']) == 6 and re.search(r'^50 mm and 0 vias of that no plan .* --leave', out, re.M), out)
+    check('--again on tracks laid by hand: how much of them it takes up', plan and len(plan['removed']) == 6 and 'takes up 6 tracks, 50 mm, and 0 vias' in out, out)
     code, out, plan, _ = hand.route('A', 'B', '--again', '--leave', 'B')
     check('  --leave with a net: not that one', plan and len(plan['removed']) == 3 and re.search('takes up 3 tracks.* of A$', out, re.M), out)
     code, out, plan, _ = hand.route('A', 'B', '--again', '--leave', '18,18,24,36')

@@ -12,6 +12,7 @@ from support import Headless, bed, differences, note, ok, read, same, write  # f
 
 from headless import STOCK
 from kipy.common_types import Commit
+from kipy.errors import ApiError
 from kipy.annotation import AnnotationMatchMode, ForwardAnnotationSettings
 from kipy.proto.common.types import DocumentType, LibraryLoadStatus, LibraryTableScope, LibraryType
 from kipy.proto.common.types.library_types_pb2 import LibraryTableEntry
@@ -147,8 +148,14 @@ def undo_fills(project):
             r.press('m')
             time.sleep(1)  # a large board takes a while to begin it, and to end it
             r.press('Right', 'Right', 'Down', 'Return')
-            time.sleep(2)
-            r.select()
+            for _ in range(20):
+                time.sleep(2)
+                try:
+                    return r.select()
+                except ApiError as e:
+                    if 'begun' not in str(e):  # it is late with the last key
+                        raise
+            raise TimeoutError('the move does not end')
 
         def person_fills(k):
             r.press('b')

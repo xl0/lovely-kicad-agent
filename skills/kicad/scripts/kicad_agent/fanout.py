@@ -5,7 +5,6 @@ the piece up to its first via is kept. The rest has shown that a line can go on 
 layer shows less: beside a pair that lies across, it may be a pocket."""
 import collections
 import math
-import shlex
 
 from kipy.board_types import Track, Via
 from kipy.geometry import Vector2
@@ -16,11 +15,11 @@ from kipy.proto.common.types.base_types_pb2 import RuleSeverity
 from .advice import fills
 from .board import layer_name
 from .advice import no_via_between
-from .boardio import FILLED, MM, PAD, TRACK, Rules, alike, distance, inside, once, ratsnest, refill, snapshot
+from .boardio import FILLED, MM, Rules, alike, distance, inside, once, ratsnest, refill, snapshot
 from .exits import lead_out
 from .facts import names as some, short, violations
 from .room import New, Room
-from .route import BETTER, PASTE, SEEDS, VIA, box_of, copper, judged, keep_off, matching, other_of_pair, picture, power_layers, router, wishes, wrong_in
+from .route import BETTER, PASTE, SEEDS, VIA, copper, judged, keep_off, matching, other_of_pair, picture, power_layers, router, wishes, wrong_in
 from .schematic import natural
 from .session import Problem
 
@@ -44,8 +43,8 @@ def size_of(text, option):
     return out
 
 
-def resized(rules, groups, track=None, via=None, gap=None):
-    """Gives net groups other sizes to use, within what the rules allow. gap: a clearance that they do not allow, to see what that would do"""
+def resized(rules, groups, track=None, via=None):
+    """Gives net groups other sizes to use, within what the rules allow"""
     for g in groups:
         for s in rules.sizes[g].values():
             for what, mm in (('track_width', track), ('via_diameter', via and via[0]), ('via_drill', via and via[1])):
@@ -54,13 +53,6 @@ def resized(rules, groups, track=None, via=None, gap=None):
                     raise Problem(f'{what.replace("_", " ")} {mm:g} mm: the rules ask for {x.min / MM:g} at least' + (f' and {x.max / MM:g} at most' if x.HasField('max') else ''))
                 if mm:
                     x.opt = round(mm * MM)
-    if gap:
-        for table in rules.rows.values():
-            for (_, group, *_), rows in table.items():
-                for key, (mm, *more) in rows.items():
-                    if mm and mm > gap and (group in groups or key[0] == 'group' and key[1] in groups):
-                        rows[key] = gap, *more
-        rules.known.clear()
 
 
 class Fan:
@@ -369,9 +361,9 @@ def fan(c, a, d):
     groups = lambda rules: {rules.group[p.net] for p in f.pads}
     via = size_of(a.via, '--via') if a.via else None
 
-    def rules_with(track=a.track, via=via, gap=None):
+    def rules_with(track=a.track, via=via):
         rules = Rules(api, f.layers)
-        resized(rules, groups(rules), track, via, gap)
+        resized(rules, groups(rules), track, via)
         return rules
     rules = rules_with()
     was_open, errors_before, before = collections.Counter(e.net.name for e in ratsnest(api)), judged(board), copper(api)
@@ -431,14 +423,14 @@ def fan(c, a, d):
     if vias:
         moved, lost = f.put_again(vias)
         refill(api)
-    led = lead_out(board, [x for i, x in copper(api).items() if i not in before])
-    told += led.in_short()
-    return report(c, a, d, f, led, told, got, [(p, q) for p, q, _ in f.hung.values() if p.id in laid], ringed, moved, lost, before, was_open, errors_before, rules_with, [p for p in open_pins if p.id not in laid], open_pins, anew, back)
+    lines, errors = lead_out(board, [x for i, x in copper(api).items() if i not in before])
+    told += lines
+    return report(c, a, d, f, errors, told, got, [(p, q) for p, q, _ in f.hung.values() if p.id in laid], ringed, moved, lost, before, was_open, errors_before, rules_with, [p for p in open_pins if p.id not in laid], open_pins, anew, back)
 
 
-def report(c, a, d, f, led, told, got, mates, ringed, moved, lost, before, was_open, errors_before, rules_with, left, open_pins, anew, back):
+def report(c, a, d, f, errors_after, told, got, mates, ringed, moved, lost, before, was_open, errors_before, rules_with, left, open_pins, anew, back):
     board, api = c.pcb, c.pcb.api
-    after, errors_after, edges = copper(api), judged(board) if led.errors is None else led.errors, ratsnest(api)
+    after, errors_after, edges = copper(api), judged(board) if errors_after is None else errors_after, ratsnest(api)
     new, removed = [x for i, x in after.items() if i not in before], [x for i, x in before.items() if i not in after]
     still = collections.Counter(e.net.name for e in edges)
     name = lambda p: f'{p.number} [{short(p.net)}]'
@@ -458,7 +450,7 @@ def report(c, a, d, f, led, told, got, mates, ringed, moved, lost, before, was_o
             lines.append(f'NO WAY OUT for {name(p)}' + (f": what was found is taken back, as KiCad's rule check says: {back[p.id]}" if p.id in back else '' if f.stuck.get(p.id) else ', the others took the room') + (f'. Beside it: {", ".join(near)}' if (near := f.beside(p)) else ''))
         if len(left) > 12:
             lines.append(f'NO WAY OUT for {len(left) - 12} more: {some(map(name, left[12:]), 30)}')
-        lines += no_via_between([left[0].part], rules_with(), {p.net for p in left}) or smaller(f, a, rules_with, left)
+        lines += no_via_between([left[0].part], rules_with(), {p.net for p in left}) or smaller(f, rules_with, left)
     if anew:
         lines.append(f'{len(anew)} pins of {some(sorted({p.net for p in anew}))} gave way: their vias were laid anew, together with the others')
     if moved or lost:
@@ -480,8 +472,8 @@ def report(c, a, d, f, led, told, got, mates, ringed, moved, lost, before, was_o
                        errors=errors, open=sum(still[n] for n in names), new=[x.id.value for x in new], removed=[x.id.value for x in removed])
 
 
-def smaller(f, a, rules_with, left):
-    """Which of the pins that are left would get out with the smallest sizes that the rules allow, and with a smaller distance, which they do not"""
+def smaller(f, rules_with, left):
+    """Which of the pins that are left would get out with the smallest sizes that the rules allow"""
     rules, stuck, left = rules_with(), dict(f.stuck), [p for p in left if p in f.pads]
     if not left:
         return []
@@ -489,18 +481,6 @@ def smaller(f, a, rules_with, left):
     least = lambda what: max(getattr(s, what).min for s in sizes) / MM
     track, via = least('track_width'), (max(least('via_diameter'), least('via_drill') + 2 * least('annular_width')), least('via_drill'))
     now = lambda what: max(getattr(s, what).opt for s in sizes) / MM
-    out, still = [], left
-    if track < now('track_width') or via[0] < now('via_diameter'):
-        more = f.search(still, rules_with(track, via), 'ring', 0.15)
-        still = [p for p in still if p.id not in more]
-        if more:
-            out.append(f'with --track {track:g} --via {via[0]:g}/{via[1]:g}, the least the rules allow, {len(more)} more would get out: {some([p.number for p in left if p.id in more], 30)}')
-    asked = max(rules.row(TRACK, g, (PAD, g, None), f.layers[f.own])[0] or 0 for g in {rules.group[p.net] for p in left})
-    gap = a.gap or max(f.api.get_design_rules().rules.proto.constraints.min_clearance.value_nm / MM, 0.1)
-    if still and gap < asked:
-        more = f.search(still, rules_with(track, via, gap), 'ring', 0.15)
-        if more:
-            out.append(f'NOT ALLOWED by the rules, so not laid: with {gap:g} mm to other nets instead of {asked:g}, {len(more)} more would get out: {some([p.number for p in still if p.id in more], 30)}. '
-                       'That takes a net class or a rule for these nets: the person decides')
+    more = f.search(left, rules_with(track, via), 'ring', 0.15) if track < now('track_width') or via[0] < now('via_diameter') else ()
     f.stuck = stuck
-    return out
+    return [f'with --track {track:g} --via {via[0]:g}/{via[1]:g}, the least the rules allow, {len(more)} more would get out: {some([p.number for p in left if p.id in more], 30)}'] if more else []

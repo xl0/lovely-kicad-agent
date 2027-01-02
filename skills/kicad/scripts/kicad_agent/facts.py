@@ -2,6 +2,7 @@
 ids or single tracks."""
 import collections
 import math
+import tempfile
 
 from kipy.board_types import ArcTrack, FootprintInstance, Track, Via, Zone
 from kipy.proto.board import board_rules_pb2
@@ -22,6 +23,13 @@ NETS, GROUPS = 10, 6  # of the unconnected ones, so many are told, and of each s
 def names(items, limit=40):
     items = [str(i) for i in items]
     return ' '.join(items[:limit]) + (f' ... ({len(items)})' if len(items) > limit else '')
+
+
+def in_file(what, lines):
+    """The path of a new file with these lines, for this user only"""
+    with tempfile.NamedTemporaryFile('w', prefix=f'kc-{what}-', suffix='.txt', delete=False) as f:
+        f.write('\n'.join(lines) + '\n')
+    return f.name
 
 
 def part_lines(session, ref):

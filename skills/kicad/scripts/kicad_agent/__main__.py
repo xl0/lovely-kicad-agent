@@ -81,19 +81,11 @@ command('overlaps', 'texts on a sheet that sit on each other or on a line', ('--
         ('--mine', {'action': 'store_true', 'help': 'only where something is involved that your edits made or changed'}))
 command('refill', 'fill all zones anew, as after `sync`; `drc` and `export` do it themselves')
 command('sync', 'update the board from the schematic, both as they are open', ('--dry', {**FLAG, 'help': 'only say what would change'}),
-        ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}),
-        ('--verbose', {**FLAG, 'help': 'every line KiCad reports, also those about the new parts'}),
-        ('--keep', {**FLAG, 'help': "parts that are there keep the board's groups and attributes (position files, BOM, do not place), not the symbols'"}),
-        ('--anew', {**FLAG, 'help': 'delete and add anew footprints of the same reference and footprint, not refuse'}))
+        ('--by-reference', {**FLAG, 'help': 'match parts by reference, not by symbol id: after symbols were redrawn'}))
 command('update', 'bring placed symbols and footprints up to the version in their libraries; without parts and --all only tell which differ',
         ('parts', {'nargs': '*', 'help': "U1 'C*': all units, symbol and footprint"}), ('--all', {**FLAG, 'help': 'update every part that differs from its library: this changes the documents (--dry only tells)'}),
         ('--symbols', {**FLAG, 'help': 'only in the schematic'}), ('--footprints', {**FLAG, 'help': 'only on the board'}),
         ('--dry', {**FLAG, 'help': 'only say what would change'}),
-        ('--fields', {'nargs': '+', 'default': [], 'metavar': 'FIELD', 'help': "take the library's text for these even if it was changed here: Footprint Datasheet Value"}),
-        ('--texts', {**FLAG, 'help': 'texts placed, sized and shown as in the library'}),
-        ('--attributes', {**FLAG, 'help': 'not in BOM, not on board, do not populate and the like as in the library'}),
-        ('--overrides', {**FLAG, 'help': "footprints: clearances, mask, paste and thermal settings of the library instead of the board's own; symbols: its pin maps"}),
-        ('--keep-models', {**FLAG, 'help': "leave the board's 3D models"}),
         ('--anyway', {**FLAG, 'help': 'also symbols whose pins come off their wires or onto others, and footprints whose tracks come off their pads'}))
 command('annotate', 'numbers for the parts that have none (R?), in every use of their sheet; a number that is there stays',
         ('sheets', {'nargs': '*', 'metavar': 'SHEET', 'help': 'page number, name or path; default: all'}),
@@ -115,15 +107,11 @@ command('route', 'plan tracks for open lines, all at once: numbers, a rule check
         ('--gap', {'type': float, 'metavar': 'MM', 'help': 'between the lines of a --bundle where there is room; default: twice their width'}),
         ('--single', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets named like a differential pair that are none (VIN+ VIN-)'}),
         ('--width', {'nargs': '+', 'default': [], 'metavar': 'NET=MM', 'help': "'+5V=0.8', if the rules allow it"}),
-        ('--apart', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'SW_*,ADC_*=1.0': farther from each other than the rules ask, where there is room"}),
         ('--match', {'nargs': '+', 'default': [], 'metavar': 'NET,NET=MM', 'help': "'DQ*,DQS=0.5': one length within so many mm, by meanders"}),
-        ('--far', {**FLAG, 'help': 'lay also lines that go more than ten times their straight way, and 30 mm farther; without this they are left open and told'}),
         ('--from', {'dest': 'start', 'metavar': 'PLAN', 'help': 'begin with what this plan laid, for its nets or those named: what still fits stays, but for nets that cut --spare; the rest is laid anew'}),
         ('--no-keep-room', {**FLAG, 'help': "don't look whether open pads of nets with a zone still have room for their vias: quicker"}),
         ('--swap', {'nargs': '+', 'default': [], 'metavar': 'PART[:NETS][=PADS]', 'help': "the nets to lay may exchange their pads of this part, as an FPGA's balls: 'U3', 'U3:LED*=A2,B*' (and take these pads). The plan has the list"}),
         ('--fix', {'nargs': '+', 'default': [], 'metavar': 'NET|PAD', 'help': 'with --swap: nets that keep their pads, pads that keep their nets'}),
-        ('--plug', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': "with --swap: nets whose pads there get a via each before all else; default: those with a zone on another layer"}),
-        ('--series', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': "with --swap: 'R6*', parts of two pads between such a pad and its line, which the plan puts beside the part"}),
         ('--planes', {'help': "In1.Cu,In2.Cu: layers without tracks; 'none'. Default: inner layers that zones fill for the most part, or that the board declares as power planes"}),
         ('--cost', {'nargs': '+', 'default': [], 'metavar': 'WHAT=TIMES', 'help': 'In2.Cu=3 via=2: how much dearer than usual'}),
         ('--prefer', {'nargs': '+', 'default': [], 'metavar': 'LAYER=h|v', 'help': 'F.Cu=h B.Cu=v: direction of most tracks on a layer'}),
@@ -136,7 +124,6 @@ command('fanout', 'lead all open pins of a part out together, each by a short tr
         ('part', {'nargs': '?', 'help': 'U3'}), ('--nets', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'only the pins of these'}),
         ('--track', {'type': float, 'metavar': 'MM', 'help': 'width; default: that of the net class'}),
         ('--via', {'metavar': 'MM/MM', 'help': '0.45/0.25: diameter and drill; default: those of the net class'}),
-        ('--gap', {'type': float, 'metavar': 'MM', 'help': 'for pins that find no way: try what this distance to other nets would do, though the rules do not allow it. Nothing is laid so'}),
         ('--may-move', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'stitching vias of these nets (GND) give way to pins that find none otherwise, and are put again beside'}),
         ('--keep-off', {'nargs': '+', 'default': [], 'metavar': 'X1,Y1,X2,Y2[:LAYER]', 'help': 'as with `route`'}),
         ('--planes', {'help': 'as with `route`'}), ('--cost', {'nargs': '+', 'default': [], 'metavar': 'WHAT=TIMES', 'help': 'as with `route`'}),
@@ -154,19 +141,10 @@ command('widen', 'plan wider tracks: they slide apart where there is room, then 
         ('--also', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets or net classes that would be left out, as pairs and those for an impedance are, but may change'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
-command('exits', 'plan tracks that leave their pads over the end, not through the gap to the pad beside: only where one of another net is near. A plan like those of `route`; only --apply changes the open board',
-        ('nets', {'nargs': '*', 'help': "U3 'SPI_*': parts or nets; default: all"}),
-        ('--leave', {'nargs': '+', 'default': [], 'metavar': 'NET', 'help': 'nets that stay as they are'}),
-        ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
-        ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
 command('teardrops', "plan teardrops on vias and pads, or take them off: what KiCad's rule check has something against stays without. A plan like those of `route`; only --apply changes the open board",
-        ('which', {'nargs': '*', 'metavar': 'WHAT', 'help': "U3 J1.4 'SPI_*' 12.5,40: parts, pads, nets, or the via or pad at a place; default: all"}),
-        ('--area', {'help': 'x1,y1,x2,y2 in mm: only what lies in there'}),
-        ('--only', {'nargs': '+', 'default': [], 'choices': ['vias', 'holes', 'smd'], 'help': 'of those: vias, pads with a hole, SMD pads'}),
-        ('--leave', {'nargs': '+', 'default': [], 'metavar': 'WHAT', 'help': 'what stays as it is: as above, or boxes x1,y1,x2,y2'}),
+        ('which', {'nargs': '*', 'metavar': 'WHAT', 'help': "U3 J1.4 'SPI_*' 12.5,40 10,10,30,20: parts, pads, nets, the via or pad at a place, a box; default: all"}),
+        ('--leave', {'nargs': '+', 'default': [], 'metavar': 'WHAT', 'help': 'what stays as it is'}),
         ('--off', {**FLAG, 'help': 'take the teardrops off'}),
-        ('--size', {'metavar': 'LENGTH,WIDTH', 'help': "in percent of the pad or via, for those that have some too; default: the board setup's (50,100), and what has some keeps its own"}),
-        ('--curved', {**FLAG, 'help': 'with curved edges, for those that have some too'}),
         ('--apply', {'metavar': 'N', 'help': 'put this plan on the open board, as one undo step, if it still fits there'}),
         ('--anyway', {**FLAG, 'help': 'with --apply: as with `route`'}))
 command('place', 'plan places for parts: roles from the netlist, routed as a proof, a picture. Only --apply changes the open board',
@@ -176,19 +154,15 @@ command('place', 'plan places for parts: roles from the netlist, routed as a pro
         ('--keep-free', {'nargs': '+', 'default': [], 'metavar': 'X1,Y1,X2,Y2', 'help': 'boxes in mm where none of the parts goes, on either side: a strip for the tracks to come'}),
         ('--fix', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': "of those, these stay: 'MK*'. Locked and grouped ones do anyway"}),
         ('--near', {'nargs': '+', 'default': [], 'metavar': 'PART=PAD', 'help': 'C5=U3.7: belongs there, whatever the netlist says'}),
-        ('--turn', {'nargs': '+', 'default': [], 'metavar': 'PART[.PAD][=STEP]', 'help': "'MK*' MIC1.3=45: these keep their place, the origin or that pad, and may turn, in steps of 90 (or 45, 15) degrees; what belongs to them goes along"}),
         ('--anew', {**FLAG, 'help': 'place from nothing, without regard to how the parts lie now: else what lies there is mended, unless that leaves more lines open'}),
         ('--unroute', {**FLAG, 'help': 'take up the tracks and vias that lead to those of these parts that move, and to nothing else'}),
         ('--seconds', {'type': int, 'default': 60, 'help': 'for the search'}), ('--routing', {'type': int, 'default': 30, 'help': 'seconds, at most, for the proof by the router'}),
         ('--threads', {'type': int, 'help': 'default: half of the CPUs this may use'}),
         ('--apply', {'metavar': 'N', 'help': 'put the parts of this plan there on the open board, as one undo step'}), ('--but', {'nargs': '+', 'default': [], 'metavar': 'PART', 'help': 'with --apply: all but these; tried on a copy first'}),
-        ('--steps', {'nargs': '?', 'type': float, 'const': 1.0, 'metavar': 'SECONDS', 'help': 'with --apply: a chip with its small parts at a time, each an undo step, a pause (1 s) between, for a person who watches; it stops when they take part, and goes on where it was if called again'}),
-        ('--follow', {**FLAG, 'help': 'with --steps: their view goes along'}),
         ('--back', {'metavar': 'N', 'help': 'the reverse of --apply N, also without a window, where there is no undo: parts, texts, and the tracks it took up'}),
         ('--show', {'metavar': 'N', 'help': 'the places of this plan as text: from, to, and what for'}),
         ('--measure', {**FLAG, 'help': 'the placement as it lies, in seconds: length of the lines, crossings, and which parts would shorten them most elsewhere; --fix: those that have to stay. Changes nothing'}),
         ('--where', {'metavar': 'PART', 'help': 'free places for this part with what belongs to it, by the length of its lines, to choose from. Changes nothing'}),
-        ('--picture', {**FLAG, 'help': 'with --where: a picture with the places numbered'}),
         ('--plans', {**FLAG, 'help': 'list the plans there are; they go after a day'}), ('--drop', {'metavar': 'N', 'help': "remove a plan, or 'all'"}))
 command('steer', 'a word to a `kc route` that is searching, heard between two of its rounds', ('words', {'nargs': '+', 'metavar': 'WORD', 'help': steer.HOW}),
         ('--plan', {'metavar': 'N', 'help': 'which, if several are at work'}))
@@ -365,20 +339,25 @@ def run(a):
     elif a.command == 'refill':
         print('filled anew' if s.pcb.refill() else 'all zones are up to date')
     elif a.command == 'sync':
-        library = s.pcb.in_library(s.pcb.parts())  # before: KiCad then has the libraries, and need not load all of them within the update
-        changes, new, failed = s.pcb.sync(a.dry, a.by_reference, a.verbose, a.anew, a.keep)
-        print('\n'.join(changes) or 'the board has it all already')
+        parts = s.pcb.parts()
+        library = s.pcb.in_library(parts)  # before: KiCad then has the libraries, and need not load all of them within the update
+        lines, report, new, failed = s.pcb.sync(a.dry, a.by_reference)
+        there = {p.ref for p in parts} - set(new)
+        of_them = [l for l in report if there.intersection(w.strip("'.,:") for w in l.split()) and not re.match(r'Updated? \S+ (sheetname|sheetfile|unit metadata)', l)][:40]
+        print('\n'.join(lines + of_them) or 'the board has it all already' * (not report), end='\n' * bool(lines or of_them or not report))
+        if len(report) > len(of_them):
+            print(f"{len(report) - len(of_them)} more lines of KiCad's report, most of them on new parts, nets and sheets. All of it: {facts.in_file('sync', report)}")
         if stale := s.pcb.differing(library):
             print(f'their footprints differ from the library now, which this leaves as they are: {facts.names(stale)}. `kc update --footprints` tells how')
         if new:
-            print(f'new on the board, to be placed: {" ".join(new)}')
+            print(f'{"would be " * a.dry}new on the board, to be placed: {" ".join(new)}')
         if failed:  # last, where it is seen
             print(f'NOT DONE, {"this would fail" if a.dry else "the board is not up to date"}: ' + '; '.join(failed) + '. Mend that, then `kc sync` again')
             return 1
     elif a.command == 'update':
         from .update import update
         both = a.symbols == a.footprints
-        lines, good = update(s, a.parts, a.all, a.symbols or both, a.footprints or both, a.dry, a.fields, a.texts, a.attributes, a.overrides, a.keep_models, a.anyway)
+        lines, good = update(s, a.parts, a.all, a.symbols or both, a.footprints or both, a.dry, a.anyway)
         print('\n'.join(lines), end='\n' * bool(lines))
         return 0 if good else 1
     elif a.command == 'route':
@@ -407,13 +386,6 @@ def run(a):
             return 0 if apply(s, a.apply, a.anyway) else 1
         a.line = sys.argv[1:]
         print('\n'.join(widen.plan(s, a)))
-    elif a.command == 'exits':
-        from . import exits
-        if a.apply:
-            from .apply import apply
-            return 0 if apply(s, a.apply, a.anyway) else 1
-        a.line = sys.argv[1:]
-        print('\n'.join(exits.plan(s, a)))
     elif a.command == 'teardrops':
         from . import teardrops
         if a.apply:
@@ -427,11 +399,11 @@ def run(a):
         from . import place, route
         if a.measure or a.where:
             from . import where
-            print('\n'.join(where.measure(s.pcb, a.fix) if a.measure else where.offered(s, a.where, a.picture)))
+            print('\n'.join(where.measure(s.pcb, a.fix) if a.measure else where.offers(s.pcb, a.where)))
         elif a.drop:
             route.dropped(s.project, a.drop, place.ROOT)
         elif a.apply:
-            return 0 if place.apply(s, a.apply, a.but, pause=a.steps, view=a.follow) else 1
+            place.apply(s, a.apply, a.but)
         elif a.back:
             place.apply(s, a.back, back=True)
         elif a.show:
@@ -441,7 +413,7 @@ def run(a):
             print('\n'.join(route.listed(s.project, place.ROOT) if a.plans else place.plan(s, a)))
     elif a.command == 'rename':
         # a pad that no pin has is told each time and is no change
-        ahead = facts.has_board(s) and [l for l in s.pcb.sync(dry_run=True)[0] if not l.startswith('No net found for component')]
+        ahead = facts.has_board(s) and [l for l in sum(s.pcb.sync(dry_run=True)[:2], []) if not l.startswith('No net found for component')]
         old = s.sch.net(a.old)
         with s.sch.edit(f'Rename net {old} to {a.new}') as e:
             e.rename_net(old, a.new)
@@ -451,7 +423,7 @@ def run(a):
                   'and the new name: do it if they are yours, else ask the person')
         elif facts.has_board(s):
             known = 'Add net', 'Removed unused net', 'Reconnected', 'No net found for component', 'net class lost'  # told by the edit above
-            lines = [l for l in s.pcb.sync()[0] if not l.startswith(known)]
+            lines = [l for l in sum(s.pcb.sync()[:2], []) if not l.startswith(known)]
             print('\n'.join('board: ' + l for l in ['renamed there too', *lines]))
     elif a.command in ('undo', 'redo'):
         print('\n'.join(s.steps.undo(a.command == 'redo', a.block)))

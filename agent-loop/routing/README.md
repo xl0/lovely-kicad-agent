@@ -14,8 +14,8 @@ built on it; here it is measured, on whole boards and with rules made for that. 
                                                            # has both, a part for each case (`CASES`).
                                                            # A case is a function's name: person_is_busy, pairs_and_meanders ...
     test_apply.py --large PROJECT.kicad_pro                # how long KiCad stands still; minutes
-    $P test_widen.py [--part lines]                        # `kc widen`, `kc exits` (--part exits), `kc teardrops` (--part teardrops, pads_stay), on small boards made for it: four minutes. Undo: `test_apply.py gets_wider teardrops`
-    $P bench_widen.py --exits [BOARD ...]                  # what `kc exits` finds and mends on them, KiCad's rule check before and after; --teardrops: the same for `kc teardrops`
+    $P test_widen.py [--part lines]                        # `kc widen`, `kc teardrops` (--part teardrops, pads_stay), how new tracks lead out of their pads (--part exits), on small boards made for it: four minutes. Undo: `test_apply.py gets_wider teardrops`
+    $P bench_widen.py --teardrops [BOARD ...]              # what `kc teardrops` does on them, KiCad's rule check before and after
     $P bench_widen.py [--routed] [BOARD ...] [-- --apart 0.1]   # what `kc widen` gains with and without sliding, on the demos as they are or laid anew by `kc route`:
                                                            # mm, resistance, how much lies near others, time, KiCad's rule check before and after
     $P torn_router.py NET -- ARGUMENTS OF kc               # `kc` with a router that does not know of NET at first and brings it back open: what then?
@@ -25,27 +25,22 @@ built on it; here it is measured, on whole boards and with rules made for that. 
     $P test_router.py [ROUTER]                             # the router alone, no KiCad, seconds: a pad outside the outline, does it keep its time.
                                                            # After every change to router.cpp
     $P bench.py [--seconds 40] ROUTER ROUTER -- SNAPSHOT ...   # two of them on the same text: `kc route` leaves `snapshot0` with each plan
-    $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: a minute. After every
+    $P test_legal.py [--source KICAD_TREE] [BOARD ...]     # KiCad judges what the router lays, demos and seeds: two minutes; in all.sh, a part for each board. After every
                                                            # change to the router or boardio.py: they are content with their own mistakes
     $P test_rules.py [--demo NAME] [FILE.kicad_dru ...]    # custom rules of all kinds, on a demo: does `kc route` lay it, does the DRC agree?
-                                                           # Ten seconds a file. After every change to `Rules` or to GetRoutingRules
+                                                           # All of KiCad's own: 20 minutes; --own, as in all.sh: two. After every change to `Rules` or to GetRoutingRules
     $P test_room.py [--boards BOARD ...] [--rules F.kicad_dru ...] [--show]   # what e.track, e.via and e.via(near=) say against KiCad's DRC, at
                                                            # random places of the demos: after every change to room.py or `Rules`. 20 s a board, vme-wren minutes
                                                            # --upset 15: also new keep-outs, outlines and moved parts against what was there
                                                            # --places 40: parts put where `pcb.room_for` finds a place, and a little nearer
     $P test_clean.py [--boards BOARD ...] [--edits 40] [--rules F.kicad_dru ...]   # random `pcb.edit(clean=True)`, then the whole DRC: errors in what was kept,
                                                            # false alarms in what was refused; 1 to 5 minutes a board. After every change to what `!` tells
-    $P test_pairs.py [--source KICAD_TREE] [PROJECT ...]   # differential pairs and the rest from nothing, what the way back gains
     $P lab.py strip BOARD.kicad_pro OUT                    # OUT/original, and OUT/bare without tracks
     $P lab.py batch OUT/bare OUT/B --costs In1:4,In2:3 seconds=60 tidy=15 threads=6
     $P lab.py judge OUT/B --original OUT/original --picture
-    $P lab.py distance OUT/B OUT/C CLASS1 CLASS2 0.3 20 tidy=20  # what of CLASS2 runs under 0.3 mm beside CLASS1 for over 20 mm: again
     $P walled.py OUT_DIR [--parts 48] [--gap 1.0]           # another: small parts whose supply tracks can close in their ground pads
-    $P stages.py [--skill OTHER/scripts/kc] BOARD [STAGE ...]   # `kc route` in steps on a bare board, by default the signals, then the nets with
-                                                           # zones: what is open after each, vias, length; --skill: with another kc, to compare
     $P synth.py OUT_DIR [--shuffle]                        # a board that no demo is like: many easy nets into a dense BGA
     $P areas.py OUT/bare                                   # rule areas on interf_u, to route and judge with
-    $P test_job.py OUT/B OUT/J 'NET*,NET'                  # a person edits during a job; exit code 0 if all is well
 
 - `router/router.cpp`: text in, text out; the format is in its first lines, its first line a version. Options are `key=value`, the
   defaults stand in `P`. A round lays every net in conflict again, dearer each time where others are; then what still clashes is laid
@@ -60,9 +55,7 @@ built on it; here it is measured, on whole boards and with rules made for that. 
   there are unsaved edits: KiCad asks the person then, and goes by the old ones. So the plan keeps the rules it was made with.
 - The router joins again what new tracks cut off from a zone, whether that net was asked for or not. On its coarser grid it takes more for cut
   off than KiCad's filling: on `vme-wren` 866 tracks and vias in 35 nets beside the six asked for, none of them needed. So `route.py` takes
-  them away again where the net holds without, and names the others (`also new`). `lab.py` and `job.py` don't.
-- `job.py`: some nets of an open board. Kinds of net: to lay, `movable` (stay unless the room is needed), all others fixed. Before
-  anything goes on the board it is read again; what no longer fits is laid again. Locked and grouped tracks are never taken up.
+  them away again where the net holds without, and names the others (`also new`). `lab.py` doesn't.
 - `skills/kicad/scripts/kicad_agent/pairs.py`: differential pairs (KiCad lays them) and the rest, with a way back. Pairs' copper is `soft`
   for the router: crossed only where nothing else helps, and the result names it (`crossed`). StickHub from nothing, 8 pairs and 128
   lines, 6 seeds, one try of the router a round: 4 to 10 open with the pairs first and fixed, 0 to 4 after the rounds. cm5_minima:
@@ -90,11 +83,7 @@ room than the demos have, and leave lines open for that: StickHub as it is break
 
 ## Tried and dropped
 
-- Freerouting (`lab.py freerouting --jar`): slower, more open lines, and the export lacks the board's minimums. 2.1.0, GPL-3.0, from
-  github.com/freerouting/freerouting/releases/download/v2.1.0/freerouting-2.1.0.jar, SHA-256
-  `2c07d58f75dac03782664081e7a58b41c25400d871a9fcf166a2ea6fe60d5def` (computed here, none is published). Later ones need Java 25.
-  Analytics and telemetry are switched off by argument, but its settings file doesn't show it, and the look for updates has no
-  switch: so it runs without a network (`unshare -rn`). It heeds `--router.job_timeout`, not `-mp`.
+- Freerouting 2.1.0: slower, more open lines, and the export lacks the board's minimums.
 - A plan on coarse tiles first, then the tracks in it: no better where room is short, worse elsewhere.
 - Corridors for each line from an agent (`guide`): 14 open instead of 5. Costs for layers and a distance for a pair are what helps.
 - A distance between two classes from the start: costs the last lines. Lay freely, look what is too close, lay these again.

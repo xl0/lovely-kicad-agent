@@ -507,11 +507,6 @@ with pcb.edit('D2 in the corner of the box around R8') as e:  # the middle of it
     e.move('D2', to=(163.5 + d2.at[0] - (d2.box()[0] + d2.box()[2]) / 2, 90.3 + d2.at[1] - (d2.box()[1] + d2.box()[3]) / 2), angle=0)
 assert pcb.part('D2').box()[0] < x2 and pcb.part('D2').box()[3] > y1, pcb.part('D2').box()
 '''
-AWAY = '''
-with pcb.edit('A zone that reaches no pad') as e:
-    e.zone('/DATA-RB7', 'B.Cu', [(300, 200), (310, 200), (310, 210), (300, 210)])
-    e.unroute('/DATA-RB7')
-'''
 # Net classes (the project's), the stackup and the sheets and symbols of the recipes in the references
 # a class given by the name a net has now
 BY_NAME = '''
@@ -647,6 +642,11 @@ print('layers', b.get_copper_layer_count(), [l.thickness for l in b.get_stackup(
 RD = '''
 session.symbol('mine:RD', left=['A'], right=['B'], footprint='mine:R_DRILL_1.2')
 with sch.edit('A part with an own footprint', sheet=1) as e: e.place('mine:RD', at=(266.7, 160.02), ref='K9')
+'''
+RD_PIN = '''
+s = session.client.get_library_symbol('mine:RD', sch.api.document)
+s.pins[0].name = 'X'
+session.client.save_library_symbol(s)
 '''
 RD_PLACED = '''
 ref = 'K9'
@@ -805,16 +805,6 @@ with pcb.edit('Link') as e:
     e.update(part.item)
 '''
 # what a sync takes from the board: an attribute the symbol hasn't, a group the schematic hasn't
-OWN_OF_BOARD = '''
-from kipy.board_types import Group
-with pcb.edit('Of the board') as e:
-    p = pcb.part('R5'); p.item.attributes.exclude_from_position_files = True; e.update(p.item)
-group = Group(); group.proto.name = 'resistors'
-for ref in ('R5', 'R6'):
-    group.proto.items.add().value = pcb.part(ref).item.id.value
-commit = pcb.api.begin_commit(); pcb.api.create_items(group); pcb.api.push_commit(commit, 'group')
-'''
-BOARD_HAS = "print(pcb.part('R5').item.attributes.exclude_from_position_files, [len(g.proto.items) for g in pcb.api.get_groups() if g.name == 'resistors'])"
 MARK = "with pcb.edit('Mark') as e: p = pcb.part('R5'); p.item.attributes.not_in_schematic = {}; e.update(p.item)"
 OUR_CLASS = """p = pcb.api.get_project()
 c = next(c for c in p.get_net_classes() if c.name == 'Default')
@@ -842,14 +832,11 @@ while True:
 """
 
 
-# A KiCad with a window, ended after the person said so. Other KiCads of this user may run on this machine (a test beside others): only those this test
-# started count
+# A KiCad with a window, ended after the person said so
 STOP_ASKED = '''
 import os
 import kicad_agent.session as S
 project = session.project
-S.kicads_of_this_user = lambda: []
-S.hidden = lambda: None  # tests run in containers, too
 S.stop(project, discard=True, asked=True)
 print('locks', S.locks(project))
 '''
@@ -906,6 +893,23 @@ def ended(run):
             slow.append((round(time.time() - t, 1), r.returncode, r.stderr[-200:]))
     left = subprocess.run(['pgrep', '-f', 'sleep 61.7'], capture_output=True, text=True).stdout.split()
     run.check('a signal ends us and what we started, whenever it comes', not slow and not left, f'{slow} {left}')
+
+
+CLOSING = """
+import subprocess, sys, time
+from kicad_agent import session as S
+for what in 't = time.time()\\nwhile time.time() - t < 5: pass', 'time.sleep(60)':
+    p = subprocess.Popen([sys.executable, '-c', 'import time; ' + what])
+    print('ended', S.until_ended(p.pid, idle=2))
+    p.kill()
+"""
+
+
+def closing(run):
+    """A KiCad that was told to close may be at work for minutes: `kc stop` waits as long as it is, and not for one that stands at a dialog"""
+    r = run.kc('py', stdin=CLOSING)
+    run.says('a KiCad at work is waited for, one that stands idle is not', r, 'ended True', 'ended False')
+    run.check('said once what it waits for', r.count('was told to close and is at work') == 1, r)
 
 
 def turns(run):
@@ -980,16 +984,16 @@ def steps(run, step):
     says('electrical rules', kc('erc'), 'ERC: 0 errors')
     kc('look', '--sch', 'C8', '-o', f'{run.out}/look-c8-schematic.png')
     says('a picture leaves no part out unsaid', kc('look', '--sch', 'C8', 'RV1', code=1), "RV1 is on sheet 'pic_programmer', not on 'pic_sockets'")
-    says('sync tells first', kc('sync', '--dry'), 'Add C8')
+    says('sync tells first', kc('sync', '--dry'), 'would be new on the board, to be placed: C8')
     synced = []
     step('sync', 'PCB', lambda: synced.append(kc('sync')))
     says('sync', synced[0], 'to be placed: C8')
-    run.check('sync counts what is routine for new parts', 'about the fields and pins of the new parts left out' in synced[0] and 'Updated C8 ' not in synced[0], synced[0])
+    rest = re.search(r"more lines of KiCad's report, .*: (\S+)", synced[0])
+    run.check('sync counts what is routine for new parts, and has all of it in a file', rest and 'Updated C8 ' not in synced[0] and 'C8' in text(rest[1]) and 'NEWNET' in text(rest[1]), synced[0])
     new_lines = [l for l in synced[0].splitlines() if re.match(r'(Connected|Changed|Updated|Reconnected) (REF\*\* \w+ \w+ to )?(C8|R22)\b|Added net', l)]
-    run.check('and no line of KiCad about a new part or net is left, whatever its wording', not new_lines and re.search(r'\d new nets: .*NEWNET', synced[0]), synced[0])
+    run.check('and no line of KiCad about a new part or net is left, whatever its wording', not new_lines, synced[0])
     step('place', 'PCB', lambda: says('place it', kc('py', stdin=PLACE), 'C8 to 173,112'))
-    step('update', 'PCB', lambda: says('a footprint as in the library', kc('update', 'Q1', '--footprints'), 'Updated Q1 from library', '3D models: '))
-    step('update symbols', 'Schematic', lambda: says('a symbol, its texts too', kc('update', 'R1', '--symbols', '--texts'), 'Updated R1 from library', "Text of 'Datasheet' placed"))
+    step('update', 'PCB', lambda: says('a footprint as in the library', kc('update', 'Q1', '--footprints'), 'Updated Q1 from library'))
     r = kc('drc', code=None)
     says('design rules see the open pads', r, 'unconnected_items', 'C8.2 [GND]')
     run.check('and both ends of the missing line', re.search(r'unconnected_items: .*C8\.2 \[GND\].* at [\d.]+,[\d.]+ to (about )?[\d.]+,[\d.]+', r), r)
@@ -1013,14 +1017,6 @@ def steps(run, step):
     run.check('the zone is filled in the same step', r.rstrip().endswith('GND'), r)
     r = made['corner']
     run.check('a part in the empty corner of an upright box overlaps nothing', not any('overlaps' in l and 'R8' in l for l in r.splitlines()), r)
-    planned = []
-
-    def route_away():
-        kc('py', stdin=AWAY)
-        planned.append(kc('route', '/DATA-RB7', '--seconds', '10'))
-    step('away', 'PCB', route_away)
-    says('a zone that does not reach the pads is not said to join them', planned[0], '/DATA-RB7 has a zone, which does not reach P2.28', ': 0 vias and')
-    run.check('and not "to it"', 'tracks to it' not in planned[0], planned[0])
     run.check('parts that change places in one block overlap nothing at the end', 'overlaps' not in made['texts'].split('board: Hide all')[0], made['texts'])
     says('texts of all parts: a count, not a line each', made['texts'], ' texts of parts: 0 shown, ')
     says('by a pad', made['pads'], 'R8 to 150,110.16 90°, pad 2 at 150,100', 'pad (150.0, 100.0) 90.0', 'pad (150.0, 100.0)\n', 'pad (151.0, 102.0)')
@@ -1322,8 +1318,8 @@ def gui(out, film):
         elsewhere = tempfile.mkdtemp(prefix='kc-other-')
         env, run.env = run.env, dict(run.env, TMPDIR=elsewhere)
         try:
-            run.says('locked, and it may be another TMPDIR', run.kc('parts', code=1), 'is locked', 'A KiCad of this user is running here', 'another TMPDIR than this')
-            run.says('status says it too', run.kc('status'), 'not open; locked', 'another TMPDIR than this')
+            run.says('locked, and it may be another TMPDIR', run.kc('parts', code=1), 'is locked', 'which TMPDIR it has')
+            run.says('status says it too', run.kc('status'), 'not open; locked')
         finally:
             run.env = env
             shutil.rmtree(elsewhere)
@@ -1456,15 +1452,8 @@ def several_agents(bed, run):
     run.kc('status')
     run.kc('py', stdin=move('R8'))
     run.check('a session of one agent hears nothing of itself', 'did' not in (r := run.kc('status')) and 'working here: ' in r, r)
-    slow = threading.Thread(target=lambda: run.kc('py', stdin=move('R8', 6)))  # two agents of the session that were given no names
-    slow.start()
-    time.sleep(3)
-    run.kc('py', stdin=move('C6'))
-    slow.join()
-    run.says('two at once: the notes do not say it was you', run.kc('status'), "another command of this session did 'Move C6'", "this session: `kc py`")
-    run.says('and undo says so', run.kc('undo'), 'undone: Move ', '`kc --as NAME` tells them apart')
     run.env = dict(env, CLAUDE_CODE_SESSION_ID='beef1234')
-    run.says('a later session can take it up', run.kc('undo', code=1), "an agent without a name (session c0de)", "`kc --as 'session c0de' undo`")
+    run.says('a later session can take it up', run.kc('undo', code=1), "there are steps by agent session c0de", '`kc --as NAME undo`')
     while 'undone' in run.kc('--as', 'session c0de', 'undo', code=None):
         pass
     run.env = env
@@ -1633,56 +1622,34 @@ def cuts(out):
 
 
 def lock_rules(out):
-    """Lock files: what a KiCad that was killed leaves is taken away by `start` if it is certain that no KiCad can own it, else it is refused with
-    the reason. The package is called itself, with the processes of this user limited to what this test started (others run here)."""
+    """Lock files: what a KiCad that was killed leaves is taken away by `start`; one that is held, of another host or without a token is refused with the reason"""
     run, directory = scratch(PROJECT, out, False)
     python, scripts = f'{beds.REPO}/skills/kicad/.venv/bin/python', f'{beds.REPO}/skills/kicad/scripts'
-    sleeper = subprocess.Popen(['sleep', '600'])  # started before the lock: a KiCad that cannot be asked, as far as the rule knows
-    time.sleep(1.2)
 
-    def package(code, patch='[]', ns=False):
-        prelude = f"import os, json\nfrom kicad_agent import session as S\nS.kicads_of_this_user = lambda: {patch}\n{'' if ns else 'S.hidden = lambda: None'}\nproject = {run.project[:-len('.kicad_pro')]!r}\n"
-        command = ['unshare', '-Upf', f'--map-user={os.getuid()}', f'--map-group={os.getgid()}', '--mount-proc'] if ns else []
-        r = subprocess.run([*command, python, '-c', prelude + code], env=dict(run.env, PYTHONPATH=f'{beds.PREFIX}/python:{scripts}'), capture_output=True, text=True)
+    def clear():
+        code = f"from kicad_agent import session as S\ntry:\n    print(S.clear_locks({run.project[:-len('.kicad_pro')]!r}))\nexcept S.Problem as e:\n    print('REFUSED', e)"
+        r = subprocess.run([python, '-c', code], env=dict(run.env, PYTHONPATH=f'{beds.PREFIX}/python:{scripts}'), capture_output=True, text=True)
         return r.stdout + r.stderr
-
-    clear = "try:\n    print(S.clear_locks(project))\nexcept S.Problem as e:\n    print('REFUSED', e)\nprint('locks', len(S.locks(project)))\n"
     try:
         run.says('starts', run.kc('start'), 'without a window')
         pid = next(int(d) for d in os.listdir('/proc') if d.isdigit() and with_text(f'/proc/{d}/cmdline', f'api-server --socket {directory}/tmp'))
         lock = f'{os.path.dirname(run.project)}/' + next(f for f in os.listdir(os.path.dirname(run.project)) if f.endswith('.lck'))
-        r = package(clear, patch=f'[{pid}]')
-        run.says('a running KiCad that has the project is not its lock to take', r, 'REFUSED', 'a running KiCad holds ~', 'locks 1')
+        run.says('a running KiCad that has the project is not its lock to take', clear(), 'REFUSED', 'held by a running KiCad')
         os.kill(pid, 9)
         end = time.time() + 10
         while os.path.exists(f'/proc/{pid}') and time.time() < end:
             time.sleep(0.1)
         run.check('a killed KiCad leaves its lock', os.path.exists(lock))
         owner = json.load(open(lock))
-        written = dict(owner)
-        del owner['token']  # as KiCad 10 writes them, which holds no system lock
+        for other, why in (dict(owner, hostname='elsewhere'), f"is of {owner['username']}@elsewhere"), ({k: v for k, v in owner.items() if k != 'token'}, 'of another KiCad'):
+            with open(lock, 'w') as f:
+                json.dump(other, f)
+            run.says(f'{why}: refused', clear(), 'REFUSED', why)
+        run.check('and it is there still', os.path.exists(lock))
         with open(lock, 'w') as f:
             json.dump(owner, f)
-        r = package(clear, patch=f'[{sleeper.pid}]')
-        run.says('one that may be running and cannot be asked: refused, with its number', r, 'REFUSED', f'process {sleeper.pid} (sleep)', 'does not answer', 'locks 1')
-        with open(lock, 'w') as f:
-            json.dump(dict(owner, hostname='elsewhere'), f)
-        run.says('another host: refused', package(clear), 'REFUSED', f"is of {owner['username']}@elsewhere", 'locks 1')
-        with open(lock, 'w') as f:
-            json.dump(owner, f)
-        run.says('a network drive: refused', package("S.filesystem = lambda path: 'nfs4'\n" + clear), 'REFUSED', 'nfs4 file system', 'locks 1')
-        if shutil.which('unshare') and subprocess.run(['unshare', '-Upf', '--mount-proc', 'true'], capture_output=True).returncode == 0:
-            run.says('a PID namespace of its own: refused', package(clear, ns=True), 'REFUSED', 'container or sandbox', 'locks 1')
-        else:
-            run.check('a PID namespace of its own: refused (no unshare here: not tried)', True)
-        run.says('all certain: removed, and said so', package(clear), 'removed ~', 'left by a KiCad that is gone', 'locks 0')
-        with open(lock, 'w') as f:
-            json.dump(written, f)
-        run.says("one of a KiCad that holds a system lock while it lives: free, so removed, whatever runs", package(clear, patch=f'[{sleeper.pid}]'),
-                 'removed ~', 'locks 0')
-        run.says('and `start` goes on', run.kc('start'), 'without a window')
+        run.says('its own, which nobody holds: removed, and said so', run.kc('start'), 'removed ~', 'left by a KiCad that is gone', 'without a window')
     finally:
-        sleeper.kill()
         run.kc('stop', '--discard', code=None)
         shutil.rmtree(directory)
     return run
@@ -2389,24 +2356,14 @@ def headless(out):
         run.check('and when it is gone, all is well', 'NOT DONE' not in (r := run.kc('sync')), r)
         run.kc('py', stdin=LOSE_LINK)
         r = run.kc('sync', code=1)
-        run.says('a footprint that lost its symbol is not thrown away and added anew unasked', r, 'nothing changed', 'R5', '--by-reference', '--anew')
+        run.says('a footprint that lost its symbol is not thrown away and added anew unasked', r, 'nothing changed', 'R5', '--by-reference')
         run.says('by reference it is linked again', run.kc('sync', '--by-reference'), 'R5')
         run.check('and stays so', 'LINK LOST' not in (r := run.kc('sync', '--dry')) and 'R5' not in r, r)
         run.kc('py', stdin=MARK.format(True))
         r = run.kc('sync', code=1)
-        run.says('a part marked not in schematic is not doubled unasked', r, 'nothing changed', "MARKED 'NOT IN SCHEMATIC': R5", "p = pcb.part('R5')", '--anew')
+        run.says('a part marked not in schematic is not doubled unasked', r, 'nothing changed', "MARKED 'NOT IN SCHEMATIC': R5", "p = pcb.part('R5')")
         run.says('and a dry sync says it first', run.kc('sync', '--dry').splitlines()[0], "MARKED 'NOT IN SCHEMATIC': R5")
         run.kc('py', stdin=MARK.format(False))
-        run.kc('py', stdin=OWN_OF_BOARD)
-        r = run.kc('sync', '--dry')
-        run.says('what a sync takes from the board is told by part', r, "'exclude from position files' would come off R5",
-                 'R5 R6 would leave their groups', '`kc sync --keep`')
-        r = run.kc('sync', '--keep')
-        run.says('which can be kept', r, "kept as on the board: 'exclude from position files' is on R5", '`kc undo` twice')
-        run.check('and is', run.kc('py', stdin=BOARD_HAS) == 'True [2]', run.kc('py', stdin=BOARD_HAS))
-        r = run.kc('sync')
-        run.says('else it goes, and that is said', r, "'exclude from position files' came off R5", 'R5 R6 left their groups', '1 group of the board is gone')
-        run.check('and has', run.kc('py', stdin=BOARD_HAS) == 'False []', run.kc('py', stdin=BOARD_HAS))
         run.kc('py', stdin=ORDER_NUMBER)
         r = run.kc('export', 'gerbers', 'pos', 'bom', 'pdf', '-o', f'{out}/hand')
         drill = text(f'{out}/hand/gerbers/pic_programmer-PTH.drl')
@@ -2430,6 +2387,7 @@ def headless(out):
         run.check('a GLB for pictures: one piece for each material of a mesh, not one for each face', head[:4] == b'glTF' and len(pieces) > 3 and len(pieces) < 2 * len(set(pieces)), (len(pieces), len(set(pieces))))
         run.check('an order number is a column when asked for', '"LCSC"' in text(f'{out}/hand/pic_programmer-bom.csv') and 'C25804' in text(f'{out}/hand/pic_programmer-bom.csv'))
         run.kc('py', stdin="with sch.edit('No order number', sheet=1) as e: e.set('R1', LCSC='')")
+        run.kc('py', stdin="print(pcb.part('R1').at)")
         r = run.kc('log')
         run.says('what the calls took is in a log, as a table', r, 'of it KiCad', 'kc sync', 'py: board edit', 'py: schematic edit', 'py: reads only', 'edit blocks')
         run.says('by agent too', run.kc('log', '--since', '1h', '--by', 'agent'), 'agent', 'all together')
@@ -2454,7 +2412,7 @@ def headless(out):
         run.says('by a dry sync too', run.kc('sync', '--dry'), lost)
         r = run.kc('sync')
         run.says('and by the sync', r, lost)
-        run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net', '1 net has another name, pads and copper with it: /DATA-RB7 -> /SERIAL')
+        run.says('copper follows its net, also what touches nothing', r, '38 tracks, vias and zones went to another net')
         run.check('none lost its net', 'NO NET' not in r and run.kc('py', stdin='print(len(pcb.no_net()))') == '0', r)
         run.kc('py', stdin=BY_NAME.replace('PATTERN', '/SERIAL').replace('CLASS', 'POWER'))
         r = run.kc('rename', 'SERIAL', 'DATA-RB7')
@@ -2564,7 +2522,7 @@ def headless(out):
         run.kc('py', stdin=RD_CHANGED)
         run.says('footprints that differ from the library are named', run.kc('sync', code=None), 'differ from the library now', ref)
         r = run.kc('update', '--footprints')
-        run.says('and what an update would change', r, 'would be updated', f'mine:R_DRILL_1.2  {ref}\n    Pad 1 drill size differs', 'nothing was changed: name parts, or --all')
+        run.says('and what an update would change', r, 'would be updated', f'mine:R_DRILL_1.2  {ref}: Pad 1 drill size differs', 'nothing was changed: name parts, or --all')
         run.says('updated by name', run.kc('update', ref), f'board: Updated {ref} from library')
         run.check('it is as in the library then', ref not in (r := run.kc('sync', code=None) + run.kc('update')), r)
         run.kc('py', stdin=MODEL_GONE.replace('REF', ref))
@@ -2575,6 +2533,8 @@ def headless(out):
         run.kc('py', stdin=lock.format(True))
         run.says('a pattern is not the name of a locked part', run.kc('update', f'{ref}*', '--footprints', code=1), f'{ref} not updated: locked')
         run.check('its name is', 'locked' not in (r := run.kc('update', ref, '--footprints')), r)
+        run.kc('py', stdin=RD_PIN)
+        run.says('a symbol whose pin has another name now', run.kc('update', ref, '--symbols'), f'schematic: Updated {ref} from library', f'mine:RD  {ref}: pin 1')
         run.kc('py', stdin=lock.format(False))
         r = run.kc('py', stdin=OUTLINE)
         run.says('an outline there is says so, and is replaced if told', r, 'refused: the board has an outline already', 'outline (60.0, 30.0, 240.0, 120.0) 4')
@@ -2592,6 +2552,7 @@ def headless(out):
         objects(run)
         turns(run)
         ended(run)
+        closing(run)
         run.check('a plot shows the variant that is shown', len({open(f, 'rb').read() for f in seen}) == 2, seen)
         made = f'{os.path.dirname(run.project)}/second/second'
         run.says('a new project', run.kc('start', '--new', made), f'{made}: a KiCad without a window')

@@ -65,25 +65,18 @@ PATIENCE = 10  # seconds; `kc --wait`
 AGENT = None  # `kc --as NAME`, else $KC_AGENT
 
 
-# Several agents work in one KiCad. Each has a name: that it was given, else one of its session. By it KiCad's list of changes says whose a
-# step is, each hears of what the person and the others did since it looked itself, and `undo` keeps to its own steps.
+# Several agents work in one KiCad, each with a name of its own (`--as`, $KC_AGENT). By it KiCad's list of changes says whose a step is, each hears
+# of what the person and the others did since it looked itself, and `undo` keeps to its own steps.
 
 def me():
-    """The name of the agent that runs this command. Agents of one session that were given none have the same, `nameless`: '' if
-    there is no session either."""
+    """The name of the agent that runs this command: that it was given, else one of its session, '' if there is none either"""
     session = os.environ.get('CLAUDE_CODE_SESSION_ID', '')
     return AGENT or (f'session {session[:4]}' if session else '')
 
 
-def nameless(name):
-    return not name or name.startswith('session ')
-
-
 def named(name):
     """An agent, in words"""
-    if name == me():
-        return ('another command of this session' if name else 'another `kc` command without a name') if nameless(name) else 'you'
-    return f'an agent without a name{name and f" ({name})"}' if nameless(name) else f'agent {name}'
+    return 'you' if name == me() else f'agent {name}' if name else 'an agent without a name'
 
 
 @contextlib.contextmanager
@@ -115,10 +108,9 @@ def alive(pid):
 
 
 def at_work(project, command, done=False):
-    """Notes that this command works in a project, and when it is done: {agent: {'running': {process: command}, 'last': [command, when],
-    'mixed': when two of a nameless one last ran at once}}"""
+    """Notes that this command works in a project, and when it is done: {agent: {'running': {process: command}, 'last': [command, when]}}"""
     with held(workers_file(project)) as agents:
-        agent = agents.setdefault(me(), {'running': {}, 'last': None, 'mixed': 0})
+        agent = agents.setdefault(me(), {'running': {}, 'last': None})
         agent['running'] = {pid: c for pid, c in agent['running'].items() if pid != str(os.getpid()) and alive(pid)}
         if done:
             agent['last'] = [command, time.time()]
@@ -126,24 +118,7 @@ def at_work(project, command, done=False):
             agent['running'][os.getpid()] = command
 
 
-def edits_now(project):
-    """An edit is made: if another command of the same name runs, and it is no given name, several agents may share it"""
-    with held(workers_file(project)) as agents:
-        agent = agents.get(me())
-        if agent and nameless(me()) and any(pid != str(os.getpid()) and alive(pid) for pid in agent['running']):
-            agent['mixed'] = time.time()
-
-
-def mixed(project):
-    """Whether what was done under this agent's name in the last hour may have been another's"""
-    path = workers_file(project)
-    if not nameless(me()) or not os.path.exists(path):
-        return False
-    with open(path) as f:
-        return time.time() - json.load(f).get(me(), {}).get('mixed', 0) < 3600
-
-
-DOING = {'route': 'planning routes', 'widen': 'planning wider tracks', 'exits': 'leading tracks out of their pads', 'teardrops': 'planning teardrops', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
+DOING = {'route': 'planning routes', 'widen': 'planning wider tracks', 'teardrops': 'planning teardrops', 'place': 'planning places', 'py': 'a script', 'drc': 'checking the board', 'erc': 'checking the schematic',
          'sync': 'updating the board', 'export': 'writing files', 'look': 'a picture'}
 
 
@@ -190,9 +165,9 @@ def workers(project):
         elif agent['last'] and time.time() - agent['last'][1] < 900:
             minutes = int((time.time() - agent['last'][1]) / 60)
             told[name] = f"`kc {agent['last'][0]}` " + (f'{minutes} min ago' if minutes else 'just now')
-    if not told.keys() - {me()} and not (me() in told and mixed(project)):
+    if not told.keys() - {me()}:
         return ''
-    return 'working here: ' + '; '.join(f'{"this session" if name == me() and nameless(name) else named(name)}: {what}' for name, what in told.items())
+    return 'working here: ' + '; '.join(f'{named(name)}: {what}' for name, what in told.items())
 
 
 # A script that runs too long ends itself, but between two of its steps: an edit that KiCad has made is noted for `undo` first
@@ -425,13 +400,6 @@ def standing(here):
                    for _, client, projects in here if client.waits and not projects)
 
 
-def peer_pid(path):
-    """The process that listens at a socket."""
-    with socket_module.socket(socket_module.AF_UNIX) as s:
-        s.connect(path)
-        return struct.unpack('3i', s.getsockopt(socket_module.SOL_SOCKET, socket_module.SO_PEERCRED, 12))[0]
-
-
 def is_there(client):
     """Whether the KiCad that a client is connected to still is"""
     return bool(client._client._conn.pipes)
@@ -496,55 +464,10 @@ def connect(project=None):
     raise Problem(f'{project}: not open in any KiCad. `kc start` opens it without a window')
 
 
-def kicads_of_this_user():
-    """The process ids of KiCad programs that this user runs on this machine (not those in other containers)."""
-    found = []
-    for d in glob.glob('/proc/[0-9]*'):
-        try:
-            program = os.path.basename(os.readlink(f'{d}/exe')).removesuffix(' (deleted)')
-            if os.stat(d).st_uid == os.getuid() and (program in ('kicad', 'pcbnew', 'eeschema') or program == 'kicad-cli' and b'api-server' in open(f'{d}/cmdline', 'rb').read()):
-                found.append(int(d.rpartition('/')[2]))
-        except OSError:  # gone, or not ours to look at
-            continue
-    return found
-
-
-def maybe_other_tmpdir():
-    """What to add to 'locked' if a KiCad of this user runs: that this may only be one in another $TMPDIR (where the API socket is)."""
-    pids = kicads_of_this_user()
-    return (f' A KiCad of this user is running here (process {pids[0]}): it may be that one, with another TMPDIR than this ({tempfile.gettempdir()}), '
-            f'where its API socket would be, or its API is off.') if pids else ''
-
-
 def refusal(project):
     return (f'{project} is locked ({", ".join(map(os.path.basename, locks(project)))}): a KiCad this cannot reach has it, '
-            'and two on the same files overwrite each other.' + maybe_other_tmpdir() + ' Ask the person to turn on Preferences > Plugins > KiCad API '
-            '(and where their KiCad runs, which TMPDIR it has: references/setup.md). If no KiCad runs (it crashed), `kc start` removes the lock files itself when that is certain, else they can delete them.')
-
-
-LOCAL_FILESYSTEMS = {'ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'tmpfs', 'overlay', 'zfs', 'f2fs', 'vfat', 'exfat', 'ntfs3', 'jfs', 'reiserfs'}
-
-
-def filesystem(path):
-    """The type of the file system that has `path` ('nfs4', 'ext4', ...)."""
-    best = ('', '?')
-    with open('/proc/self/mountinfo') as f:
-        for line in f:
-            fields = line.split()
-            at, kind = fields[4].replace('\\040', ' '), fields[fields.index('-') + 1]
-            if (path == at or path.startswith(at.rstrip('/') + '/')) and len(at) >= len(best[0]):
-                best = at, kind
-    return best[1]
-
-
-def hidden():
-    """Why processes may run that are not seen from here, or None."""
-    try:
-        init = open('/proc/1/comm').read().strip()
-    except OSError:
-        return 'the processes are not visible (/proc/1)'
-    if init not in ('systemd', 'init') or os.path.exists('/.dockerenv') or os.path.exists('/run/.containerenv'):
-        return f'this seems to run in a container or sandbox (process 1 is {init!r}), where not all processes are visible'
+            'and two on the same files overwrite each other. Ask the person to turn on Preferences > Plugins > KiCad API '
+            f'(and where their KiCad runs, which TMPDIR it has, here it is {tempfile.gettempdir()}: references/setup.md). If no KiCad runs, as it crashed, they can delete the lock files')
 
 
 def system_lock_held(file):
@@ -557,67 +480,22 @@ def system_lock_held(file):
     return False
 
 
-def unclear(project, files):
-    """Why it is not certain that no KiCad owns the lock files of `project`, or None if it is. Certain is: the lock is of this user on this host,
-    on a local disk, and its KiCad holds no system lock on it any more. Those that write a token hold one as long as they live. Of an older
-    one: all processes can be seen, and none of this user's KiCads can be the owner: each either started after the lock was written, or
-    answers on a socket here and has not this project open."""
-    me = f'{getpass.getuser()}@{socket_module.gethostname()}'
-    older = []
+def clear_locks(project):
+    """Removes the lock files of `project` that a KiCad left when it ended badly: those of this user on this host with a token, on which their KiCad
+    would hold a system lock as long as it lives. Returns the line that tells so; of any other raises the refusal"""
+    files, mine = locks(project), f'{getpass.getuser()}@{socket_module.gethostname()}'
     for f in files:
         try:
             with open(f) as lock:
-                owner = json.load(lock)
-                held = system_lock_held(lock)
+                owner, held = json.load(lock), system_lock_held(lock)
             who = f'{owner["username"]}@{owner["hostname"]}'
         except (OSError, ValueError, KeyError):
-            return f'{os.path.basename(f)} cannot be read as a lock'
-        if who != me:
-            return f'{os.path.basename(f)} is of {who}, this is {me}'
-        if held:
-            return f'a running KiCad holds {os.path.basename(f)}'
-        if 'token' not in owner:
-            older.append(f)
-    if (kind := filesystem(os.path.realpath(os.path.dirname(project)))) not in LOCAL_FILESYSTEMS:
-        return f'the project is on a {kind} file system, perhaps a network drive: another computer may have it'
-    if not older:
-        return None
-    if why := hidden():
-        return why
-    written = max(os.stat(f).st_mtime for f in older)
-    ticks, boot = os.sysconf('SC_CLK_TCK'), next(float(l.split()[1]) for l in open('/proc/stat') if l.startswith('btime'))
-    owners = {}  # process: where it answers
-    for path in glob.glob(f'{SOCKETS}/*.sock'):
-        if listens(path):
-            owners[peer_pid(path)] = path
-    open_here = {path: projects for path, _, projects in running(0)}
-    for pid in kicads_of_this_user():
-        try:
-            with open(f'/proc/{pid}/stat') as f:
-                started = boot + int(f.read().rpartition(')')[2].split()[19]) / ticks
-            name = os.path.basename(os.readlink(f'/proc/{pid}/exe')).removesuffix(' (deleted)')
-        except OSError:
-            continue  # gone since
-        if started > written + 60:  # the clock may have been set meanwhile
-            continue
-        if pid not in owners:
-            return f'process {pid} ({name}) started before the lock was written or within a minute, and does not answer at a socket in {SOCKETS}'
-        if os.path.realpath(project) in open_here.get(owners[pid], {}):
-            return f'process {pid} ({name}) has the project open'
-    return None
-
-
-def clear_locks(project):
-    """Removes the lock files of `project` that a KiCad left when it ended badly, if it is certain that none is running that owns them (see
-    `unclear`). Returns the line that tells so; else raises the refusal, with what is not certain."""
-    files = locks(project)
-    if not files:
-        return None
-    if why := unclear(project, files):
-        raise Problem(f'{refusal(project)} Not cleared by itself: {why}.')
+            raise Problem(f'{refusal(project)}. {os.path.basename(f)} cannot be read as a lock') from None
+        if held or who != mine or 'token' not in owner:
+            raise Problem(f'{refusal(project)}. {os.path.basename(f)} is ' + ('held by a running KiCad' if held else f'of {who}, this is {mine}' if who != mine else 'of another KiCad, which does not say if it runs'))
     for f in files:
         os.remove(f)
-    return f'removed {", ".join(map(os.path.basename, files))}: left by a KiCad that is gone'
+    return f'removed {", ".join(map(os.path.basename, files))}: left by a KiCad that is gone' if files else None
 
 
 def version():
@@ -712,8 +590,6 @@ def started(project, socket, binary, window):
         raise Problem(f'a KiCad without a window was started for {project} (process {there[0][1].pid}) and does not answer: {there[0][1].waits}. End that process, then start again')
     if there:
         return Session(project, socket, there[0][1])
-    if not window and os.path.exists(socket):  # left by one that was killed; an older KiCad would find it in the way and listen elsewhere
-        os.remove(socket)
     if told := clear_locks(project):
         print(told)
     before = {p for p in glob.glob(f'{SOCKETS}/*.sock') if listens(p)}
@@ -765,13 +641,32 @@ def ended(pid):
     return fields[0] == 'Z' and int(fields[17]) <= 1  # its other threads may still be ending, with its locks
 
 
+def until_ended(pid, idle=15):
+    """Waits for a KiCad that was told to end as long as it is at work, such as on its local history. Returns whether it has ended: not if it did nothing for `idle` s"""
+    def used():
+        with contextlib.suppress(OSError), open(f'/proc/{pid}/stat') as f:
+            return sum(map(int, f.read().rpartition(')')[2].split()[11:13])) / os.sysconf('SC_CLK_TCK')
+        return 0
+    told = False
+    while True:
+        before, end = used(), time.time() + idle
+        while time.time() < end:
+            if ended(pid):
+                return True
+            time.sleep(0.1)
+        if used() - before < 0.1 * idle:
+            return ended(pid)
+        if not told:
+            print(f'KiCad (process {pid}) was told to close and is at work, such as on its local history: waiting until it has ended', file=sys.stderr, flush=True)
+            told = True
+
+
 STOPPED = set()  # the sockets of the KiCads that this process has told to end
 
 
 def stop(project=None, discard=False, asked=False):
     """Ends a KiCad without a window that `start` started; the person's, with a window, only if `asked` (they agreed): its editors are closed
-    as a click would, then the project and its main window, which leaves what it leaves when the person closes it: no lock, and a history that holds nothing unsaved.
-    An older KiCad can't be told that and is ended by the process number, which leaves its lock files (`clear_locks` takes them away)."""
+    as a click would, then the project and its main window, which leaves what it leaves when the person closes it: no lock, and a history that holds nothing unsaved."""
     session = connect(project)
     if not session.headless and not asked:
         raise Problem("this is the person's KiCad, with a window: it is ended only if they agreed, `kc stop --asked`")
@@ -785,7 +680,7 @@ def stop(project=None, discard=False, asked=False):
         while os.path.exists(session.socket):
             time.sleep(0.05)
         return
-    pid = peer_pid(session.socket)
+    pid = session.client.pid
     for kind in (SCH, PCB):
         try:
             session.client.get_open_documents(kind)
@@ -795,26 +690,11 @@ def stop(project=None, discard=False, asked=False):
             session.client.close_editor(EDITOR[kind], force=discard)
         except ApiError as e:
             raise Busy(f'KiCad (process {pid}) is not ended: {str(e).removeprefix("KiCad returned error: ")}') from None
-    end = time.time() + 3
-    while not ended(pid) and time.time() < end:
-        time.sleep(0.1)
-    asked_to = False
-    if not ended(pid):
-        try:
-            session.client.quit_server(force=discard)  # closes the project and the window as a click would
-            asked_to = True
-        except ConnectionError:  # it ended meanwhile
-            pass
-        except ApiError as e:
-            if e.code not in (ApiStatusCode.AS_UNIMPLEMENTED, ApiStatusCode.AS_UNHANDLED):  # an older KiCad, or an editor that runs alone
-                raise
-            os.kill(pid, signal.SIGTERM)
-        end = time.time() + 15
-        while not ended(pid) and time.time() < end:
-            time.sleep(0.1)
-        if not ended(pid):
-            why = ''.join(client.waits for _, client, _ in running(0, only=[session.socket]))
-            raise Problem(f'KiCad (process {pid}) is still there 15 s after {"it was told to close" if asked_to else "TERM"}{why and ": " + why}: the person closes it')
+    with contextlib.suppress(ConnectionError):  # it ended meanwhile
+        session.client.quit_server(force=discard)  # closes the project and the window as a click would
+    if not until_ended(pid):
+        why = ''.join(client.waits for _, client, _ in running(0, only=[session.socket]))
+        raise Problem(f'KiCad (process {pid}) was told to close and stands idle{why and ": " + why}: the person closes it')
     try:
         print(clear_locks(session.project) or 'KiCad ended')
     except Problem as e:
@@ -872,7 +752,6 @@ class Session:
         self.tells = not self.headless  # what happened meanwhile; without a window there is nobody else
         self._documents = {}
         self._rules_told = False
-        self.steps_apart = False  # each edit of this process is a group of its own for `kc undo`
         self.made = []  # the messages of what this process did
         self.blocks = False  # each is a block, which `kc undo --block` takes back alone: those of a script
         self.to_front = False  # editors that are opened: only the person's own wish puts them in front of their other windows
@@ -983,14 +862,14 @@ class Session:
             raise Problem(f'no {kind} {name!r}: `kc lib {entry}` finds the like') from None
 
     def symbol(self, lib_id, **kw):
-        """An own symbol: a box with pins, saved in a library of the project (`references/schematic.md`)."""
+        """An own symbol: a box with pins, saved in a library of the project (`references/libraries.md`)."""
         from .symbol import make_symbol
         print('\n'.join(make_symbol(self, lib_id, **kw)))
 
     def footprint(self, name, items=(), **kw):
         """An own footprint, 'LIBRARY:NAME', saved in a library of the project (made if need be): from `like` (another footprint, with
         `drill=`, `size=` for its pads with a hole, or all) or from nothing, with `items` (`kicad_agent.boardsetup.pad(...)`, shapes of
-        kicad-python). Returns it (`references/board.md`)."""
+        kicad-python). Returns it (`references/libraries.md`)."""
         from .boardsetup import make_footprint
         footprint, told = make_footprint(self, name, items, **kw)
         print('\n'.join(told))
@@ -1106,8 +985,8 @@ class Steps:
         session.client.ping()  # brings the token, which is another when KiCad was started anew and has forgotten its undo steps
         key = f'{session.project} {session.client._client._kicad_token}'
         self.path = f'{SOCKETS}/undo-{hashlib.sha1(key.encode()).hexdigest()[:10]}.json'
-        # agent: (done, undone), groups, the last one last: [process, [[kind of document, commit id, message], ...]]. Those of steps_apart
-        # have `process/number`, so that each stands for itself. A schematic's step has the ids of its items too
+        # agent: (done, undone), groups, the last one last: [process, [[kind of document, commit id, message], ...]].
+        # A schematic's step has the ids of its items too
         self.every = {}
         if os.path.exists(self.path):
             with open(self.path) as f:
@@ -1125,12 +1004,10 @@ class Steps:
             calllog.add('blocks', 1, document.name)
         if document.session.headless:  # has no undo
             return
-        edits_now(self.session.project)
         with held(self.path) as every:
             done, _ = every.setdefault(me(), ([], []))
-            session = document.session
-            if not done or (done[-1][0] != os.getpid() or session.steps_apart or session.blocks) and not join:
-                done.append([f'{os.getpid()}/{len(done)}' if session.steps_apart else os.getpid(), []])
+            if not done or (done[-1][0] != os.getpid() or document.session.blocks) and not join:
+                done.append([os.getpid(), []])
             done[-1][1].append([document.kind, commit, message])
             every[me()] = done[-1000:], []
 
@@ -1147,9 +1024,9 @@ class Steps:
         """The agent that made a step, or None"""
         return next((name for name, lists in self.every.items() for groups in lists for _, group in groups if commit in [c for _, c, *_ in group]), None)
 
-    def ours(self, process=None):
-        """The ids of this agent's steps, or of those that a process of it made"""
-        return {commit for p, group in self.done + self.undone if process is None or str(p).split('/')[0] == str(process) for _, commit, *_ in group}
+    def ours(self):
+        """The ids of this agent's steps"""
+        return {commit for _, group in self.done + self.undone for _, commit, *_ in group}
 
     def items(self, commit, ids):
         """Notes the items of a step just added"""
@@ -1209,12 +1086,9 @@ class Steps:
                 calllog.add('undone', count)
             self._write()
             if calls:
-                return [told for *_, told in calls] + [f'({count} edit blocks of one command; with --block only the last of them)'] * (count > 1) + ['(commands of this session ran at once, and this may have been another agent\'s: `kc --as NAME` tells them apart)'
-                                                       ] * mixed(self.session.project)
+                return [told for *_, told in calls] + [f'({count} edit blocks of one command; with --block only the last of them)'] * (count > 1)
         others = sorted(name for name, lists in self.every.items() if name != me() and lists[1 if redo else 0])
-        earlier = [name for name in others if name and nameless(name)]
-        raise Problem(f'nothing to {word} that was done with `kc`' + (f' by you; there are steps by {", ".join(map(named, others))}' if others else '') +
-                      (f'. If that was you, in an earlier session: `kc --as {earlier[0]!r} {word}`' if earlier else ''))
+        raise Problem(f'nothing to {word} that was done with `kc`' + (f' by you; there are steps by {", ".join(map(named, others))}. If one of them was you, earlier: `kc --as NAME {word}`' if others else ''))
 
 
 class Edit:
@@ -1454,7 +1328,7 @@ def files_digest(project, kind):
 
 def others(document, changes):
     """`happened` of these changes, ours told from the others'"""
-    return happened(changes, document.session.steps, mixed(document.session.project))
+    return happened(changes, document.session.steps)
 
 
 def meanwhile(document):
@@ -1544,15 +1418,15 @@ def saved_rules(project):
         note(path, {**noted, 'rules': {**noted['rules'], '.kicad_pro': rules_digest(project + '.kicad_pro')}})
 
 
-def happened(changes, ours, mixed=False):
+def happened(changes, ours):
     """In words, what others did: [DocumentChange] as KiCad tells them. `ours`: the Steps. What came to nothing, as made and undone again,
-    is left out. `mixed`: under our name another agent may work, so only what this very command did is ours."""
+    is left out."""
     steps, told = {}, []
-    known, own = ours.ours(os.getpid() if mixed else None), f'{CLIENT} {me()}'.strip()
+    known, own = ours.ours(), f'{CLIENT} {me()}'.strip()
     for n, c in enumerate(changes):
         steps.setdefault(c.step.value or n, []).append(c)
     for step, events in steps.items():
-        mine = [n for n, c in enumerate(events) if c.client_name == own and (not mixed or step in known)]
+        mine = [n for n, c in enumerate(events) if c.client_name == own]
         news = events[mine[-1] + 1:] if mine else events
         if not news:
             continue
@@ -1636,6 +1510,6 @@ def state(project=None):
             lines.append('a KiCad with no project open')
     silent = {started_with(client.pid) for _, client, _ in here if client.waits}  # it may well be open there
     if project and os.path.realpath(project) not in {p for _, _, ps in here for p in ps} | silent:
-        lines.append(f'{project}  (not open{"; locked: " + ", ".join(map(os.path.basename, locks(project))) + "." + maybe_other_tmpdir() if locks(project) else ""})')
+        lines.append(f'{project}  (not open{"; locked: " + ", ".join(map(os.path.basename, locks(project))) if locks(project) else ""})')
     return lines or ['no KiCad with its API on']
 

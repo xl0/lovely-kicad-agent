@@ -3,7 +3,6 @@ belongs together, in what order they stand, and what came of it."""
 import collections
 import itertools
 import math
-import os
 
 from kipy.board_types import Via
 
@@ -103,31 +102,6 @@ def beside(p, a, b):
     dx, dy = b[0] - a[0], b[1] - a[1]
     t = max(0, min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy or 1)))
     return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
-
-
-def alike(nets, parts):
-    """[[Lane]]: four lines or more between two parts, on one side of the board, that stand in the same order at both ends"""
-    pairs = collections.defaultdict(set)
-    for part in parts:
-        for p in part.pads:
-            if p.net in nets:
-                pairs[p.net].add(part.ref)
-    out = []
-    for two in {t for refs in pairs.values() for t in itertools.combinations(sorted(refs), 2)}:
-        found = lanes({n for n, refs in pairs.items() if refs >= set(two)}, [q for q in parts if q.ref in two])
-        if len(found) >= 4 and len({p.part.side for k in found for p in (k.a, k.b)}) == 1:
-            at = {end: dict(zip(found, along([getattr(k, end).at for k in found]))) for end in 'ab'}
-            order = sorted(found, key=at['a'].get)
-            if max(len(longest(order, lambda k, s=s: s * at['b'][k])) for s in (1, -1)) == len(found):
-                out.append(found)
-    return out
-
-
-def pattern(nets, every, matching):
-    """These nets as --bundle takes them: by what their names begin with, if that means no others"""
-    last = [n.split('/')[-1] for n in nets]
-    begin = os.path.commonprefix(last)
-    return f'{begin}*' if begin and matching([f'{begin}*'], every) == set(nets) else ','.join(sorted(last, key=natural))
 
 
 def groups(texts, names, matching):

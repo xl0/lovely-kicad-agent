@@ -8,6 +8,7 @@ demo: tiny_tapeout, one crowded sheet with 198 global labels, to six sheets with
 undone and done again by the person. random: parts or areas at random go to a new sheet; the circuit is the judge."""
 import argparse
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -146,7 +147,7 @@ def redrawn(kc):
     check('labels lie on nothing new', said.count('\n  ! ') <= 4, said)
     check('no new sheet on a file that nobody uses', 'no sheet uses it' in kc('py', stdin=STRAY, code=None))
     dry = kc('sync', '--dry', code=None)
-    check('sync says that parts moved, not that they go', '120 parts are on another sheet now' in dry and 'Remove unused' not in dry and '42 nets have another name' in dry, dry)
+    check('sync says that parts moved, not that they go', '120 parts are on another sheet now' in dry and 'Remove unused' not in dry, dry)
     kc('sync', code=None)
     after = json.loads(kc('py', stdin=FACTS).splitlines()[-1])
     kept = {tuple(f) for f in was['board']} <= {tuple(f) for f in after['board']}
@@ -174,7 +175,8 @@ def bed():
     b = beds.Bed.up(f'{ROOT}/kicad/demos/tiny_tapeout/tinytapeout-demo.kicad_pro', f'sheets-{os.getpid()}')
     kc = commands(b.env(), b.project)
     try:
-        text = lambda: '\n'.join(l for l in kc('py', stdin=TEXT).splitlines() if 'meanwhile' not in l and 'the person' not in l)
+        text = lambda: '\n'.join(l for l in kc('py', stdin=TEXT).splitlines() if l.strip() and 'meanwhile' not in l and 'the person' not in l and not l.startswith('(waiting for KiCad'))
+        differs = lambda a, b: '\n'.join([l for l in difflib.unified_diff(a.splitlines(), b.splitlines(), 'wanted', 'there', lineterm='', n=0)][:12])
         before = text()
         b.click(950, 880, 'Schematic')  # else the canvas has not the keys: only the first one would do anything
         b.shot(f'{OUT}/window-before.png', 'Schematic')
@@ -191,9 +193,10 @@ def bed():
             time.sleep(0.5)
             while (now := text()) != wanted and time.time() < started + 40:
                 time.sleep(1)
-            check(f'{key} by the person, {time.time() - started:.0f} s', now == wanted)
+            check(f'{key} by the person, {time.time() - started:.0f} s', now == wanted, differs(wanted, now))
         kc('py', stdin=REDRAW)
-        check('`kc undo`', 'undone' in kc('undo') and text() == before)
+        said, now = kc('undo'), text()
+        check('`kc undo`', 'undone' in said and now == before, said + differs(before, now))
         redrawn(kc)
         b.shot(f'{OUT}/window-end.png', 'Schematic')
     finally:

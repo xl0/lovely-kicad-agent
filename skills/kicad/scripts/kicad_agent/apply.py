@@ -15,7 +15,6 @@ import uuid
 
 from kipy.board_types import Via
 from kipy.errors import ConnectionError
-from kipy.geometry import Angle, Vector2
 from kipy.proto.board import board_types_pb2 as bt
 from kipy.proto.common.commands import editor_commands_pb2 as ec
 from kipy.proto.common.types.base_types_pb2 import KIID
@@ -136,13 +135,6 @@ def sent(api, plan, old, new, message, step, revision=''):
     read = ec.ItemsAsRead(items=as_there(api, old.items))
     read.header.document.CopyFrom(api.document)
     edits = [e for e, there in ((remove, len(plan['removed']) > len(changed)), (update, changed), (create, create.items)) if there]
-    if moves := (plan.get('swap') or {}).get('moves'):  # parts in series, before the tracks that lead to them
-        there = api.get_items_by_id([KIID(value=i) for i in moves])
-        for f in there:
-            _, x, y, angle = moves[f.id.value]
-            f.position, f.orientation = Vector2.from_xy(round(x * 1e6), round(y * 1e6)), Angle.from_degrees(angle)
-        edits.insert(0, api.update_command(there))
-
     return once(lambda: api.apply_edits(edits, message, [read] if old.items else [], refill_zones=True, id=step, unchanged_since=revision))
 
 

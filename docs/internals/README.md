@@ -30,7 +30,7 @@ There are no tool schemas and no MCP server. A skill is a text and a command: `k
 The answer of a tool is the only thing the model learns, so most of the work went into it. The same rules hold everywhere:
 
 - **The verdict comes first**, in one line with the numbers to compare: `plan 2: 124 nets, 209 lines: 208 laid, 1 open. 3741 mm (straight 3191), 138 vias, 59 s`.
-- **Capitals mean that something has to be decided:** `LINES STAY OPEN`, `NOTHING GAINED`, `CUTS INTO THE PLANE`, `AS IT LIES IS BETTER`.
+- **Capitals mean that something has to be decided:** `LINES STAY OPEN`, `NOTHING GAINED`, `CUTS FILLED COPPER OF SUPPLIES`, `AS IT LIES IS BETTER`.
 - **A failure has a place, a kind and names.** Not "routing failed", but where the line is stuck, whether any way exists at all, and which nets took the room.
 - **The next command is in the text**, with its argument: `--cost In2.Cu=3 opens one to tracks, which cut it`.
 - **What was not checked is said**, and what the tool assumed.

@@ -18,12 +18,10 @@ them back from the placer, and both are laid by the same router (`routing/README
 A board like none of the demos, many parts at fixed places and odd angles round one BGA: `routing/synth.py DIR --parts 32 --disc 30`, or
 200 as it stands; `strip` with `--free 'B*' 'RC*' 'RD*' 'CU*' 'CB*'`.
 
-    $P agent-loop/placement/blind.py PLAN_DIR OUT [PERSON.json]              # two neutral pictures of a plan, for a judge who is not to know which is which
-
     $P agent-loop/placement/bench_where.py ask|names|route ...               # `kc place --measure` and `--where`: is a part found that was put to a bad place, what does the router say
 
-`tries` in a plan's directory says how each try was routed. A judge without a stake finds what no number shows: give a fresh agent the pictures of
-`blind.py`, several boards at once, A and B by chance, and ask which it would take and why.
+`tries` in a plan's directory says how each try was routed. A judge without a stake finds what no number shows: give a fresh agent two pictures without tracks,
+one with the parts where they were and one where the plan has them, several boards at once, A and B by chance, and ask which it would take and why.
 
 One seed of the router says little: on StickHub the same placement gives 0 or 2 open lines. Compare the three numbers.
 
@@ -57,7 +55,7 @@ A few parts of a large board: only the window round what their lines can need st
 
 ## What was learned
 
-All figures: all copper of the nets concerned, open lines / mm / vias, laid by the same router; 60 s of search. "Blind": which of two neutral pictures (`blind.py`)
+All figures: all copper of the nets concerned, open lines / mm / vias, laid by the same router; 60 s of search. "Blind": which of two such pictures
 a fresh agent took that did not know which was which.
 
 A board that somebody finished, small parts named, `--unroute`:
@@ -102,8 +100,7 @@ The same boards from nothing, small parts beside the board (complex: chips too),
 | complex_hierarchy | 0/1278/23 | the person's |
 
 So it routes, and nobody would take it over the work of somebody who knows the board. What the judges named: lights away from their labels, power parts out of their chain,
-crystals and what belongs to a plug put where there was room, no order that the eye finds. `synth.py`, 388 parts, 90 s: fixed angles 0/14442/897, `--turn` by 90 degrees 0/14236/911,
-by 45 1/14824/928.
+crystals and what belongs to a plug put where there was room, no order that the eye finds.
 
 ## `kc place --measure` and `--where`
 

@@ -575,7 +575,7 @@ def left_out(api, asked, every, pads, classes, profiles):
     alike = lambda n: re.sub(r'\d+', '#', n)  # D0 to D7: where one has meanders the others are as long
     wavy = {alike(n) if not n.startswith('Net-(') else n for n, ts in of.items() if any(t.id.value in patterns for t in ts) or any(map(meanders, in_lines(ts)))}
     ruled, unknown = of_length_rules(api, classes, every)
-    looks = {n for x, y, _ in like_pairs(pads) for n in (x, y)}
+    looks = {n for x, y in like_pairs(pads) for n in (x, y)}
     for n in sorted(asked):
         controlled = next((x for x in sorted(classes.get(n, ())) if IMPEDANCE.search(x) or profiles.get(n)), None)
         why = 'differential pairs' if other_of_pair(n, every) else 'look like a pair' if n in looks else f'of class {controlled}, for an impedance' if controlled else \

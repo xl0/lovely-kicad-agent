@@ -4,8 +4,9 @@
 #   agent-loop/all.sh [--here] BUILD SOURCE [LOGS] [SUITE...]      dist/lovely-kicad and the tree it was built from
 # The tests are those of the last commit: agents add checks to the working copy for what their own builds have and this one has not.
 # TREE=<tree-ish>: those of another tree, as `git write-tree` with a scratch index makes of a working copy (nothing committed).
-# Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of check, skill, edits, edits-window, ide,
-# live, files, physics, spice, parts, render, review, place, route, sheets.
+# Logs in LOGS (default: a new directory); ends with 1 if one failed. SUITE: only these of `suites` below; -SUITE: not this one. `slow`
+# are the parts that go by the clock, and so fail now and then without a fault.
+# --changed: only the suites that concern what these tests' tree has changed since it left master (`concerned`).
 # With build/host: on that host, each check, scenario or test in a container of its own, 4 to 10 minutes, more while two builds
 # run there (build/README.md).
 # RUN='COMMAND': only this one, on that host in a container as the parts have (paths as in `parts` below), its words in LOGS/run/it.log.
@@ -15,7 +16,46 @@ set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
 # What git does not have (Python environments, KiCad's trees, the server's name) is in the main folder, also for a worktree
 main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)"); here=0; [ "${1:-}" = --here ] && { here=1; shift; }; [ -f "$main/build/host" ] || here=1
-build=$(realpath "$1") source=$(realpath "$2"); logs=${3:-$(mktemp -d)}; only=" ${*:4} "
+build=$(realpath "$1") source=$(realpath "$2"); logs=${3:-$(mktemp -d)}
+suites='check slow skill edits edits-window ide live files physics spice parts render review place route sheets'
+K=skills/kicad/scripts/kicad_agent T=agent-loop/test_
+# Suites: what the paths begin with that concern them. The longest beginning counts; what has none concerns all
+concern="
+none: docs/ LICENSE .gitignore skills/freecad/ agent-loop/freecad/ agent-loop/speed/ agent-loop/memory_test agent-loop/history_test agent-loop/power_demos agent-loop/ide_picture agent-loop/qa_cmake
+skill sheets route place physics review: skills/kicad/
+route place: $K/route $K/apply $K/pairs $K/bundle $K/swap $K/fanout $K/widen $K/exits $K/teardrops $K/steer $K/current $K/advice
+place: $K/place $K/where agent-loop/placement/ router/placer
+place review: $K/along $K/mating $K/plugs
+route place skill: router/ agent-loop/routing/
+physics route review: skills/kicad-physics/
+physics: ${T}physics
+review: skills/kicad-review/ ${T}review
+parts review: skills/kicad-parts/
+parts: ${T}parts
+spice: skills/kicad-spice/ ${T}spice
+render: skills/kicad-render/ ${T}render
+sheets: ${T}sheets
+skill: ${T}
+check slow edits edits-window route: agent-loop/kicad/
+files: agent-loop/files
+live: agent-loop/live_test
+ide: agent-loop/ide_client_test"
+concerned() {   # the suites for what these tests have changed since they left master; all for another KiCad than the one in use
+  cmp -s "$build/SOURCE" "$main/dist/lovely-kicad/SOURCE" || { echo "another KiCad than dist/lovely-kicad: all" >&2; echo $suites; return; }
+  git -C "$root" diff --no-renames --name-only "$(git -C "$root" merge-base master HEAD)" "${TREE:-HEAD}" | grep -v '\.md$' | while read -r f; do
+    best= its=$suites
+    while IFS=: read -r s begins; do for b in $begins; do [[ $f = "$b"* && ${#b} -gt ${#best} ]] && best=$b its=$s; done; done <<<"$concern"
+    echo "$its"
+  done
+}
+picked=
+for s in "${@:4}"; do
+  [[ $s = --changed || " $suites " = *" ${s#-} "* ]] || { echo "no suite $s: $suites" >&2; exit 2; }
+  case $s in --changed) picked+=" $(concerned | xargs) ";; -*) ;; *) picked+=" $s ";; esac
+done
+[[ $picked || " ${*:4} " = *" --changed "* ]] || picked=" $suites "
+only=" "; for s in $suites; do [[ $picked = *" $s "* && " ${*:4} " != *" -$s "* ]] && only+="$s "; done
+[ "$only" != " " ] || { echo "no suite concerns what differs from master (uncommitted changes count with TREE= only)"; exit 0; }
 mkdir -p "$logs"; logs=$(realpath "$logs"); python=$main/skills/kicad/.venv/bin/python
 # The short ones and those that lost something once; README.md has the whole
 files=front,reload,keepproject,conflict,protected,autosave,close,convert,groups,boardsettings,leftover,removed_sheet,older_copy,kill,revert,openeditor,openeditor_untitled,openeditor_closing,openeditor_repaired,openeditor_progress,openeditor_sheets,openeditor_old,openeditor_graphics
@@ -112,13 +152,17 @@ parts = {
                  for ns in joined + [[n] for n in literal('agent-loop/test_review.py', 'FOUND') if n not in sum(joined, [])]],
     # kc route: what it promises, and --apply beside a person, a part for each case
     'route': [(n, f'$python agent-loop/routing/test_route.py --part {n}') for n in (*literal('agent-loop/routing/test_route.py', 'SMALL'), 'demos')] + [('fanout', '$python agent-loop/routing/test_fanout.py')]
+             + [('legal-' + n, f'$python agent-loop/routing/test_legal.py {n}') for n in names('agent-loop/routing/test_legal.py', 'BOARDS')] + [('rules', '$python agent-loop/routing/test_rules.py --own')]
              + [('widen-' + n, f'$python agent-loop/routing/test_widen.py --part {n}') for n in literal('agent-loop/routing/test_widen.py', 'PARTS')]
              + [(n, f'agent-loop/routing/test_apply.py {n}') for n in (*literal('agent-loop/routing/test_apply.py', 'CASES'), 'pairs_and_meanders')],
     'sheets': [(n, f'agent-loop/test_sheets.py --only {n} --out "$logs"') for n in choices('agent-loop/test_sheets.py')],
     'place': [(n, f'$python agent-loop/placement/test_place.py --only {n}') for n in choices('agent-loop/placement/test_place.py')],
 }
+# By the clock: on a loaded host they fail now and then
+parts['slow'] = [p for p in parts['check'] if p[0].startswith('window-busy-')]
+parts['check'] = [p for p in parts['check'] if p not in parts['slow']]
 for suite, ps in parts.items():
-    for name, command in ps if not only or suite in only else ():
+    for name, command in ps if suite in only else ():
         print(suite, name, command)
 EOF
   fi
@@ -158,15 +202,16 @@ ln -s "$main"/{dist,kicad,kicad-python} "$tests" && ln -s "$main/skills/kicad/.v
 cp -a --reflink=auto "$build" "$copy" && python3 "$root/build/ctl/finish.py" relocate "$copy" "$copy" > /dev/null || exit 1
 suite() {   # NAME COMMAND...
   local name=$1 t=$SECONDS; shift
-  [[ $only = "  " || $only = *" $name "* ]] || return 0
+  [[ $only = *" $name "* ]] || return 0
   "$@" > "$logs/$name.log" 2>&1; local r=$?
   echo "$([ $r = 0 ] && echo pass || echo FAIL)  $name  $((SECONDS - t)) s  $(tail -n 1 "$logs/$name.log" | cut -c 1-120)"
   [ $r = 0 ] || touch "$logs/failed"
 }
 cd "$tests"; export KICAD_AGENT_PREFIX=$copy
-{ suite check agent-loop/kicad/check.py --build "$copy" --jobs 2
-  suite skill bash -c 'agent-loop/test_skill.py --out "$1" && agent-loop/test_wires.py && "$0" agent-loop/routing/test_router.py && "$0" agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --places 12 --boards stickhub/StickHub && "$0" agent-loop/routing/test_clean.py --jobs 1 --edits 24 --boards interf_u/interf_u' \
-    $python "$logs/skill"; } &
+{ suite check agent-loop/kicad/check.py --build "$copy" --jobs 2 --skip window-busy-
+  suite slow agent-loop/kicad/check.py --build "$copy" --jobs 2 --only window-busy-
+  suite skill bash -c 'agent-loop/test_skill.py --out "$1" && agent-loop/test_wires.py && agent-loop/test_bed.py "$2" && "$0" agent-loop/routing/test_router.py && "$0" agent-loop/routing/test_room.py --jobs 1 --tracks 150 --free 50 --upset 15 --places 12 --boards stickhub/StickHub && "$0" agent-loop/routing/test_clean.py --jobs 1 --edits 24 --boards interf_u/interf_u' \
+    $python "$logs/skill" "$main/kicad/demos/pic_programmer/pic_programmer.kicad_pro"; } &
 { suite edits agent-loop/kicad/transactions.py
   suite edits-window agent-loop/kicad/transactions.py windows; } &
 { suite ide $python agent-loop/ide_client_test.py "$copy" "$source/demos/pic_programmer/pic_programmer.kicad_pro" --source "$source"
@@ -180,6 +225,6 @@ cd "$tests"; export KICAD_AGENT_PREFIX=$copy
   suite review bash -c '"$0" agent-loop/test_review.py && "$0" agent-loop/test_review.py --demo' $python
   suite place $python agent-loop/placement/test_place.py
   suite sheets agent-loop/test_sheets.py --out "$logs/sheets"
-  suite route bash -c '"$0" agent-loop/routing/test_route.py && "$0" agent-loop/routing/test_fanout.py && "$0" agent-loop/routing/test_widen.py && agent-loop/routing/test_apply.py' $python; } &
+  suite route bash -c '"$0" agent-loop/routing/test_route.py && "$0" agent-loop/routing/test_fanout.py && "$0" agent-loop/routing/test_legal.py && "$0" agent-loop/routing/test_rules.py --own && "$0" agent-loop/routing/test_widen.py && agent-loop/routing/test_apply.py' $python; } &
 wait
 [ ! -e "$logs/failed" ]

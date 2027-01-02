@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`kc place` on copies of KiCad's demos: what it promises. Five minutes. Ends with 1 if something failed.
 
-    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|crystal|straps|sensors|plans|person|boards|steps|window|hold|copper|shorted|where|ends|bed]
+    KICAD_AGENT_PREFIX=dist/NAME test_place.py [--source KICAD_SOURCE_TREE] [--only paste|slot|crystal|straps|sensors|plans|person|boards|window|hold|copper|shorted|where|ends|bed]
 
 In KiCads without a window; bed: with a window, in a bed: one undo step"""
 import argparse
@@ -22,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument('--source', default=f'{ROOT}/kicad')
-p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'steps', 'window', 'hold', 'copper', 'shorted', 'accepted', 'where', 'ends', 'bed'))
+p.add_argument('--only', choices=('paste', 'slot', 'crystal', 'straps', 'sensors', 'plans', 'person', 'boards', 'window', 'hold', 'copper', 'shorted', 'accepted', 'where', 'ends', 'bed'))
 args = p.parse_args()
 TMP = tempfile.mkdtemp(prefix='kp-')  # short: sockets are in there
 ENV = dict(os.environ, TMPDIR=TMP, KICAD_CONFIG_HOME=f'{TMP}/config', XDG_DATA_HOME=f'{TMP}/data', XDG_CACHE_HOME=f'{TMP}/cache', PYTHONDONTWRITEBYTECODE='1')
@@ -212,16 +212,6 @@ with pcb.edit('large') as e:
     failed_, told = pic.kc('place', '--apply', d.split('/')[-1])
     check('silkscreen errors that the plan told of: applied', 'silkscreen only' in out and not failed_, told + out)
     check('and it says of which parts', re.search(r'silkscreen only.*\n  [A-Z]+\d+( and [A-Z]+\d+)? \(\d+\)', out), out)
-    # Those that keep a point and turn
-    pic.fresh()
-    pads = "\nprint(json.dumps([pcb.part('U5').at, pcb.pad('U1.3').at, pcb.part('U5').angle % 90, pcb.part('U1').angle % 45]))"
-    before = json.loads(pic.py(pads))
-    code, out, made, d = pic.place('C6', 'C7', '--turn', 'U5', 'U1.3=45', '--unroute', '--seconds', '4', '--routing', '4')
-    check('--turn: says which angles', not code and len(made['asked']) == 4 and 'turned about their origin' in out and 'turned about their pad 3' in out, out)
-    told = pic.kc('place', '--apply', d.split('/')[-1])[1]
-    after = json.loads(pic.py(pads))
-    check('they keep their origin, or the pad named, and lie at a multiple of the step', all(
-        abs(a - b) < 1e-6 for one, other in zip(before[:2], after[:2]) for a, b in zip(one, other)) and not any(after[2:]), f'{before}\n{after}\n{told}')
     check('no KiCad of a plan is left', not subprocess.run(['pgrep', '-f', f'api-server --socket {TMP}/kicad-route'], capture_output=True, text=True).stdout)
 
 
@@ -474,83 +464,6 @@ def bed():
         subprocess.run([script, 'down', 'place'], capture_output=True)
 
 
-def steps():
-    """--steps, beside a person: each group an undo step, stopped by what they do, gone on from there; at the end the board is as if all had gone at once"""
-    script = f'{ROOT}/agent-loop/bed.py'
-    source = Project('pic_programmer')
-    out = subprocess.run([script, 'up', source.pro, '--name', 'steps'], capture_output=True, text=True)
-    bed_ = lambda *a: subprocess.run([script, *a], capture_output=True, text=True)
-    try:
-        copy = re.search(r'(/\S+\.kicad_pro)', out.stdout)[1]
-        run = lambda *a: [script, 'run', 'steps', KC, '-p', copy, *a]
-
-        def kc(*a, text=None):
-            done = subprocess.run(run(*a), input=text, capture_output=True, text=True)
-            return done.returncode, done.stdout + done.stderr
-        state = lambda: json.loads(re.findall(r'^\{.*\}$', kc('py', '-', text='import json, sys' + STATE)[1], re.M)[-1])
-        other = lambda a, b: [f'{k} {r}: {a[k][r]} {b[k][r]}' for k in ('parts', 'texts') for r in a[k] if a[k][r] != b[k][r]] + sorted({*map(str, a['ends'].values())} ^ {*map(str, b['ends'].values())})
-        same = lambda a, b: not other(a, b)
-        before = state()
-        code, told = kc('place', 'C[0-9]*', 'R[0-9]*', 'U*', 'Q*', '--unroute', '--anew', '--seconds', '10', '--routing', '5')
-        number = re.search(r'plan (\d+):', told)[1]
-        kc('place', '--apply', number)
-        whole = state()
-        kc('undo')
-        check('all in one: one undo step', whole['parts'] != before['parts'] and same(state(), before))
-        code, told = kc('place', '--apply', number, '--steps', '0.2', '--follow')
-        names = re.findall(r'^board: Place (.*)', told, re.M)
-        check(f'--steps: {len(names)} steps, by chips, and the board is as after one', not code and len(names) > 2 and any(' and its ' in x for x in names) and same(state(), whole), told)
-        code, told = kc('undo')
-        now = state()
-        check('kc undo takes back the last step only', not code and names[-1] in told and not same(now, whole) and not same(now, before), told)
-        code, told = kc('place', '--apply', number, '--steps')
-        check('--steps then: that was undone, so it is left alone, and how to place it is told', code and 'undone, so left alone' in told and 'without --steps' in told and same(state(), now), told)
-        code, told = kc('place', '--apply', number)
-        check('without --steps: the rest, all as in the plan', not code and same(state(), whole), f'{told}\n{other(state(), whole)}')
-        code, told = kc('place', '--back', number)
-        check('--back: all steps', not code and same(state(), before), f'{told}\n{other(state(), before)}')
-
-        def beside(act, after=2):
-            """What --steps told, and its exit code, if a person does this after so many steps"""
-            p = subprocess.Popen(run('place', '--apply', number, '--steps', '4'), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            lines, seen = [], 0
-            for line in p.stdout:
-                lines.append(line)
-                if line.startswith('board: Place '):
-                    seen += 1
-                    if seen == after:
-                        time.sleep(1)
-                        act()
-            return p.wait(), ''.join(lines)
-        code, told = beside(lambda: bed_('key', 'steps', 'ctrl+z', '--window', 'PCB Editor'))
-        check('the person undoes a step: it stops, and says so, what is placed and what is not', code == 1 and 'STOPPED after 2 of' in told and 'the person undid your' in told
-              and f'placed: {names[0]}; {names[1]}' in told and names[2] in told.split('NOT placed:')[1], told)
-        now = state()
-        code, told = kc('place', '--apply', number, '--steps', '0')
-        again = re.findall(r'^board: Place (.*)', told, re.M)
-        check('  gone on from there: all others, not what they undid', not code and again and names[1] not in again and names[0] not in again, told)
-        code, told = kc('place', '--apply', number)
-        check('  and that without --steps', same(state(), whole), f'{told}\n{other(state(), whole)}')
-        kc('place', '--back', number)
-
-        def begins():
-            bed_('click', 'steps', '900', '600', '--window', 'PCB Editor')
-            bed_('key', 'steps', 'x', '--window', 'PCB Editor')
-            bed_('click', 'steps', '900', '600', '--window', 'PCB Editor')
-        code, told = beside(begins, 1)
-        check('the person begins a track: it stops before the next step', code == 1 and 'STOPPED after 1 of' in told and 'begun' in told, told)
-        bed_('key', 'steps', 'Escape', '--window', 'PCB Editor')
-        bed_('key', 'steps', 'Escape', '--window', 'PCB Editor')
-        moved_ = next(r for r in sorted(whole['parts']) if whole['parts'][r] != before['parts'][r] and state()['parts'][r] == before['parts'][r])
-        kc('py', '-', text=f"with pcb.edit('by hand') as e:\n    e.move({moved_!r}, by=(0.5, 0))")
-        code, told = kc('place', '--apply', number, '--steps', '0')
-        now, blocked = state(), next(iter(re.findall(r'^and with them .*: (.*)', told, re.M)), '').split()
-        check(f'gone on after {moved_} was moved by hand: that one is left alone, with those that would lie on it', now['parts'][moved_][0] - before['parts'][moved_][0] > 0.4 and (
-            not code and f'left alone: {moved_}' in told and all(now['parts'][r] == (before if r in blocked else whole)['parts'][r] for r in whole['parts'] if r != moved_)), told)
-    finally:
-        bed_('down', 'steps')
-
-
 def window():
     """A few parts of a large board: only the piece round them is looked at, and what is planned there holds on all of it"""
     p = Project('video')
@@ -725,9 +638,6 @@ def where():
     check('locked: said', 'D402 is locked' in cm5.kc('place', '--where', 'D402')[1])
     code, out = cm5.kc('place', '--where', 'C503')
     check('a part without a line but supplies: says so', code and 'nothing here says where' in out, out)
-    code, out = cm5.kc('place', '--where', 'J503', '--picture')
-    picture = re.search(r'^(/.*/where\.png)$', out, re.M)
-    check('a picture on request', not code and picture and os.path.getsize(picture[1]) > 20000, out)
 
 
 def ends():
@@ -806,7 +716,7 @@ def ends():
 
 
 try:
-    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, steps, window, hold, copper, shorted, accepted, where, ends, bed):
+    for part in (paste, slot, crystal, straps, sensors, plans, person, boards, window, hold, copper, shorted, accepted, where, ends, bed):
         if args.only in (None, part.__name__):
             part()
 finally:

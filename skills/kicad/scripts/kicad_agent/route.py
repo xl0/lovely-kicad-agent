@@ -33,7 +33,7 @@ if not os.path.exists(ROUTER) or not importlib.util.find_spec('kipy.proto.board.
                   'bin/kicad-router')
 
 from kipy.board_jobs import PlotSettings  # noqa: E402
-from kipy.board_types import ArcTrack, BoardCircle, BoardSegment, BoardText, Track, Via, Zone, unwrap  # noqa: E402
+from kipy.board_types import BoardCircle, BoardSegment, BoardText, Track, Via, Zone, unwrap  # noqa: E402
 from kipy.geometry import Vector2  # noqa: E402
 from kipy.errors import ApiError  # noqa: E402
 from kipy.proto.board import board_routing_pb2, board_rules_pb2, board_types_pb2 as bt  # noqa: E402
@@ -41,19 +41,18 @@ from kipy.proto.common.commands import editor_commands_pb2  # noqa: E402
 from kipy.proto.common.types.base_types_pb2 import RuleSeverity  # noqa: E402
 from kipy.proto.common.types.enums_pb2 import HorizontalAlignment, VerticalAlignment  # noqa: E402
 
-from .board import crossing, layer_name, on_layers, within as in_zone  # noqa: E402
+from .board import crossing, layer_name, on_layers  # noqa: E402
 from .boardio import FILLED, MM, PAD, VIA as NEW_VIA, Rules, alike, as_laid, bare_places, distance, flat, grid_steps, inside, lay, once as each_once, ratsnest, refill, simple, snapshot  # noqa: E402
 from . import advice, bundle, current, steer as steering  # noqa: E402
 from .facts import names as some, short, violations  # noqa: E402
 from .look import cut, widened  # noqa: E402
-from .pairs import lay_all, like_pairs, match, net_lengths  # noqa: E402
+from .pairs import lay_all, match, net_lengths  # noqa: E402
 from .room import AHEAD, BETTER, PASTE, New, Room, around, line_of  # noqa: E402
 
 ROOT = f'{tempfile.gettempdir()}/kicad-route-{os.getuid()}'
 KEPT = 24 * 3600  # seconds a plan is there
 STEPS, CELLS = (0.05, 0.1), 3e6  # mm, the router's grid: the finer one, which saves vias, if the board has no more cells than that
 VIA = 4  # what the router takes a via for, in mm of track
-LONG_OVER, THIN = 3, 0.5  # mm: along the track of another net on the next copper layer; laminate that is thin enough for that to matter (0.48: what KiCad takes for four layers if nobody has set it)
 FAR = 10  # times the straight way, and 30 mm more than it: such a line is left open
 FULL, DEAR = 0.5, 5  # an inner layer that zones fill more than that gets no tracks, unless it is a signal layer with a pour (POUR): that dear, as is an outer one declared a power plane
 CUT_ANEW = 2  # mm that a net of --from may lie in copper of --spare and still begin as it is
@@ -357,30 +356,22 @@ def via_places(part, rules, layers):
 
 
 def fitted(parts, rules, layers, step):
-    """(step, a place on the grid, lines to tell): the grid of `step` through 0, 0, or if vias don't fit on it between the pads of a BGA, as one is
+    """(step, a place on the grid): the grid of `step` through 0, 0, or if vias don't fit on it between the pads of a BGA, as one is
     turned by 45 degrees or has an odd pitch, a finer one laid through these places"""
-    dense = {p.ref: (p, *found) for p in parts if len(p.pads) >= 16 and (found := via_places(p, rules, layers))}
+    dense = [(p, *found) for p in parts if len(p.pads) >= 16 and (found := via_places(p, rules, layers))]
 
     def hits(step, through, places):
         off = lambda v, t: abs((v - t) / step - round((v - t) / step)) * step
         return sum(math.hypot(off(x, through[0]), off(y, through[1])) <= play for x, y, play in places)
-    grids = [(step, (0, 0), None)]
-    for ref, (part, pitch, places) in dense.items():
+    grids = [(step, (0, 0))]
+    for part, pitch, places in dense:
         if part.angle % 45 == 0:  # else no upright grid goes through all
             way = pitch / 2 / (math.sqrt(2) if part.angle % 90 else 1)
             n = math.ceil(way / step - 1e-9)
-            grids.append((way / n, places[0][:2], ref))
-    count = lambda g: sum(hits(*g[:2], places) for _, _, places in dense.values())
-    best = max(grids, key=lambda g: (count(g), g[2] is None))
-    if count(best) < 1.1 * count(grids[0]):
-        best = grids[0]
-    told = []
-    if best[2]:
-        places = dense[best[2]][2]
-        told.append(f'the grid is {best[0]:.4f} mm, laid through {best[2]}: it has {hits(*best[:2], places)} of the {len(places)} places for a via between the pads there, that of {step} mm has {hits(step, (0, 0), places)}')
-    told += [f'{ref}: only {k} of {len(places)} places for a via between its pads are on the grid' + (f', which follows {best[2]}' if best[2] else '') + ('' if part.angle % 45 == 0 else f', as it is turned by {part.angle:g} degrees')
-             for ref, (part, _, places) in dense.items() if ref != best[2] and (k := hits(*best[:2], places)) < 0.8 * sum(o[2] >= 0 for o in places)]
-    return *best[:2], told
+            grids.append((way / n, places[0][:2]))
+    count = lambda g: sum(hits(*g, places) for *_, places in dense)
+    best = max(grids, key=count)
+    return best if count(best) >= 1.1 * count(grids[0]) else grids[0]
 
 
 # ---- the work
@@ -569,272 +560,292 @@ def keep_off(board, areas):
 
 def lay_open(c, a, d):
     """What `plan` does on the copy, open in Session `c`. Returns the lines to tell, and what is to be kept (None: there was nothing to lay)"""
-    board, api = c.pcb, c.pcb.api
-    keep_off(board, a.keep_off)
-    refill(api)
-    every = {n.name for n in api.get_nets() if n.name}
-    parts = {p.ref: p for p in board.parts()}
-    pads = [p for part in parts.values() for p in part.pads]
-    edges = ratsnest(api)
-    was_open = collections.Counter(e.net.name for e in edges)
-    box = box_of(a.area) if a.area else None
+    work = Laying(c, a, d)
+    if nothing := work.which():
+        return nothing
+    work.terms()
+    work.exchanged()
+    work.set_out()
+    work.bundled()
+    work.matched()
+    if work.pairs:
+        work.coupled()
+    work.rounds()
+    work.push()
+    work.mend()
+    work.put_back()
+    work.spared_joins()
+    work.left_alone()
+    work.finish()
+    return work.tell()
 
-    # Which nets
-    asked = matching([*a.nets, *(x for t in a.bundle for x in t.split(','))], every)
-    begin, replaced = [], set()  # what --from has laid, and the ids of what it takes up for that
-    if a.start:
-        if a.pairs or a.match or a.bundle or a.swap or a.inside:
-            raise Problem('--from goes with none of --pairs, --match, --bundle, --swap and --inside')
-        there = f'{os.path.dirname(d)}/{a.start}'
-        if not os.path.exists(f'{there}/plan.json'):
-            raise Problem(f'--from {a.start}: no such plan of this project, see `kc route --plans`')
-        with open(f'{there}/edits.pb', 'rb') as f:
-            begin = [unwrap(x) for x in editor_commands_pb2.ApplyEdits.FromString(f.read()).as_read[1].items]
-        with open(f'{there}/plan.json') as f:
-            was = json.load(f)
-        replaced = set(was['removed'])
-        if not asked and not a.at and not box and not a.all:
-            asked = set(was['names']) & every
-    for t in a.at:
-        found = [p for p in pads if str(p) == t or p.part.ref == t]
-        if not found:
-            raise Problem(f'no part or pad {t!r} on the board')
-        asked |= {p.net for p in found if p.net}
-    if box:
-        asked |= {p.net for p in pads if p.net and box[0] <= p.at[0] <= box[2] and box[1] <= p.at[1] <= box[3]}
-    if a.all:
-        asked |= set(was_open)
-    singles = matching(a.single, every) if a.single else set()
-    in_bundles = {n for n in matching([x for t in a.bundle for x in t.split(',')], every) if other_of_pair(n, every)} - singles if a.bundle else set()
-    singles |= in_bundles  # who names them there wants them there
-    twins = {m for n in asked - singles if other_of_pair(n, every) for m in (n, other_of_pair(n, every))}
-    poured = {z.net.name for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name}
-    names = asked - twins
-    if not a.again:
-        names = {n for n in names if was_open[n]}
-    told = []
-    open_twins, pairs = sorted(n for n in twins if was_open[n]), []
-    if a.pairs:
-        if not hasattr(board_routing_pb2, 'RouteDiffPair'):
-            raise Problem(f'the KiCad at {PREFIX} cannot lay pairs: --pairs needs one with RouteDiffPair')
-        if a.may_move or a.inside:
-            raise Problem('--pairs does not go with --may-move or --inside yet')
-        pairs = sorted({tuple(sorted((n, other_of_pair(n, every)), key=lambda x: x[-1] in 'N-' or 'N' in x[-3:])) for n in (twins if a.again else open_twins)})
-        if single := sorted(asked - twins - singles) if a.nets else ():
-            told.append(f'no pairs by their names, so laid as single tracks: {some(single, 8)}. KiCad knows a pair by names that differ in the last P and N, or + and -, only')
-    elif skipped := sorted(twins) if a.again else open_twins:
-        told.append(f'left alone, differential pairs: {some(skipped)}. --pairs lays them side by side; as two single tracks: --single')
-    for x, y, how in like_pairs([(p.net, p.part.ref, p.at) for p in pads if p.net]):
-        if {x, y} & (asked - singles):
-            told.append(f'{short(x)} and {short(y)} look like a differential pair. KiCad knows one only by P and N, or + and -, at the end of the names: `{how}`, then --pairs lays them side by side')
-    if not names and not pairs:
-        return ['nothing to lay: ' + ('all that is asked for are differential pairs, and those go with --pairs only' if twins and (a.again or open_twins) and asked <= twins else
-                                      'all of these nets are whole' + (' but the pairs' if open_twins else '')), *told], None
-    within = box if a.inside else None
-    give = matching(a.may_move, every) - names - twins if a.may_move else set()
-    of_pairs = {n for p in pairs for n in p}
 
-    # On what terms
-    own_planes = power_layers(f'{c.project}.kicad_pcb', board)
-    planes, costs, via, (of_power, dear) = wishes(a, board, own_planes)
-    whole_planes = advice.fills(api, own_planes[0])
-    from .placeio import GROUND  # it needs this module
-    supplies = {(k, n): v for (k, n), v in advice.fills(api, {layer_name(x).removesuffix('.Cu') for x in api.get_enabled_layers()}).items() if not GROUND.search(n)}
-    costly = {}  # {net: what a mm in its filled copper costs others}
-    for t in a.spare:
-        name, equals, times = t.rpartition('=')
-        costly |= dict.fromkeys(matching([name if equals else t], every), dearer(times) if equals else SPARED)
-    loaded, unfit_ = current.carried(a.power, parts.values())
-    told += unfit_
-    if of_file := sorted({n for _, n in supplies if n not in costly and n in loaded and max(loaded[n]['cont'], loaded[n]['peak']) >= current.LEAST}):
-        costly |= dict.fromkeys(of_file, SPARED)
-        told.append(f'spared, as by {os.path.basename(a.power)} they carry current: {some([f"{short(n)} ({current.amps(loaded[n])})" for n in of_file], 8)}')
-    if bare_ := sorted(n for n in costly if n not in {x for _, x in supplies} and not GROUND.search(n)):
-        raise Problem(f'--spare {some(bare_)}: no filled copper of it on the board')
-    widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(a.width, '--width') for n in matching([pattern], every)]
-    apart, keep_apart = [], []
-    for both, v in pairs_in(a.apart, '--apart'):
-        if both.count(',') != 1:
-            raise Problem(f"--apart 'ONE,OTHER=MM', not {both!r}")
-        one, other = (matching([x], every) for x in both.split(','))
-        apart.append((both, one, other, number_of(v, '--apart')))
-        keep_apart.append((*both.split(','), apart[-1][-1]))
-    groups = []  # to be of one length: (as asked, nets, mm)
-    for what, v in pairs_in(a.match, '--match'):
-        if not hasattr(board_routing_pb2, 'MatchLengths'):
-            raise Problem(f'the KiCad at {PREFIX} cannot match lengths: --match needs one with MatchLengths')
-        group = matching(what.split(','), every)
-        if bad := sorted(group & twins or group & poured):
-            raise Problem(f'--match: {some(bad)}: not for pairs, nor for nets with a zone')
-        if len(group) < 2 or not group <= names:
-            raise Problem(f'--match {what!r}: it takes two nets or more, all of them to be laid now; with --again if they lie already')
-        groups.append((what, group, number_of(v, '--match')))
-        keep_apart += [(x, y, ROOM) for i, x in enumerate(what.split(',')) for y in what.split(',')[i:]]
-    of_groups = {n for _, group, _ in groups for n in group}
-    layers = [x for x in api.get_enabled_layers() if layer_name(x).endswith('.Cu')]
-    rules = Rules(api, sorted(layers, key=lambda x: (x == bt.BL_B_Cu, x)))
-    if by_amps := current.as_wide(loaded, names - poured - {n for n, _ in widths}, parts.values(), rules):
-        widths += by_amps.items()
-        told.append(f'as wide as their current wants, by {os.path.basename(a.power)}: {some([f"{short(n)} {w:g} mm ({current.amps(loaded[n])})" for n, w in sorted(by_amps.items())], 8)}. --width says otherwise')
-    x1, y1, x2, y2 = board.outline() or (0, 0, 1e3, 1e3)
-    cells = lambda s: (x2 - x1) * (y2 - y1) / s ** 2 * len(layers)
-    step = next((s for s in STEPS if cells(s) <= CELLS), STEPS[-1])
-    step, through, fits = fitted([p for p in parts.values() if any(q.net in names | give for q in p.pads)], rules, rules.layers, step)
-    told += fits
-    job = lambda gone=(), nets=None, near=False, on=None, **more: snapshot(api, step, planes if on is None else [layer_name(x)[:-3] for x in rules.layers if x != on], names - of_groups if nets is None else nets, costs, [] if near else keep_apart, gone=gone, within=within, widths=widths, rules=rules, through=through, spare=dict.fromkeys({n for _, n in supplies}, 1) | costly, **more)
+class Laying:
+    """One plan of `kc route` on the copy, its steps in the order of `lay_open`"""
 
-    spent = [0]  # seconds of searching
+    def __init__(self, c, a, d):
+        self.c, self.board, self.api, self.a, self.d, self.told = c, c.pcb, c.pcb.api, a, d, []
+        keep_off(self.board, self.a.keep_off)
+        refill(self.api)
+        self.every = {n.name for n in self.api.get_nets() if n.name}
+        self.parts = {p.ref: p for p in self.board.parts()}
+        self.pads = [p for part in self.parts.values() for p in part.pads]
+        self.edges = ratsnest(self.api)
+        self.was_open = collections.Counter(e.net.name for e in self.edges)
+        self.box = box_of(self.a.area) if self.a.area else None
 
-    def search(k, text, share, seeds, *more, aside=()):
+    def which(self):
+        """Which nets. Returns what `lay_open` does if there is nothing to lay"""
+        asked = matching([*self.a.nets, *(x for t in self.a.bundle for x in t.split(','))], self.every)
+        self.begin, self.replaced = [], set()  # what --from has laid, and the ids of what it takes up for that
+        if self.a.start:
+            if self.a.pairs or self.a.match or self.a.bundle or self.a.swap or self.a.inside:
+                raise Problem('--from goes with none of --pairs, --match, --bundle, --swap and --inside')
+            there = f'{os.path.dirname(self.d)}/{self.a.start}'
+            if not os.path.exists(f'{there}/plan.json'):
+                raise Problem(f'--from {self.a.start}: no such plan of this project, see `kc route --plans`')
+            with open(f'{there}/edits.pb', 'rb') as f:
+                self.begin = [unwrap(x) for x in editor_commands_pb2.ApplyEdits.FromString(f.read()).as_read[1].items]
+            with open(f'{there}/plan.json') as f:
+                was = json.load(f)
+            self.replaced = set(was['removed'])
+            if not asked and not self.a.at and not self.box and not self.a.all:
+                asked = set(was['names']) & self.every
+        for t in self.a.at:
+            found = [p for p in self.pads if str(p) == t or p.part.ref == t]
+            if not found:
+                raise Problem(f'no part or pad {t!r} on the board')
+            asked |= {p.net for p in found if p.net}
+        if self.box:
+            asked |= {p.net for p in self.pads if p.net and self.box[0] <= p.at[0] <= self.box[2] and self.box[1] <= p.at[1] <= self.box[3]}
+        if self.a.all:
+            asked |= set(self.was_open)
+        singles = matching(self.a.single, self.every) if self.a.single else set()
+        singles |= matching([x for t in self.a.bundle for x in t.split(',')], self.every) if self.a.bundle else set()  # who names them there wants them there
+        self.twins = {m for n in asked - singles if other_of_pair(n, self.every) for m in (n, other_of_pair(n, self.every))}
+        self.poured = {z.net.name for z in self.api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name}
+        self.names = asked - self.twins
+        if not self.a.again:
+            self.names = {n for n in self.names if self.was_open[n]}
+        open_twins, self.pairs = sorted(n for n in self.twins if self.was_open[n]), []
+        if self.a.pairs:
+            if not hasattr(board_routing_pb2, 'RouteDiffPair'):
+                raise Problem(f'the KiCad at {PREFIX} cannot lay pairs: --pairs needs one with RouteDiffPair')
+            if self.a.may_move or self.a.inside:
+                raise Problem('--pairs does not go with --may-move or --inside yet')
+            self.pairs = sorted({tuple(sorted((n, other_of_pair(n, self.every)), key=lambda x: x[-1] in 'N-' or 'N' in x[-3:])) for n in (self.twins if self.a.again else open_twins)})
+        elif skipped := sorted(self.twins) if self.a.again else open_twins:
+            self.told.append(f'left alone, differential pairs: {some(skipped)}. --pairs lays them side by side; as two single tracks: --single')
+        if not self.names and not self.pairs:
+            return ['nothing to lay: ' + ('all that is asked for are differential pairs, and those go with --pairs only' if self.twins and (self.a.again or open_twins) and asked <= self.twins else
+                                          'all of these nets are whole' + (' but the pairs' if open_twins else '')), *self.told], None
+
+    def terms(self):
+        """On what terms: layers, prices, widths, lengths"""
+        self.within = self.box if self.a.inside else None
+        self.give = matching(self.a.may_move, self.every) - self.names - self.twins if self.a.may_move else set()
+        self.of_pairs = {n for p in self.pairs for n in p}
+        own_planes = power_layers(f'{self.c.project}.kicad_pcb', self.board)
+        self.planes, self.costs, self.via, (self.of_power, self.dear) = wishes(self.a, self.board, own_planes)
+        self.whole_planes = advice.fills(self.api, own_planes[0])
+        from .placeio import GROUND  # it needs this module
+        self.supplies = {(k, n): v for (k, n), v in advice.fills(self.api, {layer_name(x).removesuffix('.Cu') for x in self.api.get_enabled_layers()}).items() if not GROUND.search(n)}
+        self.costly = {}  # {net: what a mm in its filled copper costs others}
+        for t in self.a.spare:
+            name, equals, times = t.rpartition('=')
+            self.costly |= dict.fromkeys(matching([name if equals else t], self.every), dearer(times) if equals else SPARED)
+        self.loaded, unfit_ = current.carried(self.a.power, self.parts.values())
+        self.told += unfit_
+        if of_file := sorted({n for _, n in self.supplies if n not in self.costly and n in self.loaded and max(self.loaded[n]['cont'], self.loaded[n]['peak']) >= current.LEAST}):
+            self.costly |= dict.fromkeys(of_file, SPARED)
+            self.told.append(f'spared, as by {os.path.basename(self.a.power)} they carry current: {some([f"{short(n)} ({current.amps(self.loaded[n])})" for n in of_file], 8)}')
+        if bare_ := sorted(n for n in self.costly if n not in {x for _, x in self.supplies} and not GROUND.search(n)):
+            raise Problem(f'--spare {some(bare_)}: no filled copper of it on the board')
+        self.widths = [(n, number_of(v, '--width')) for pattern, v in pairs_in(self.a.width, '--width') for n in matching([pattern], self.every)]
+        self.keep_apart = []
+        self.groups = []  # to be of one length: (as asked, nets, mm)
+        for what, v in pairs_in(self.a.match, '--match'):
+            if not hasattr(board_routing_pb2, 'MatchLengths'):
+                raise Problem(f'the KiCad at {PREFIX} cannot match lengths: --match needs one with MatchLengths')
+            group = matching(what.split(','), self.every)
+            if bad := sorted(group & self.twins or group & self.poured):
+                raise Problem(f'--match: {some(bad)}: not for pairs, nor for nets with a zone')
+            if len(group) < 2 or not group <= self.names:
+                raise Problem(f'--match {what!r}: it takes two nets or more, all of them to be laid now; with --again if they lie already')
+            self.groups.append((what, group, number_of(v, '--match')))
+            self.keep_apart += [(x, y, ROOM) for i, x in enumerate(what.split(',')) for y in what.split(',')[i:]]
+        self.of_groups = {n for _, group, _ in self.groups for n in group}
+        self.layers = [x for x in self.api.get_enabled_layers() if layer_name(x).endswith('.Cu')]
+        self.rules = Rules(self.api, sorted(self.layers, key=lambda x: (x == bt.BL_B_Cu, x)))
+        if by_amps := current.as_wide(self.loaded, self.names - self.poured - {n for n, _ in self.widths}, self.parts.values(), self.rules):
+            self.widths += by_amps.items()
+            self.told.append(f'as wide as their current wants, by {os.path.basename(self.a.power)}: {some([f"{short(n)} {w:g} mm ({current.amps(self.loaded[n])})" for n, w in sorted(by_amps.items())], 8)}. --width says otherwise')
+        self.step = next((s for s in STEPS if self.cells(s) <= CELLS), STEPS[-1])
+        self.step, self.through = fitted([p for p in self.parts.values() if any(q.net in self.names | self.give for q in p.pads)], self.rules, self.rules.layers, self.step)
+        self.spent = 0  # seconds of searching
+
+    def cells(self, step):
+        x1, y1, x2, y2 = self.board.outline() or (0, 0, 1e3, 1e3)
+        return (x2 - x1) * (y2 - y1) / step ** 2 * len(self.layers)
+
+    def job(self, gone=(), nets=None, near=False, on=None, **more):
+        """The board as the router reads it, on these terms. near: as near to each other as the rules allow; on: this layer only"""
+        return snapshot(self.api, self.step, self.planes if on is None else [layer_name(x)[:-3] for x in self.rules.layers if x != on], self.names - self.of_groups if nets is None else nets,
+                        self.costs, [] if near else self.keep_apart, gone=gone, within=self.within, widths=self.widths, rules=self.rules, through=self.through,
+                        spare=dict.fromkeys({n for _, n in self.supplies}, 1) | self.costly, **more)
+
+    def search(self, k, text, share, seeds, *more, aside=()):
         """aside: nets that take part, but what is laid of them is left away again"""
         t = time.time()
-        result = router(d, k, text, [f'seconds={0.7 * share:.1f}', f'tidy={0.2 * share:.1f}', f'via={VIA * via:g}', f'paste={PASTE}', f'better={BETTER}', *more], a.threads, seeds)
-        spent[0] += time.time() - t
+        result = router(self.d, k, text, [f'seconds={0.7 * share:.1f}', f'tidy={0.2 * share:.1f}', f'via={VIA * self.via:g}', f'paste={PASTE}', f'better={BETTER}', *more], self.a.threads, seeds)
+        self.spent += time.time() - t
         if aside:
             names_ = {n.replace(' ', '_') for n in aside}  # as they are in the router's text
             ids = {w[1] for w in map(str.split, text.split('\n')) if w and w[0] == 'net' and w[3] in names_}
             result = [w for w in result if w[0] not in ('track', 'via', 'open') or w[1] not in ids]
-            with open(f'{d}/result{k}', 'w') as f:
+            with open(f'{self.d}/result{k}', 'w') as f:
                 f.writelines(' '.join(w) + '\n' for w in result)
         return result
 
-    if a.bundle and (a.pairs or a.match or a.may_move or a.swap):
-        raise Problem('--bundle goes with none of --pairs, --match, --may-move and --swap: lay the bundle in a plan of its own first')
-    exchange, moved_to = None, {}
-    if a.swap:
-        from .swap import Swap, asked as exchanged
-        if a.pairs or a.match or a.again or a.may_move or a.inside:
-            raise Problem('--swap goes with none of --pairs, --match, --again, --may-move and --inside: lay the rest in a plan of its own afterwards')
-        groups_, part = exchanged(a.swap, a.fix, names, parts)
-        series = [p for r, p in parts.items() if any(fnmatch.fnmatchcase(r, x) for x in a.series)]
-        if a.series and not series:
-            raise Problem(f'--series: no part {some(a.series)} on the board')
-        plugged = matching(a.plug, every) if a.plug else {z.net.name for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name and rules.layers[0 if part.side == 'front' else -1] not in z.layers} - names
-        threads = a.threads or max(1, len(os.sched_getaffinity(0)) // 2)
-        fit = int(os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2 / (200 * cells(step)))  # so many tries have room in memory
+    def exchanged(self):
+        """--swap: which net takes which pad"""
+        if self.a.bundle and (self.a.pairs or self.a.match or self.a.may_move or self.a.swap):
+            raise Problem('--bundle goes with none of --pairs, --match, --may-move and --swap: lay the bundle in a plan of its own first')
+        self.exchange = None
+        if self.a.swap:
+            from .swap import Swap, asked as exchanged
+            if self.a.pairs or self.a.match or self.a.again or self.a.may_move or self.a.inside:
+                raise Problem('--swap goes with none of --pairs, --match, --again, --may-move and --inside: lay the rest in a plan of its own afterwards')
+            groups_, part = exchanged(self.a.swap, self.a.fix, self.names, self.parts)
+            plugged = {z.net.name for z in self.api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name and self.rules.layers[0 if part.side == 'front' else -1] not in z.layers} - self.names
+            threads = self.a.threads or max(1, len(os.sched_getaffinity(0)) // 2)
+            fit = int(os.sysconf('SC_AVPHYS_PAGES') * os.sysconf('SC_PAGE_SIZE') / 2 / (200 * self.cells(self.step)))  # so many tries have room in memory
 
-        def best(name, text, share, many, tidy, *more):
-            seeds = max(1, min(threads if many else SEEDS if cells(step) <= SMALL else threads // 7, fit))
-            return search(f'-{name}', text, a.seconds * share, seeds, f'seconds={(0.9 - tidy) * share * a.seconds:.0f}', f'tidy={tidy * share * a.seconds:.0f}', *more)
-        exchange = Swap(board, groups_, part, names, {p.net for p in part.pads} & plugged, series, rules, rules.layers, lattice, lambda nets, as_net: job(nets=nets, as_net=as_net)[0], best)
-        moved_to = exchange.run()
-        exchange.give()
-        refill(api)
-        parts = {p.ref: p for p in board.parts()}
-        pads, edges, rules = [p for part in parts.values() for p in part.pads], ratsnest(api), Rules(api, rules.layers)
-        was_open = collections.Counter(e.net.name for e in edges)
-        told += exchange.told(moved_to)
+            def best(name, text, share, many, tidy, *more):
+                seeds = max(1, min(threads if many else SEEDS if self.cells(self.step) <= SMALL else threads // 7, fit))
+                return self.search(f'-{name}', text, self.a.seconds * share, seeds, f'seconds={(0.9 - tidy) * share * self.a.seconds:.0f}', f'tidy={tidy * share * self.a.seconds:.0f}', *more)
+            self.exchange = Swap(self.board, groups_, part, self.names, {p.net for p in part.pads} & plugged, self.rules, self.rules.layers, lattice, lambda nets, as_net: self.job(nets=nets, as_net=as_net)[0], best)
+            self.exchange.run()
+            self.exchange.give()
+            refill(self.api)
+            self.parts = {p.ref: p for p in self.board.parts()}
+            self.pads, self.edges, self.rules = [p for part in self.parts.values() for p in part.pads], ratsnest(self.api), Rules(self.api, self.rules.layers)
+            self.was_open = collections.Counter(e.net.name for e in self.edges)
+            self.told += self.exchange.told()
 
-    errors_before, before = judged(board), copper(api)
-    if bad := [m for ms in errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
-        raise Problem(f'the board outline is malformed ({bad[0].description} at {bad[0].position.x_nm / 1e6:.2f},{bad[0].position.y_nm / 1e6:.2f}): a plan on it '
-                      'would be checked against nothing. Mend it first, `kc drc` says where')
-    boxes = [box_of(x, '--leave') for x in a.leave if x.count(',') == 3]
-    of_them = matching([x for x in a.leave if x.count(',') != 3], every)
+    def set_out(self):
+        """What is taken up, and what lies there and goes in as `laid`: of --again, --may-move and --from"""
+        self.errors_before, self.before = judged(self.board), copper(self.api)
+        if bad := [m for ms in self.errors_before.values() for m in ms if m.error_type == board_rules_pb2.DRCET_INVALID_OUTLINE]:
+            raise Problem(f'the board outline is malformed ({bad[0].description} at {bad[0].position.x_nm / 1e6:.2f},{bad[0].position.y_nm / 1e6:.2f}): a plan on it '
+                          'would be checked against nothing. Mend it first, `kc drc` says where')
+        boxes = [box_of(x, '--leave') for x in self.a.leave if x.count(',') == 3]
+        of_them = matching([x for x in self.a.leave if x.count(',') != 3], self.every)
 
-    def in_a_box(x):
-        line = line_of(x)
-        return any(any(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] for p in line) or any(crossing([p, q], [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]) for p, q in zip(line, line[1:])) for b in boxes)
-    stays = {i for i, x in before.items() if x.net.name in of_them or in_a_box(x)}
-    loosen = lambda nets, within=None: free(api, nets, within) - stays
-    gone, laid, head = loosen(names | of_pairs, within) if a.again else set(), [], ''
-    if exchange:
-        laid = exchange.paths
-        api.create_items(each_once(exchange.items(), copper(api).values()))
-        refill(api)
-    lie = {x.net.name for x in before.values()}
-    held = dict.fromkeys(matching(a.may_move, every) & twins & lie if a.may_move else (), (A_PAIR, None))  # nets of --may-move that stay: {net: (why, where or None)}
-    if give:
-        may = loosen(give)
-        # What lies on something since a part was put there has to go anyway, piece by piece; the router joins what is left of the net
-        amiss = board_rules_pb2.DRCET_CLEARANCE, board_rules_pb2.DRCET_SHORTING_ITEMS, board_rules_pb2.DRCET_HOLE_CLEARANCE, board_rules_pb2.DRCET_TRACKS_CROSSING
-        on_others = {i for kind, _, items, *_ in errors_before if kind in amiss for i in items if i in may and before[i].net.name not in poured | of_pairs}
-        if on_others:
-            names |= (under := {before[i].net.name for i in on_others})
-            give -= under
-            gone |= on_others
-            told.append(f'taken up, as they lay on something else or too near to it: {len(on_others)} tracks and vias of {some(sorted(under))}')
-        strange = {}
-        for i, x in before.items():
-            if x.net.name in give and i not in may:
-                held.setdefault(x.net.name, ('kept by --leave' if i in stays else 'locked at least in part' if x.locked else 'in a group at least in part', middle(x)))
-        give -= set(held)
-        laid = as_laid(api, [x for x in (*before.values(), *begin) if x.net.name in give and x.id.value not in replaced], head := job(gone)[0][:4000], strange)
-        held |= {n: ('an arc' if hasattr(x, 'mid') else OFF_GRID, middle(x)) for n, x in strange.items()}
-        # Those that the router can't take as they lie stay where they are: it would have to find another way for them, and might not
-        text, numbers, _ = job(gone | loosen({n for n, _ in laid}), names - of_groups | {n for n, _ in laid})
-        text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
-        unfit = {numbers[int(w[1])]: (float(w[2]), float(w[3])) if len(w) > 2 else None for w in search('fit', text, 0, 1, 'gentle=1', 'tidy=0', 'polish=0') if w[0] == 'unfit'}
-        held |= {n: ('open themselves', None) if was_open[n] else ('too near to something there', at) if at else (OFF_GRID, None) for n, at in unfit.items()}
-        laid = [(n, x) for n, x in laid if n not in unfit]
-        held |= dict.fromkeys((give & lie) - {n for n, _ in laid} - set(held), (OFF_GRID, None))
-        give = {n for n, _ in laid}
-        gone |= loosen(give)
+        def in_a_box(x):
+            line = line_of(x)
+            return any(any(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] for p in line) or any(crossing([p, q], [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]) for p, q in zip(line, line[1:])) for b in boxes)
+        self.stays = {i for i, x in self.before.items() if x.net.name in of_them or in_a_box(x)}
+        self.gone, self.laid, self.head = self.loosen(self.names | self.of_pairs, self.within) if self.a.again else set(), [], ''
+        if self.exchange:
+            self.laid = self.exchange.paths
+            self.api.create_items(each_once(self.exchange.items(), copper(self.api).values()))
+            refill(self.api)
+        lie = {x.net.name for x in self.before.values()}
+        self.held = dict.fromkeys(matching(self.a.may_move, self.every) & self.twins & lie if self.a.may_move else (), (A_PAIR, None))  # nets of --may-move that stay: {net: (why, where or None)}
+        if self.give:
+            may = self.loosen(self.give)
+            # What lies on something since a part was put there has to go anyway, piece by piece; the router joins what is left of the net
+            amiss = board_rules_pb2.DRCET_CLEARANCE, board_rules_pb2.DRCET_SHORTING_ITEMS, board_rules_pb2.DRCET_HOLE_CLEARANCE, board_rules_pb2.DRCET_TRACKS_CROSSING
+            on_others = {i for kind, _, items, *_ in self.errors_before if kind in amiss for i in items if i in may and self.before[i].net.name not in self.poured | self.of_pairs}
+            if on_others:
+                self.names |= (under := {self.before[i].net.name for i in on_others})
+                self.give -= under
+                self.gone |= on_others
+                self.told.append(f'taken up, as they lay on something else or too near to it: {len(on_others)} tracks and vias of {some(sorted(under))}')
+            strange = {}
+            for i, x in self.before.items():
+                if x.net.name in self.give and i not in may:
+                    self.held.setdefault(x.net.name, ('kept by --leave' if i in self.stays else 'locked at least in part' if x.locked else 'in a group at least in part', middle(x)))
+            self.give -= set(self.held)
+            self.head = self.job(self.gone)[0][:4000]
+            self.laid = as_laid(self.api, [x for x in (*self.before.values(), *self.begin) if x.net.name in self.give and x.id.value not in self.replaced], self.head, strange)
+            self.held |= {n: ('an arc' if hasattr(x, 'mid') else OFF_GRID, middle(x)) for n, x in strange.items()}
+            # Those that the router can't take as they lie stay where they are: it would have to find another way for them, and might not
+            text, numbers, _ = self.job(self.gone | self.loosen({n for n, _ in self.laid}), self.names - self.of_groups | {n for n, _ in self.laid})
+            text += ''.join(f'laid {i} {corners}\n' for net, corners in self.laid for i, n in numbers.items() if n == net)
+            unfit = {numbers[int(w[1])]: (float(w[2]), float(w[3])) if len(w) > 2 else None for w in self.search('fit', text, 0, 1, 'gentle=1', 'tidy=0', 'polish=0') if w[0] == 'unfit'}
+            self.held |= {n: ('open themselves', None) if self.was_open[n] else ('too near to something there', at) if at else (OFF_GRID, None) for n, at in unfit.items()}
+            self.laid = [(n, x) for n, x in self.laid if n not in unfit]
+            self.held |= dict.fromkeys((self.give & lie) - {n for n, _ in self.laid} - set(self.held), (OFF_GRID, None))
+            self.give = {n for n, _ in self.laid}
+            self.gone |= self.loosen(self.give)
 
-    came = {x.id.value: x for x in (*before.values(), *begin) if x.id.value not in replaced}.values()
-    if begin:
-        begin = [x for x in begin if x.net.name in names]
-        cut = advice.lies_in({(k, n): v for (k, n), v in supplies.items() if n in costly}, begin)
-        anew = {n for n, mm in cut.items() if mm >= CUT_ANEW}
-        begun = as_laid(api, [x for x in begin if x.net.name not in anew], head := job()[0][:4000])
-        laid = laid + begun
-        told.append(f'FROM PLAN {a.start}: {len({n for n, _ in begun})} of {len(names)} nets begin as they lie there' + (f'; anew, as they cut what --spare names: {some(sorted(anew, key=lambda n: -cut[n]), 12)}' if anew else ''))
+        self.came = {x.id.value: x for x in (*self.before.values(), *self.begin) if x.id.value not in self.replaced}.values()
+        if self.begin:
+            self.begin = [x for x in self.begin if x.net.name in self.names]
+            cut = advice.lies_in({(k, n): v for (k, n), v in self.supplies.items() if n in self.costly}, self.begin)
+            anew = {n for n, mm in cut.items() if mm >= CUT_ANEW}
+            self.head = self.job()[0][:4000]
+            begun = as_laid(self.api, [x for x in self.begin if x.net.name not in anew], self.head)
+            self.laid = self.laid + begun
+            self.told.append(f'FROM PLAN {self.a.start}: {len({n for n, _ in begun})} of {len(self.names)} nets begin as they lie there' + (f'; anew, as they cut what --spare names: {some(sorted(anew, key=lambda n: -cut[n]), 12)}' if anew else ''))
 
-    came = [x for x in came if x.net.name in {n for n, _ in laid}] if head else []  # the nets that are `laid`, as they lie
+        self.came = [x for x in self.came if x.net.name in {n for n, _ in self.laid}] if self.head else []  # the nets that are `laid`, as they lie
 
-    # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
-    # tried again: the first round's copper is fixed then
-    stuck, rivals, spare, detours = {}, collections.defaultdict(set), [], {}
-    late, unasked = set(), 0  # nets whose turn did not come, and how many were not asked if they can do with fewer vias
+        # The filled zones lose something to the tracks: what that opens is laid in the next round. What the router found no way for is not
+        # tried again: the first round's copper is fixed then
+        self.stuck, self.rivals, self.detours = {}, collections.defaultdict(set), {}
+        self.late = set()  # nets whose turn did not come
 
-    def heed(result, numbers):
-        """Why lines stayed open, and where vias could be spared"""
-        nonlocal late, unasked
+        # Open nets with a zone that are not asked for: their pads still need a via, and new lines may close them in
+        self.room_for = set() if self.a.no_keep_room else {n for n in self.poured if self.was_open[n]} - self.names
+        self.nets = {n.name: n for n in self.api.get_nets()}
+
+        # Of nets with a zone that nobody asked for only what the new lines cut off is joined again: what was open before is told, not laid
+        by_net, zones_of = collections.defaultdict(dict), collections.defaultdict(list)
+        for x in (*self.api.get_pads(), *copper(self.api).values(), *self.api.get_zones()):
+            if x.net and x.net.name in self.poured - self.names - self.of_pairs and self.was_open[x.net.name]:
+                zones_of[x.net.name].append(x) if isinstance(x, Zone) else by_net[x.net.name].update({x.id.value: x})
+        self.were_apart = {n: off_the_zone(self.api, items, zones_of[n]) for n, items in by_net.items()}
+
+    def loosen(self, nets, within=None):
+        return free(self.api, nets, within) - self.stays
+
+    def heed(self, result, numbers):
+        """Why lines stayed open"""
         by_word = {n.replace(' ', '_'): n for n in numbers.values()}  # as they are in the router's text
-        late, unasked = {numbers[int(w[1])] for w in result if w[0] == 'open' and w[3] == 'no-time'}, sum(int(w[1]) for w in result if w[0] == 'unasked')
+        self.late = {numbers[int(w[1])] for w in result if w[0] == 'open' and w[3] == 'no-time'}
         for w in result:
             if w[0] == 'open' and w[3] != 'no-time':  # that is tried again in the next round
-                stuck.setdefault(numbers[int(w[1])], (w[3] == 'no-way', [(float(x), float(y)) for x, y in zip(w[4::2], w[5::2])]))
+                self.stuck.setdefault(numbers[int(w[1])], (w[3] == 'no-way', [(float(x), float(y)) for x, y in zip(w[4::2], w[5::2])]))
             elif w[0] == 'far':
-                detours[numbers[int(w[1])]] = f'{float(w[2]):.0f} mm with {w[3]} vias for {float(w[4]):.1f} mm'
+                self.detours[numbers[int(w[1])]] = f'{float(w[2]):.0f} mm with {w[3]} vias for {float(w[4]):.1f} mm'
             elif w[0] == 'clash':
-                rivals[by_word[w[3]]].update(by_word[x] for x in w[4:])
-            elif w[0] == 'vias' and int(w[3]) < int(w[2]):
-                spare.append((float(w[4]), numbers[int(w[1])], int(w[2]), int(w[3])))
+                self.rivals[by_word[w[3]]].update(by_word[x] for x in w[4:])
 
-    def back(nets=None, to=before):
-        """The copper as it was, of these nets or all; `to`: as `copper` told it"""
-        now = copper(api)
+    def back(self, nets=None, to=None):
+        """The copper as it was, of these nets or all; `to`: as `copper` told it, else as it was at first"""
+        to = self.before if to is None else to
+        now = copper(self.api)
         ours = lambda x: nets is None or x.net.name in nets
         changed = {i for i, x in now.items() if i in to and (x.net.name != to[i].net.name or as_it_lies(x) != as_it_lies(to[i]))}  # a via that was pushed keeps its id
-        api.remove_items([x for i, x in now.items() if i in changed or i not in to and ours(x)])
-        api.create_items([x for i, x in to.items() if i in changed or i not in now and ours(x)])
-        refill(api)
+        self.api.remove_items([x for i, x in now.items() if i in changed or i not in to and ours(x)])
+        self.api.create_items([x for i, x in to.items() if i in changed or i not in now and ours(x)])
+        refill(self.api)
 
-    # Open nets with a zone that are not asked for: their pads still need a via, and new lines may close them in
-    room_for = set() if a.no_keep_room else {n for n in poured if was_open[n]} - names
-    nets = {n.name: n for n in api.get_nets()}
-
-    # Of nets with a zone that nobody asked for only what the new lines cut off is joined again: what was open before is told, not laid
-    by_net, zones_of = collections.defaultdict(dict), collections.defaultdict(list)
-    for x in (*api.get_pads(), *copper(api).values(), *api.get_zones()):
-        if x.net and x.net.name in poured - names - of_pairs and was_open[x.net.name]:
-            zones_of[x.net.name].append(x) if isinstance(x, Zone) else by_net[x.net.name].update({x.id.value: x})
-    were_apart = {n: off_the_zone(api, items, zones_of[n]) for n, items in by_net.items()}
-    old = lambda e: any(x.item.value in were_apart.get(e.net.name, ()) for x in (e.start, e.end))
-
-    def cut_only(text, numbers):
+    def cut_only(self, text, numbers):
         """The router's text without the places of these"""
-        there = {str(i): {(round(x, 3), round(y, 3)) for places in were_apart[n].values() for x, y in places} for i, n in numbers.items() if n in were_apart}
+        there = {str(i): {(round(x, 3), round(y, 3)) for places in self.were_apart[n].values() for x, y in places} for i, n in numbers.items() if n in self.were_apart}
         return '\n'.join(line for line in text.split('\n') if not line.startswith('term ') or (w := line.split(None, 6))[1] not in there or (round(float(w[4]), 3), round(float(w[5]), 3)) not in there[w[1]])
 
-    def only_near(cells, text, numbers, but=()):
+    def only_near(self, cells, text, numbers, but=()):
         """The router's text without those pads of them that are elsewhere, or at the places `but`: each takes a search"""
-        ids = {str(i) for i, n in numbers.items() if n in room_for}
+        ids = {str(i) for i, n in numbers.items() if n in self.room_for}
         return '\n'.join(line for line in text.split('\n') if not line.startswith('term ') or (w := line.split(None, 6))[1] not in ids or
                          cell(*(at := (float(w[4]), float(w[5])))) in cells and (round(at[0], 3), round(at[1], 3)) not in but)
 
-    def with_vias(room, ends):
+    def with_vias(self, room, ends):
         """(tracks and vias, ends without): for each of these ends, (net, place, layers), a via to the largest piece of its zone on some layer with a
         straight track to it, where there is a free place. What is given to one is taken for the next"""
         room.read([around([at], WAY + AHEAD) for _, at, _ in ends])
@@ -842,10 +853,10 @@ def lay_open(c, a, d):
         for n, at, on in ends:
             big = lambda x: (x[1][2] - x[1][0]) * (x[1][3] - x[1][1])
             planes_ = sorted((max(pieces, key=big) for pieces in room.fills(n).values() if pieces), key=big, reverse=True)  # the largest piece on each layer: any of them will do
-            size = lambda k, layers: max(max(getattr(s, k).opt, getattr(s, k).min) for s in (rules.size(rules.group[n], x) for x in layers))
+            size = lambda k, layers: max(max(getattr(s, k).opt, getattr(s, k).min) for s in (self.rules.size(self.rules.group[n], x) for x in layers))
             for layer, plane in itertools.product(on, planes_):
                 v, t = Via(), Track()
-                v.net = t.net = nets[n]
+                v.net = t.net = self.nets[n]
                 v.diameter, v.drill_diameter, t.layer, t.width = size('via_diameter', room.copper), size('via_drill', room.copper), layer, size('track_width', [layer])
                 t.start = t.end = Vector2.from_xy(*(round(x * MM) for x in at))
                 if place := room.free(New(v, room.copper), at, WAY, New(t, room.copper), [plane[2]]):
@@ -858,16 +869,16 @@ def lay_open(c, a, d):
                 out.append((n, at, on))
         return made, out
 
-    def loose_ends(edges, on_pieces=False):
+    def loose_ends(self, edges, on_pieces=False):
         """[(net, place, layers)] of the ends of these open lines that are no zones. on_pieces: for one that is a cut off piece of a fill the pad on it, too"""
-        zones = {z.id.value: z for z in api.get_zones()}
-        ends = [(e.net.name, (x.position.x_nm / MM, x.position.y_nm / MM), tuple(y for y in x.layers if y in layers)) for e in edges for x in (e.start, e.end) if x.item.value not in zones]
+        zones = {z.id.value: z for z in self.api.get_zones()}
+        ends = [(e.net.name, (x.position.x_nm / MM, x.position.y_nm / MM), tuple(y for y in x.layers if y in self.layers)) for e in edges for x in (e.start, e.end) if x.item.value not in zones]
         outlines = functools.cache(lambda net: [(layer, line, abs(area(line))) for z in zones.values() if z.net and z.net.name == net for layer, ps in z.filled_polygons.items() for p in ps for line in [flat(p.proto.outline)]])
         for e in edges if on_pieces else ():
             for x in (e.start, e.end):
                 if x.item.value in zones:
                     at, found = (x.position.x_nm / MM, x.position.y_nm / MM), []
-                    for p in pads:
+                    for p in self.pads:
                         # the piece round a pad is the smallest whose outline has it: spokes leave the pad itself free
                         if p.net == e.net.name and (round_ := [(size, layer, line) for layer, line, size in outlines(p.net) if layer in on_layers(p.item) and inside(line, p.at)]):
                             size, layer, line = min(round_)
@@ -876,534 +887,483 @@ def lay_open(c, a, d):
                     ends += [end for _, end in sorted(found)[:1]]
         return list(dict.fromkeys(ends))
 
-    def in_doubt(near):
+    def in_doubt(self, near):
         """(where something open of them in these cells has no such place, where the router is not to look). A bent track may still join that, which
         the router tells. On a large board it can't tell in time of many: there only what had such a place on the board as it was is in doubt"""
-        ends = [x for x in loose_ends(ratsnest(api, sorted(room_for))) if cell(*x[1]) in near]
-        lost = with_vias(Room(api, [p.item for p in board.parts()]), ends)[1] if ends else []
-        never = with_vias(as_it_was, lost)[1] if lost and as_it_was else []
+        ends = [x for x in self.loose_ends(ratsnest(self.api, sorted(self.room_for))) if cell(*x[1]) in near]
+        lost = self.with_vias(Room(self.api, [p.item for p in self.board.parts()]), ends)[1] if ends else []
+        never = self.with_vias(self.as_it_was, lost)[1] if lost and self.as_it_was else []
         return [at for n, at, on in lost if (n, at, on) not in never], {(round(x, 3), round(y, 3)) for _, (x, y), _ in never}
 
-    def shut_in(places, never):
+    def shut_in(self, places, never):
         """How many of their lines find no way as the board is: those in doubt, laid with their neighbours, which need room too"""
         if not places:
             return 0
-        text, numbers, _ = job(nets=room_for)
-        return sum(int(w[2]) for w in search('shut', only_near(cells_round(places), text, numbers, never), min(20, max(5, a.seconds / 6)), 1, 'tidy=0', 'polish=0') if w[0] == 'open' and w[3] != 'no-time' and numbers[int(w[1])] in room_for)
+        text, numbers, _ = self.job(nets=self.room_for)
+        return sum(int(w[2]) for w in self.search('shut', self.only_near(cells_round(places), text, numbers, never), min(20, max(5, self.a.seconds / 6)), 1, 'tidy=0', 'polish=0') if w[0] == 'open' and w[3] != 'no-time' and numbers[int(w[1])] in self.room_for)
 
-    if gone and (pairs or groups or a.bundle):
-        api.remove_items([x for i, x in copper(api).items() if i in gone])
-        refill(api)
-        gone = set()
+    def bundled(self):
+        """Bundles first: they need room side by side, and nothing moves them afterwards"""
+        if self.gone and (self.pairs or self.groups or self.a.bundle):
+            self.api.remove_items([x for i, x in copper(self.api).items() if i in self.gone])
+            refill(self.api)
+            self.gone = set()
 
-    # Bundles first: they need room side by side, and nothing moves them afterwards
-    bundles = []  # (as asked, its lanes, {net: tracks}, layer, nets without a place)
-    for k, (what, group) in enumerate(bundle.groups(a.bundle, names, matching)):
-        if not (lanes := bundle.lanes(group, board.parts())):
-            raise Problem(f'--bundle {what}: no two of these nets go between the same two parts')
-        side = lambda p: rules.layers[0 if p.part.side == 'front' else -1]
-        found = []  # (lines laid, mm by what a layer costs), best first; layer, numbers
-        for on in rules.layers:
-            plain = layer_name(on)[:-3]
-            if plain in planes or any(on != side(p) and not p.item.padstack.drill.diameter.x for lane in lanes for p in (lane.a, lane.b)):
-                continue
-            text, numbers, _ = job(nets=group, on=on, window=bundle.around(lanes))
-            wide = max(s.track_width.opt or s.track_width.min for s in (rules.size(rules.group[lane.net], on) for lane in lanes)) / MM
-            text, joined = bundle.in_text(text, numbers, lanes, 2 * wide if a.gap is None else a.gap)
-            if len(lanes) - len(joined) < 2:
-                raise Problem(f'--bundle {what}: these lines are joined already; with --again they are laid anew')
-            tracks = [w for w in search(f'-bundle{k}{plain}', text, 10, 1, 'seconds=5', 'tidy=0', 'polish=0', 'gentle=1') if w[0] == 'track']
-            mm = sum(math.dist((float(w[4]), float(w[5])), (float(w[6]), float(w[7]))) for w in tracks) * costs.get(plain, (1, ''))[0]
-            found.append((-len({w[1] for w in tracks}), mm, len(found), on, numbers))
-        if not found:
-            raise Problem(f'--bundle {what}: its pads are on no one layer that takes tracks')
-        count, *_, on, numbers = min(found)
-        items = collections.defaultdict(list)
-        for x in lay(api, f'{d}/result-bundle{k}{layer_name(on)[:-3]}', numbers) if count < -1 else ():
-            items[x.net.name].append(x)
-        bundles.append((what, lanes, items, on, sorted(group - set(items))))
-    lying, bundled = copper(api), {n for _, _, items, *_ in bundles for n in items}
+        self.bundles = []  # (as asked, its lanes, {net: tracks}, layer, nets without a place)
+        for k, (what, group) in enumerate(bundle.groups(self.a.bundle, self.names, matching)):
+            if not (lanes := bundle.lanes(group, self.board.parts())):
+                raise Problem(f'--bundle {what}: no two of these nets go between the same two parts')
+            side = lambda p: self.rules.layers[0 if p.part.side == 'front' else -1]
+            found = []  # (lines laid, mm by what a layer costs), best first; layer, numbers
+            for on in self.rules.layers:
+                plain = layer_name(on)[:-3]
+                if plain in self.planes or any(on != side(p) and not p.item.padstack.drill.diameter.x for lane in lanes for p in (lane.a, lane.b)):
+                    continue
+                text, numbers, _ = self.job(nets=group, on=on, window=bundle.around(lanes))
+                wide = max(s.track_width.opt or s.track_width.min for s in (self.rules.size(self.rules.group[lane.net], on) for lane in lanes)) / MM
+                text, joined = bundle.in_text(text, numbers, lanes, 2 * wide if self.a.gap is None else self.a.gap)
+                if len(lanes) - len(joined) < 2:
+                    raise Problem(f'--bundle {what}: these lines are joined already; with --again they are laid anew')
+                tracks = [w for w in self.search(f'-bundle{k}{plain}', text, 10, 1, 'seconds=5', 'tidy=0', 'polish=0', 'gentle=1') if w[0] == 'track']
+                mm = sum(math.dist((float(w[4]), float(w[5])), (float(w[6]), float(w[7]))) for w in tracks) * self.costs.get(plain, (1, ''))[0]
+                found.append((-len({w[1] for w in tracks}), mm, len(found), on, numbers))
+            if not found:
+                raise Problem(f'--bundle {what}: its pads are on no one layer that takes tracks')
+            count, *_, on, numbers = min(found)
+            items = collections.defaultdict(list)
+            for x in lay(self.api, f'{self.d}/result-bundle{k}{layer_name(on)[:-3]}', numbers) if count < -1 else ():
+                items[x.net.name].append(x)
+            self.bundles.append((what, lanes, items, on, sorted(group - set(items))))
+        self.lying = copper(self.api)
 
-    # Those of one length first, while each can still go the short way: the longest is what all the others are drawn out to
-    off, tries, label_of = {}, collections.defaultdict(list), {p.id: f'pad {p}' for p in pads}
-    for k, (what, group, mm) in enumerate(groups):
-        best = None
-        for again in range(3):
-            for near in (False, True):  # so far apart, or if there is no room for that, as near as the rules allow
-                if todo := group & {e.net.name for e in ratsnest(api)}:
-                    text, numbers, _ = job(nets=todo, near=near)
-                    search(f'g{k}', text, a.seconds / 8, SEEDS if cells(step) <= SMALL else 1)
-                    lay(api, f'{d}/resultg{k}', numbers)
-            answer = match(api, sorted(group), mm, min(max(a.seconds, 20), 100))  # the client gives up after 120
-            wrong = {n: p for n, p in zip(sorted(group), answer.paths) if p.status not in (board_routing_pb2.LMS_WITHIN, board_routing_pb2.LMS_TUNED)}
-            now = copper(api)
-            beside_it = {n: [now[i.value].net.name if i.value in now else label_of.get(i.value) for i in p.obstacles] for n, p in wrong.items()}
-            tries[what].append(f'{len(group) - len(wrong)}')
-            if best is None or len(wrong) < len(best[0]):
-                best = wrong, [x for i, x in copper(api).items() if x.net.name in group and i not in before], beside_it
-            # Who has no room beside the meanders of the others is laid once more, away from these. Beside pads or the like it would go the same way
-            crowded = {n for n, p in wrong.items() if p.status == board_routing_pb2.LMS_NO_ROOM and group & set(beside_it[n])}
-            if not crowded or again == 2:
-                break
-            loose = loosen(crowded) - set(before)
-            api.remove_items([x for i, x in copper(api).items() if i in loose])
-            refill(api)
-        if len(wrong) > len(best[0]):  # back to the best try
-            api.remove_items([x for i, x in copper(api).items() if x.net.name in group and i not in before])
-            api.create_items(best[1])
-        off[what] = {n: p.message or board_routing_pb2.LengthMatchStatus.Name(p.status)[4:].lower().replace('_', ' ') + (f' Beside it: {some(list(dict.fromkeys(filter(None, best[2][n]))), 5)}' if any(best[2][n]) else '')
-                     for n, p in best[0].items()}
-        refill(api)
+    def matched(self):
+        """Those of one length, while each can still go the short way: the longest is what all the others are drawn out to"""
+        self.off, self.tries, label_of = {}, collections.defaultdict(list), {p.id: f'pad {p}' for p in self.pads}
+        for k, (what, group, mm) in enumerate(self.groups):
+            best = None
+            for again in range(3):
+                for near in (False, True):  # so far apart, or if there is no room for that, as near as the rules allow
+                    if todo := group & {e.net.name for e in ratsnest(self.api)}:
+                        text, numbers, _ = self.job(nets=todo, near=near)
+                        self.search(f'g{k}', text, self.a.seconds / 8, SEEDS if self.cells(self.step) <= SMALL else 1)
+                        lay(self.api, f'{self.d}/resultg{k}', numbers)
+                answer = match(self.api, sorted(group), mm, min(max(self.a.seconds, 20), 100))  # the client gives up after 120
+                wrong = {n: p for n, p in zip(sorted(group), answer.paths) if p.status not in (board_routing_pb2.LMS_WITHIN, board_routing_pb2.LMS_TUNED)}
+                now = copper(self.api)
+                beside_it = {n: [now[i.value].net.name if i.value in now else label_of.get(i.value) for i in p.obstacles] for n, p in wrong.items()}
+                self.tries[what].append(f'{len(group) - len(wrong)}')
+                if best is None or len(wrong) < len(best[0]):
+                    best = wrong, [x for i, x in copper(self.api).items() if x.net.name in group and i not in self.before], beside_it
+                # Who has no room beside the meanders of the others is laid once more, away from these. Beside pads or the like it would go the same way
+                crowded = {n for n, p in wrong.items() if p.status == board_routing_pb2.LMS_NO_ROOM and group & set(beside_it[n])}
+                if not crowded or again == 2:
+                    break
+                loose = self.loosen(crowded) - set(self.before)
+                self.api.remove_items([x for i, x in copper(self.api).items() if i in loose])
+                refill(self.api)
+            if len(wrong) > len(best[0]):  # back to the best try
+                self.api.remove_items([x for i, x in copper(self.api).items() if x.net.name in group and i not in self.before])
+                self.api.create_items(best[1])
+            self.off[what] = {n: p.message or board_routing_pb2.LengthMatchStatus.Name(p.status)[4:].lower().replace('_', ' ') + (f' Beside it: {some(list(dict.fromkeys(filter(None, best[2][n]))), 5)}' if any(best[2][n]) else '')
+                         for n, p in best[0].items()}
+            refill(self.api)
 
-    if pairs:
+    def coupled(self):
         def turn(gone, laid, k, soft):
             # A zone that a pair cuts is to be joined as well
-            cut_off = set(poured) & {e.net.name for e in ratsnest(api)}
-            text, numbers, _ = job(gone, names - of_groups | cut_off, laid=laid, soft=soft)
-            search(k, cut_only(text, numbers), a.seconds / 4, SEEDS if cells(step) <= SMALL else 1)
-            return f'{d}/result{k}', numbers
-        steps = []
-        *_, result = lay_all(api, pairs, turn, lambda: judged(board), bare_places(api, of_pairs), steps.append, seconds=a.seconds)
+            cut_off = set(self.poured) & {e.net.name for e in ratsnest(self.api)}
+            text, numbers, _ = self.job(gone, self.names - self.of_groups | cut_off, laid=laid, soft=soft)
+            self.search(k, self.cut_only(text, numbers), self.a.seconds / 4, SEEDS if self.cells(self.step) <= SMALL else 1)
+            return f'{self.d}/result{k}', numbers
+        self.steps = []
+        *_, result = lay_all(self.api, self.pairs, turn, lambda: judged(self.board), bare_places(self.api, self.of_pairs), self.steps.append, seconds=self.a.seconds)
         with open(result) as f:
-            heed([line.split() for line in f], job()[1])
-    searched = [0, 0]  # seconds: for the lines asked for; for the room of others' vias
-    freed = closed = paid = 0  # lines of `room_for`: with room after all, and shut in; lines of `names` that this leaves open
-    until = spent[0] + a.seconds  # so far all searches together may go but for that room: the first takes FIRST of it at most, each later one half of what is left
-    ended = collections.Counter()  # mm of single tracks in nets of pairs, for pads that both can't reach side by side
-    as_it_was = Room(api, [p.item for p in board.parts()]) if room_for and not pairs and not groups and cells(step) > SMALL else None
-    for k in range(1 if pairs else 0, 3):
-        now_open = collections.Counter(e.net.name for e in ratsnest(api))
-        begun = {x.net.name for i, x in copper(api).items() if i not in before} if pairs else set()
-        ends_of = {n for p in pairs if begun.issuperset(p) for n in p if now_open[n] and n not in stuck}
-        cut_off = {n for n in poured if now_open[n] > was_open[n]}
-        todo = ({n for n in names if now_open[n] and n not in stuck} | cut_off) - of_pairs | ends_of if k else names - of_groups | give
-        if not todo:
-            break
+            self.heed([line.split() for line in f], self.job()[1])
 
-        def once(k, aside=(), laid=laid):
-            share = a.seconds * (0.5 if aside else FIRST) if k in (0, 'free') else max(LEAST, min(a.seconds / 4, (until - spent[0]) / (1 if k == 'again' else 2)))
-            text, numbers, _ = job(gone, {*todo, *aside})
-            text = cut_only(text, numbers) if not aside else only_near(near, text, numbers) if sum(was_open[n] for n in aside) > MANY else text
-            text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
-            result = search(k, text, share, SEEDS if k in (0, 'free') and cells(step) <= SMALL else 1, *(['gentle=1'] if laid and give else []), *([] if a.far else [f'far={FAR}']), aside=aside)
-            return result, numbers, lay(api, f'{d}/result{k}', numbers, 'Route', gone), sum(int(w[2]) for w in result if w[0] == 'open')
-        t = time.time()
-        result, numbers, new, opened_ = once(k)
-        searched[0] += time.time() - t
-        t, before_it = time.time(), spent[0]
-        near = cells_round(p for t in (*new, *(x for _, _, items, *_ in bundles for ts in items.values() for x in ts)) for p in along(t)) if not k and room_for and not groups else ()
-        if near and (shut := shut_in(*(doubt := in_doubt(near)))):
-            back(to=lying)
-            if shut > (already := 0 if as_it_was else shut_in(*doubt)):  # once more, with them: they may cost the others some room, if more lines than that are joined for it
-                other = once('free', room_for, as_laid(api, new, job()[0][:4000]))  # from what lies: only round these pads something has to change
-                near |= cells_round(p for t in other[2] for p in along(t))
-                if (left := shut_in(*in_doubt(near))) + other[3] < shut + opened_:
-                    result, numbers, new, more_open = other
-                    freed, shut, paid = shut - left, left, more_open - opened_
-                else:
-                    back(to=lying)
-                    lay(api, f'{d}/result0', numbers, 'Route', gone)
-                closed = shut - already
-            else:
-                lay(api, f'{d}/result0', numbers, 'Route', gone)
-        searched[1] += time.time() - t
-        until += spent[0] - before_it
-        heed(result, numbers)
-        for x in new:
-            if x.net.name in ends_of and not isinstance(x, Via):
-                ended[x.net.name] += x.length() / MM
-        gone, laid = set(), []
+    def rounds(self):
+        """All the rest, and then what that has opened, two times at most"""
+        self.searched = [0, 0]  # seconds: for the lines asked for; for the room of others' vias
+        self.freed = self.closed = self.paid = 0  # lines of `room_for`: with room after all, and shut in; lines of `names` that this leaves open
+        self.until = self.spent + self.a.seconds  # so far all searches together may go but for that room: the first takes FIRST of it at most, each later one half of what is left
+        self.as_it_was = Room(self.api, [p.item for p in self.board.parts()]) if self.room_for and not self.pairs and not self.groups and self.cells(self.step) > SMALL else None
+        for k in range(1 if self.pairs else 0, 3):
+            now_open = collections.Counter(e.net.name for e in ratsnest(self.api))
+            begun = {x.net.name for i, x in copper(self.api).items() if i not in self.before} if self.pairs else set()
+            ends_of = {n for p in self.pairs if begun.issuperset(p) for n in p if now_open[n] and n not in self.stuck}
+            cut_off = {n for n in self.poured if now_open[n] > self.was_open[n]}
+            todo = ({n for n in self.names if now_open[n] and n not in self.stuck} | cut_off) - self.of_pairs | ends_of if k else self.names - self.of_groups | self.give
+            if not todo:
+                break
 
-    # What is open then goes to KiCad's own router, which pushes neighbours aside by a hair where ours looks for whole ways: it is another chance for the last lines
-    pushed, unpushed = [], 0
-    if not a.inside:
-        ours = names | give
-        mine = lambda: [e for e in ratsnest(api) if e.net.name in names and e.net.name not in poured and e.net.name not in of_pairs]
-        waiting = sorted(mine(), key=lambda e: e.length.value_nm)
-        if len(waiting) <= PUSHED:
-            progress.at('pushing for the last lines')
-            on = [x for x in layers if layer_name(x).removesuffix('.Cu') not in planes]
-            until_then = until - a.seconds / 8 * bool(give)  # what --may-move tears may need another search
-            for k, e in enumerate(waiting):
-                if (seconds := until_then - spent[0]) < 1:
-                    unpushed = len(waiting) - k
-                    break
-                state, t = copper(api), time.time()
-                done = pushed_through(api, e, on, max([w for n, w in widths if n == e.net.name], default=None), min(PUSH, seconds))
-                spent[0] += time.time() - t
-                if done:
-                    now = copper(api)
-                    if any(x.net.name not in ours for i, x in state.items() if i not in now or as_it_lies(x) != as_it_lies(now[i])):  # nobody else's copper is touched
-                        back(to=state)
+            self.entered = self.laid
+            t = time.time()
+            result, numbers, new, opened_ = self.once(k, todo, self.laid)
+            self.searched[0] += time.time() - t
+            t, before_it = time.time(), self.spent
+            near = cells_round(p for t in (*new, *(x for _, _, items, *_ in self.bundles for ts in items.values() for x in ts)) for p in along(t)) if not k and self.room_for and not self.groups else ()
+            if near and (shut := self.shut_in(*(doubt := self.in_doubt(near)))):
+                self.back(to=self.lying)
+                if shut > (already := 0 if self.as_it_was else self.shut_in(*doubt)):  # once more, with them: they may cost the others some room, if more lines than that are joined for it
+                    other = self.once('free', todo, as_laid(self.api, new, self.job()[0][:4000]), self.room_for, near)  # from what lies: only round these pads something has to change
+                    near |= cells_round(p for t in other[2] for p in along(t))
+                    if (left := self.shut_in(*self.in_doubt(near))) + other[3] < shut + opened_:
+                        result, numbers, new, more_open = other
+                        self.freed, shut, self.paid = shut - left, left, more_open - opened_
                     else:
-                        pushed.append(e.net.name)
-            if pushed:
-                refill(api)
-                told.append(f'by pushing others of this plan aside, where no way was free: {some(pushed)}')
+                        self.back(to=self.lying)
+                        lay(self.api, f'{self.d}/result0', numbers, 'Route', self.gone)
+                    self.closed = shut - already
+                else:
+                    lay(self.api, f'{self.d}/result0', numbers, 'Route', self.gone)
+            self.searched[1] += time.time() - t
+            self.until += self.spent - before_it
+            self.heed(result, numbers)
+            self.gone, self.laid = set(), []
 
-    # What was joined and is not any more goes back to where it was, and with it what is new and can't be there then: `cost` says for whom.
-    # Then what is open is tried once more in the room that this leaves
-    def torn(every=False):
+    def once(self, k, todo, laid, aside=(), near=()):
+        """One search for the nets `todo`, which begins with what is `laid`. Returns (the router's lines, its numbers, what is new, how many stay open).
+        aside: nets that take part, by their pads in the cells `near`, but get nothing"""
+        share = self.a.seconds * (0.5 if aside else FIRST) if k in (0, 'free') else max(LEAST, min(self.a.seconds / 4, (self.until - self.spent) / (1 if k == 'again' else 2)))
+        text, numbers, _ = self.job(self.gone, {*todo, *aside})
+        text = self.cut_only(text, numbers) if not aside else self.only_near(near, text, numbers) if sum(self.was_open[n] for n in aside) > MANY else text
+        text += ''.join(f'laid {i} {corners}\n' for net, corners in laid for i, n in numbers.items() if n == net)
+        result = self.search(k, text, share, SEEDS if k in (0, 'free') and self.cells(self.step) <= SMALL else 1, *(['gentle=1'] if laid and self.give else []), f'far={FAR}', aside=aside)
+        return result, numbers, lay(self.api, f'{self.d}/result{k}', numbers, 'Route', self.gone), sum(int(w[2]) for w in result if w[0] == 'open')
+
+    def push(self):
+        """What is open then goes to KiCad's own router, which pushes neighbours aside by a hair where ours looks for whole ways: it is another chance for the last lines"""
+        pushed = []
+        if not self.a.inside:
+            ours = self.names | self.give
+            mine = lambda: [e for e in ratsnest(self.api) if e.net.name in self.names and e.net.name not in self.poured and e.net.name not in self.of_pairs]
+            waiting = sorted(mine(), key=lambda e: e.length.value_nm)
+            if len(waiting) <= PUSHED:
+                progress.at('pushing for the last lines')
+                on = [x for x in self.layers if layer_name(x).removesuffix('.Cu') not in self.planes]
+                until_then = self.until - self.a.seconds / 8 * bool(self.give)  # what --may-move tears may need another search
+                for e in waiting:
+                    if (seconds := until_then - self.spent) < 1:
+                        break
+                    state, t = copper(self.api), time.time()
+                    done = pushed_through(self.api, e, on, max([w for n, w in self.widths if n == e.net.name], default=None), min(PUSH, seconds))
+                    self.spent += time.time() - t
+                    if done:
+                        now = copper(self.api)
+                        if any(x.net.name not in ours for i, x in state.items() if i not in now or as_it_lies(x) != as_it_lies(now[i])):  # nobody else's copper is touched
+                            self.back(to=state)
+                        else:
+                            pushed.append(e.net.name)
+                if pushed:
+                    refill(self.api)
+
+    def torn(self, every=False):
         """Open lines that were joined: [(net, edge)]. But for `every` without those of nets with a zone that nobody asked for: a pad that has lost its fill needs a
         via, which is a matter for the person, no reason to throw all away"""
         now, out = collections.Counter(), []
-        for e in sorted(ratsnest(api), key=lambda e: not old(e)):
+        for e in sorted(ratsnest(self.api), key=lambda e: not any(x.item.value in self.were_apart.get(e.net.name, ()) for x in (e.start, e.end))):  # those that were apart count first
             now[e.net.name] += 1
-            if now[e.net.name] > was_open[e.net.name] and (every or e.net.name not in poured or e.net.name in names | give):
+            if now[e.net.name] > self.was_open[e.net.name] and (every or e.net.name not in self.poured or e.net.name in self.names | self.give):
                 out.append((e.net.name, e))
         return out
 
-    def in_the_way(known):
+    def in_the_way(self, known):
         """[(net of what is new, the net that it costs something)], as the board is now"""
-        now, out = copper(api), []
+        now, out = copper(self.api), []
         for i, x in now.items():  # a loose track gets the net of what touches it
-            if i in before and x.net.name != before[i].net.name:
-                out.append((x.net.name, before[i].net.name))
-        for key, ms in judged(board).items():
+            if i in self.before and x.net.name != self.before[i].net.name:
+                out.append((x.net.name, self.before[i].net.name))
+        for key, ms in judged(self.board).items():
             if len(ms) > known[key]:
-                fresh, old = ({now[i].net.name for i in key[2] if i in now and (i in before) == there} for there in (False, True))
+                fresh, old = ({now[i].net.name for i in key[2] if i in now and (i in self.before) == there} for there in (False, True))
                 out += [(n, next(iter(old - {n}), n)) for n in fresh]
-        for net, e in torn():
-            if net in poured:  # a zone cut in two: by what is new and nearest
+        for net, e in self.torn():
+            if net in self.poured:  # a zone cut in two: by what is new and nearest
                 ends = [(p.position.x_nm / MM, p.position.y_nm / MM) for p in (e.start, e.end)]
-                near = [(min(math.dist(p, q) for p in along(x) for q in ends), x.net.name) for i, x in now.items() if i not in before and x.net.name != net]
+                near = [(min(math.dist(p, q) for p in along(x) for q in ends), x.net.name) for i, x in now.items() if i not in self.before and x.net.name != net]
                 out += [(n, net) for _, n in sorted(near)[:1]]
         return out
 
-    # A pad that lost its fill needs no more than a via to where its zone still is: the router did not see it, its grid is coarser than KiCad's filling
-    mended, was_torn = [], collections.Counter()
-    for _ in range(2):
-        if not (cut_off := [(n, e) for n, e in torn(True) if n in poured]):
-            break
-        was_torn = was_torn or collections.Counter(n for n, _ in cut_off)
-        made, _ = with_vias(Room(api, [p.item for p in board.parts()]), loose_ends([e for _, e in cut_off], True))
-        if not made:
-            break
-        mended += api.create_items(made)
-        refill(api)
-    if mended:
-        there = copper(api)
-        mended = [x for x in mended if x.id.value in there]
-        ended_so = was_torn - collections.Counter(n for n, _ in torn(True))
-        told.append(f'{sum(ended_so.values())} pads that lost their fill got a via of their own: {some(f"{n} ({k})" for n, k in ended_so.items())}' if ended_so else 'vias for pads that lost their fill did not help')
+    def mend(self):
+        """A pad that lost its fill needs no more than a via to where its zone still is: the router did not see it, its grid is coarser than KiCad's filling"""
+        mended, was_torn = [], collections.Counter()
+        for _ in range(2):
+            if not (cut_off := [(n, e) for n, e in self.torn(True) if n in self.poured]):
+                break
+            was_torn = was_torn or collections.Counter(n for n, _ in cut_off)
+            made, _ = self.with_vias(Room(self.api, [p.item for p in self.board.parts()]), self.loose_ends([e for _, e in cut_off], True))
+            if not made:
+                break
+            mended += self.api.create_items(made)
+            refill(self.api)
+        if mended:
+            there = copper(self.api)
+            mended = [x for x in mended if x.id.value in there]
+            ended_so = was_torn - collections.Counter(n for n, _ in self.torn(True))
+            self.told.append(f'{sum(ended_so.values())} pads that lost their fill got a via of their own: {some(f"{n} ({k})" for n, k in ended_so.items())}' if ended_so else 'vias for pads that lost their fill did not help')
 
-    kept, cost = set(), {}
-    with_twin = lambda nets: nets | {n for p in pairs if nets & set(p) for n in p}
-    if torn() and set(before) - set(copper(api)):
-        known = collections.Counter({key: len(ms) for key, ms in errors_before.items()}) | collections.Counter({key: len(ms) for key, ms in judged(board).items()})
-        lost = collections.Counter(n for n, _ in torn())
-        up = lambda: {before[i].net.name for i in set(before) - set(copper(api))}  # nets of which something was taken up
-        more = with_twin(up() & set(lost))
-        while more:
-            kept |= more
-            back(kept)
-            found = [(n, of) for n, of in in_the_way(known) if n not in kept]
-            for n, of in found:
-                cost.setdefault(n, of)
-            more = with_twin({n for n, _ in found} | {n for n, _ in torn()} & up()) - kept
-        if torn() or in_the_way(known):
-            kept = {x.net.name for i, x in copper(api).items() if i not in before} | up() | kept
-            back()
-        elif a.may_move and any(was_open[e.net.name] for e in ratsnest(api) if e.net.name in names):
-            state, stay = copper(api), kept - names
-            gone, laid = set(), as_laid(api, [x for x in copper(api).values() if x.net.name in (names | give) - stay], job()[0][:4000])
-            gone, todo = loosen({n for n, _ in laid}), names | {n for n, _ in laid}
-            stuck.clear()
-            detours.clear()
-            result, numbers, *_ = once('again')
-            if torn() or in_the_way(known):
-                back(to=state)
-            else:
-                heed(result, numbers)
-                still = {e.net.name for e in ratsnest(api)}
-                cost = {n: of for n, of in cost.items() if n in still}
-                kept -= {x.net.name for i, x in copper(api).items() if i not in before}
-        told.append(f'NO BETTER WAY, so left as they were: {some(sorted(kept & (names | of_pairs | give) - {n for n in names if was_open[n]}))}. The new way left lines open that are joined now: ' +
-                    some(f'{n} ({k})' for n, k in sorted(lost.items())))
-        ended = {n: mm for n, mm in ended.items() if n not in kept}
-    if give and names <= {e.net.name for e in ratsnest(api)} and len(ratsnest(api)) >= sum(was_open.values()):
-        back()
-        told.append('NOTHING GAINED, so nothing is moved')
+    def put_back(self):
+        """What was joined and is not any more goes back to where it was, and with it what is new and can't be there then: `cost` says for whom.
+        Then what is open is tried once more in the room that this leaves"""
+        self.kept, self.cost = set(), {}
+        with_twin = lambda nets: nets | {n for p in self.pairs if nets & set(p) for n in p}
+        if self.torn() and set(self.before) - set(copper(self.api)):
+            known = collections.Counter({key: len(ms) for key, ms in self.errors_before.items()}) | collections.Counter({key: len(ms) for key, ms in judged(self.board).items()})
+            lost = collections.Counter(n for n, _ in self.torn())
+            up = lambda: {self.before[i].net.name for i in set(self.before) - set(copper(self.api))}  # nets of which something was taken up
+            more = with_twin(up() & set(lost))
+            while more:
+                self.kept |= more
+                self.back(self.kept)
+                found = [(n, of) for n, of in self.in_the_way(known) if n not in self.kept]
+                for n, of in found:
+                    self.cost.setdefault(n, of)
+                more = with_twin({n for n, _ in found} | {n for n, _ in self.torn()} & up()) - self.kept
+            if self.torn() or self.in_the_way(known):
+                self.kept = {x.net.name for i, x in copper(self.api).items() if i not in self.before} | up() | self.kept
+                self.back()
+            elif self.a.may_move and any(self.was_open[e.net.name] for e in ratsnest(self.api) if e.net.name in self.names):
+                state, stay = copper(self.api), self.kept - self.names
+                lie = {n for n, _ in as_laid(self.api, [x for x in copper(self.api).values() if x.net.name in (self.names | self.give) - stay], self.job()[0][:4000])}
+                self.gone, todo = self.loosen(lie), self.names | lie
+                self.stuck.clear()
+                self.detours.clear()
+                result, numbers, *_ = self.once('again', todo, self.entered)
+                if self.torn() or self.in_the_way(known):
+                    self.back(to=state)
+                else:
+                    self.heed(result, numbers)
+                    still = {e.net.name for e in ratsnest(self.api)}
+                    self.cost = {n: of for n, of in self.cost.items() if n in still}
+                    self.kept -= {x.net.name for i, x in copper(self.api).items() if i not in self.before}
+            self.told.append(f'NO BETTER WAY, so left as they were: {some(sorted(self.kept & (self.names | self.of_pairs | self.give) - {n for n in self.names if self.was_open[n]}))}. The new way left lines open that are joined now: ' +
+                        some(f'{n} ({k})' for n, k in sorted(lost.items())))
+        if self.give and self.names <= {e.net.name for e in ratsnest(self.api)} and len(ratsnest(self.api)) >= sum(self.was_open.values()):
+            self.back()
+            self.told.append('NOTHING GAINED, so nothing is moved')
 
-    # In other nets the router joins what it takes for cut off from a zone. KiCad's filling is finer: what holds without that goes again
-    joins = collections.defaultdict(list)
-    for i, x in copper(api).items():
-        if i not in before and x.net.name not in names | of_pairs | give:
-            joins[x.net.name].append(x)
-    if joins:
-        with_them = collections.Counter(e.net.name for e in ratsnest(api))
-        api.remove_items([x for items in joins.values() for x in items])
-        refill(api)
-        without = collections.Counter(e.net.name for e in ratsnest(api))
-        joins = {n: sorted(in_pieces(items), key=len, reverse=True) for n, items in joins.items() if without[n] > with_them[n]}
-        if joins:
-            api.create_items([x for pieces in joins.values() for piece in pieces for x in piece])
-            many = max(map(len, joins.values()))
-            for k in range(min(TRIED, many) if many > 1 else 0):  # one piece of each net at a time
-                now, out = {alike(x): x for i, x in copper(api).items() if i not in before}, {n: pieces[k] for n, pieces in joins.items() if len(pieces) > k}
-                api.remove_items([now[alike(x)] for items in out.values() for x in items if alike(x) in now])
-                refill(api)
-                without = collections.Counter(e.net.name for e in ratsnest(api))
-                back_ = {n: items for n, items in out.items() if without[n] > with_them[n]}
-                api.create_items([x for items in back_.values() for x in items])
-                for n in out.keys() - back_.keys():
-                    joins[n][k] = []
-            refill(api)
-        joins = {n: [x for piece in pieces for x in piece] for n, pieces in joins.items()}
-    # Would what is open have a way if a bundle did not lie there?
-    barred = set()
-    if bundled and (left := {e.net.name for e in ratsnest(api)} & names - bundled):
-        text, numbers, _ = job({i for i, x in copper(api).items() if i not in before and x.net.name in bundled}, left)
-        barred = left - {numbers[int(w[1])] for w in search('-without', text, max(LEAST, min(a.seconds / 4, until - spent[0])), 1) if w[0] == 'open'}
-    # The router knows a line that lies a little beside its grid, as `lead_out` leaves it at a pad, only as lying on it. Whom it left alone stays as it was, to the nm
-    lies = lambda x: (alike(x), x.diameter if isinstance(x, Via) else x.width)
-    if came:
-        state = copper(api)
-        was, now = grid_steps(api, came, head), grid_steps(api, state.values(), head)
-        instead = {}  # {net: (what the router made of it, as it was)}
-        for n, there in was.items():
-            one, other = ([x for x in items if x.net.name == n] for items in (state.values(), came))
-            if there == now.get(n) and set(map(lies, one)) != set(map(lies, other)):
-                instead[n] = one, other
+    def spared_joins(self):
+        """In other nets the router joins what it takes for cut off from a zone. KiCad's filling is finer: what holds without that goes again"""
+        self.joins = collections.defaultdict(list)
+        for i, x in copper(self.api).items():
+            if i not in self.before and x.net.name not in self.names | self.of_pairs | self.give:
+                self.joins[x.net.name].append(x)
+        if self.joins:
+            with_them = collections.Counter(e.net.name for e in ratsnest(self.api))
+            self.api.remove_items([x for items in self.joins.values() for x in items])
+            refill(self.api)
+            without = collections.Counter(e.net.name for e in ratsnest(self.api))
+            self.joins = {n: sorted(in_pieces(items), key=len, reverse=True) for n, items in self.joins.items() if without[n] > with_them[n]}
+            if self.joins:
+                self.api.create_items([x for pieces in self.joins.values() for piece in pieces for x in piece])
+                many = max(map(len, self.joins.values()))
+                for k in range(min(TRIED, many) if many > 1 else 0):  # one piece of each net at a time
+                    now, out = {alike(x): x for i, x in copper(self.api).items() if i not in self.before}, {n: pieces[k] for n, pieces in self.joins.items() if len(pieces) > k}
+                    self.api.remove_items([now[alike(x)] for items in out.values() for x in items if alike(x) in now])
+                    refill(self.api)
+                    without = collections.Counter(e.net.name for e in ratsnest(self.api))
+                    back_ = {n: items for n, items in out.items() if without[n] > with_them[n]}
+                    self.api.create_items([x for items in back_.values() for x in items])
+                    for n in out.keys() - back_.keys():
+                        self.joins[n][k] = []
+                refill(self.api)
+            self.joins = {n: [x for piece in pieces for x in piece] for n, pieces in self.joins.items()}
 
-        def put(nets, k):
-            """These nets one way or the other"""
-            api.remove_items([x for x in copper(api).values() if x.net.name in nets])
-            api.create_items([x for n in nets for x in instead[n][k]])
-            refill(api)
-        if instead:
-            put(instead, 1)
-            of = {i: x.net.name for i, x in copper(api).items()}
-            # What is new was laid past the line on the grid, and may be too near to the real one
-            if near_ := {of[i] for key, ms in judged(board).items() if len(ms) > len(errors_before.get(key, ())) for i in key[2] if of.get(i) in instead}:
-                put(near_, 0)
-    from .exits import lead_out  # it needs this module
-    led = lead_out(board, [x for i, x in copper(api).items() if i not in before], same=of_groups)
-    told += led.in_short()
-    now = copper(api)
-    anew = {lies(x): x for i, x in now.items() if i not in before and not isinstance(x, Via)}
-    if as_before := {i: anew[lies(x)] for i, x in before.items() if i not in now and not isinstance(x, Via) and lies(x) in anew}:  # what came to lie where it was keeps its id
-        api.remove_items(list(as_before.values()))
-        api.create_items([before[i] for i in as_before])
-    after, errors_after = copper(api), judged(board) if as_before or led.errors is None else led.errors
-    api.save()
+    def left_alone(self):
+        """The router knows a line that lies a little beside its grid, as `lead_out` leaves it at a pad, only as lying on it. Whom it left alone stays as it was, to the nm"""
+        if self.came:
+            state = copper(self.api)
+            was, now = grid_steps(self.api, self.came, self.head), grid_steps(self.api, state.values(), self.head)
+            lies = lambda x: (alike(x), x.diameter if isinstance(x, Via) else x.width)
+            instead = {}  # {net: (what the router made of it, as it was)}
+            for n, there in was.items():
+                one, other = ([x for x in items if x.net.name == n] for items in (state.values(), self.came))
+                if there == now.get(n) and set(map(lies, one)) != set(map(lies, other)):
+                    instead[n] = one, other
 
-    names |= of_pairs
+            def put(nets, k):
+                """These nets one way or the other"""
+                self.api.remove_items([x for x in copper(self.api).values() if x.net.name in nets])
+                self.api.create_items([x for n in nets for x in instead[n][k]])
+                refill(self.api)
+            if instead:
+                put(instead, 1)
+                of = {i: x.net.name for i, x in copper(self.api).items()}
+                # What is new was laid past the line on the grid, and may be too near to the real one
+                if near_ := {of[i] for key, ms in judged(self.board).items() if len(ms) > len(self.errors_before.get(key, ())) for i in key[2] if of.get(i) in instead}:
+                    put(near_, 0)
 
-    # What came of it
-    same = {i for i, x in after.items() if i in before and as_it_lies(x) == as_it_lies(before[i])}  # what KiCad's router pushed aside keeps its id
-    new, removed = [x for i, x in after.items() if i not in same], [x for i, x in before.items() if i not in same]
-    tracks, vias = [x for x in new if not isinstance(x, Via)], [x for x in new if isinstance(x, Via)]
-    left = ratsnest(api)
-    still = collections.Counter(e.net.name for e in left)
-    wanted = sum(1 for e in edges if e.net.name in names)
-    lines_left = sum(still[n] for n in names)
-    straight = sum(e.length.value_nm for e in edges if e.net.name in names) / MM
-    spared = {n: of for n, of in cost.items() if n in names and still[n] and n not in of_pairs}
-    lines = [f'{len(names)} net{"s" * (len(names) > 1)}, ' + (f'{wanted} lines: {max(wanted - lines_left, 0)} laid, {lines_left} open' if wanted else f'laid again, {lines_left} open') +
-             f'. {sum(t.length() for t in tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
-    has_drops = lambda x: isinstance(x, Via) and x.proto.teardrop.mode == bt.PTM_ENABLED
-    if any(map(has_drops, before.values())) and (bare := sum(not has_drops(x) for x in vias)):
-        lines.append(f'{bare} of these vias have no teardrops, as others here do: last of all `kc teardrops` gives them some')
-    more_mm = sum(t.length() for t in tracks if t.net.name not in names) / MM
-    if more_mm > max(30, 0.2 * sum(t.length() for t in tracks if t.net.name in names) / MM):
-        lines.append(f'{more_mm:.0f} mm OF IT IN OTHER NETS, not asked for: the new tracks cut their zones, and this joins the pieces again: {some(sorted({t.net.name for t in tracks} - names))}. '
-                     'A layer less (--planes), or a --keep-off over these areas, spares them')
-    if in_bundles:
-        lines.append(f'laid as single lines of the bundle, though KiCad knows them as differential pairs: {some(sorted(in_bundles))}. --gap says how far apart; coupled as pairs: --pairs instead')
-    lines += [bundle.told(what, lanes, items, layer_name(on), aside) for what, lanes, items, on, aside in bundles]
-    if barred:
-        lines.append(f'open, but there would be a way if the bundle did not lie there: {some(sorted(barred))}. Lay them before it, or give it another --gap')
-    for lanes in bundle.alike(names - of_pairs - poured - {lane.net for _, lanes, *_ in bundles for lane in lanes}, board.parts()):
-        those = {lane.net for lane in lanes}
-        lacks, holes = sum(still[n] for n in those), sum(x.net.name in those for x in vias)
-        if lacks or holes:
-            lines.append(f'{len(lanes)} lines from {lanes[0].a.part.ref} to {lanes[0].b.part.ref} stand in the same order at both ends, ' + (f'{lacks} of them open' if lacks else f'with {holes} vias') +
-                         f': --bundle {shlex.quote(bundle.pattern(those, every, matching))} lays such a bus side by side on one layer, before the rest')
-    if spared:
-        lines.append(f'{len(spared)} of these nets stay open, as they would have cost others a line that is joined now: {some(sorted(set(spared.values())))}')
-    label = {p.id: str(p) for p in pads}
-    is_open = [e for e in left if e.net.name in names and e.net.name not in of_pairs]
-    if within:
-        ends_in = lambda e: all(within[0] <= p.position.x_nm / MM <= within[2] and within[1] <= p.position.y_nm / MM <= within[3] for p in (e.start, e.end))
-        if out := [e for e in is_open if not ends_in(e)]:
-            lines.append(f'{len(out)} of the open lines lead out of the area')
-        is_open = [e for e in is_open if ends_in(e)]
-    if narrow := sorted({e.net.name for e in is_open if e.net.name in dict(widths) and stuck.get(e.net.name, (False,))[0]}):
-        lines.append(f'laid as wide as asked, and no way at all for a line of {some(narrow)}: a smaller --width may get to its pads; `kc widen` then makes wider what has room')
-    for e in is_open[:FEW]:
-        lines.append('open: ' + reason(e, stuck.get(e.net.name), e.net.name in late, rivals[e.net.name], label, pads, after, {x.id.value for x in new}, cost.get(e.net.name, e.net.name if e.net.name in kept else ''), e.net.name in poured, detours.get(e.net.name)))
-    if len(is_open) > FEW:
-        lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
-    by_id = {p.id: p for p in pads}
-    on_net = collections.defaultdict(set)
-    for p in pads:
-        if p.net in names:
-            on_net[p.net].add(p.part.ref)
-    on_net = list(on_net.values())
-    lines += filter(None, (advice.hang_on([([p.part for x in (e.start, e.end) if (p := by_id.get(x.item.value))], e.length.value_nm / MM, None) for e in is_open], 'open lines', on_net),
-                           advice.hang_on(advice.long_ways(pads, after.values(), {t.net.name for t in tracks} - poured - of_groups - set(still)), 'lines that go a long way round', on_net)))
-    if is_open:
-        lines += advice.no_via_between(parts.values(), rules, {e.net.name for e in is_open})
-        ends = [(x.position.x_nm / MM, x.position.y_nm / MM) for e in is_open for x in (e.start, e.end)] + [p for e in is_open if e.net.name in stuck for p in stuck[e.net.name][1]]
-        near = {}
-        for i in loosen({x.net.name for x in before.values()} - names - poured - of_pairs - give - {''}) & set(after):
-            line = line_of(after[i])
-            far = min(distance(p, line[0], line[-1]) for p in ends)
-            if far < NEAR:
-                near[after[i].net.name] = min(far, near.get(after[i].net.name, NEAR))
-        if near:
-            lines.append(f'within {NEAR} mm of where these begin, end or got stuck lie, neither locked nor of this plan: --may-move {shlex.join(sorted(near, key=near.get)[:15])}')
-    if words := steering.said(d):
-        lines.append(f'STEERED while it searched: {"; ".join(words)}')
-    if a.keep_off and is_open and (inside_ := [e for e in is_open if any(b[0] <= p.position.x_nm / MM <= b[2] and b[1] <= p.position.y_nm / MM <= b[3] for b in (box_of(x.partition(':')[0]) for x in a.keep_off) for p in (e.start, e.end))]):
-        lines.append(f'{len(inside_)} of the open lines end in a --keep-off')
-    if hurried := {n: still[n] for n in late & names if still[n] and n not in stuck}:
-        lines.append(f'NOT LOOKED FOR to the end, as the time was up: {sum(hurried.values())} open lines in {some(sorted(hurried))}. Give more --seconds than {a.seconds}, or fewer nets at once')
-    if unpushed and is_open:
-        lines.append(f'{unpushed} of the open lines were not tried with KiCad\'s own router, which pushes others aside, as the time was up: --from this plan, or more --seconds')
-    if more := {n: still[n] - was_open[n] for n in still if n not in names and still[n] > was_open[n]}:
-        of_place = {p.at: str(p) for p in pads}
-        at_ = [f'{n}: {of_place.get(at, f"{at[0]:.2f},{at[1]:.2f}")}' for n, at, _ in loose_ends([e for n, e in torn(True) if n in more], True)]
-        lines.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(more.items())) + f'. They are {some(at_, 12)}. A via beside each to where the zone still is mends that; `--apply N --anyway` puts the plan on the board as it is')
-    if joins:
-        lines.append('also new, where the tracks cut zones apart: ' + some(f'{n} ({len(items)} tracks and vias)' for n, items in sorted(joins.items())) +
-                     (f'. What was open of them before is not laid: {some(f"{n} ({was_open[n]})" for n in sorted(joins) if was_open[n])}' if any(was_open[n] for n in joins) else ''))
-    if searched[1] >= 3:
-        lines.append(f'{searched[0]:.0f} s to lay these lines, {searched[1]:.0f} s more to see that pads of {some(sorted(room_for))} keep room for their vias: --no-keep-room leaves that out')
-    if freed > 0:
-        lines.append(f'laid so that {freed} lines of {some(sorted(room_for))}, still open, keep room for their vias, which the shortest way would have closed in: lay them next' + (f'. FOR THAT {paid} more of the lines asked for stay open' if paid > 0 else ''))
-    if closed > 0:
-        lines.append(f'CLOSES IN {closed} lines of {some(sorted(room_for))}, still open: no way for them was found with these nets laid. Lay them first, or all together')
-    lines += told
-    if groups:
-        length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_groups))}
-    for what, group, mm in groups:
-        off[what] |= dict.fromkeys(group & kept - set(off[what]), '')
-        there = [length[n] for n in group if n not in off[what]]
-        lines.append(f'{what}: {len(there)} of {len(group)} nets of one length within {mm:g} mm' + (f', {min(there):.2f} to {max(there):.2f} mm' if there else '') + (f' (tries: {", ".join(tries[what])})' if off[what] else ''))
-        lines += [f'  NOT MATCHED: {short(n)}, {length[n]:.2f} mm: {"as it was, no better way" if n in kept else why}' for n, why in off[what].items()]
-    if pairs:
-        apart_ = [p for p in pairs if still[p[0]] or still[p[1]] or p[0] in kept]
-        length = {n.net.name: n.total.value_nm / MM for n in net_lengths(api, sorted(of_pairs))}
-        lines.append(f'{len(pairs) - len(apart_)} of {len(pairs)} differential pairs laid, the most skew first: ' + some([f'{p[0]} {length[p[0]]:.1f} mm, skew {length[p[0]] - length[p[1]]:+.2f}' for p in sorted(pairs, key=lambda p: -abs(length[p[0]] - length[p[1]])) if p not in apart_], 8))
-        if apart_:
-            lines.append(f'NO WAY FOUND for the pairs {some([p[0] for p in apart_])}, though what was in their way was laid elsewhere where it could be. ' +
-                         ('Move a part, or let other nets be laid anew with them' if a.again else
-                          'If older tracks are named below, it may help to lay these nets anew together with the pair (--again); else move a part'))
-            # Side by side it can't even leave its pads then
-            classes_, tight = api.get_netclass_for_nets([nets[n] for p in apart_ for n in p]), []
-            for one, other in apart_:
-                if (of := classes_.get(one)) and (needs := ((of.diff_pair_track_width or 0) + (of.diff_pair_gap or 0)) / MM):
-                    at, pitch = min(((str(p), math.dist(p.at, q.at)) for p in pads for q in p.part.pads if p.net == one and q.net == other), key=lambda x: x[1], default=('', math.inf))
-                    if pitch < needs - 0.005:
-                        tight.append(f'{short(one)} at {at}: {pitch:.2f} mm from pad to pad, {needs:.2f} from track to track')
-            if tight:
-                lines.append(f'WIDER than the pitch of the pads it starts from: {some(tight)}. A rule area at the part with a smaller gap or width, or other sizes for the pair, would let it out')
-        if ended:
-            lines.append('single tracks to pads that the pair does not reach side by side: ' + some(f'{n} {mm:.1f} mm' for n, mm in sorted(ended.items())))
-        if lines_left or apart_:
-            lines += ['what was tried with the pairs, step by step:', *(f'  {s.strip()}' for s in steps[-FEW:])]
-    if removed:
-        old = sum(x.length() for x in removed if not isinstance(x, Via)) / MM, sum(isinstance(x, Via) for x in removed)
-        lines.append(f'takes up {sum(not isinstance(x, Via) for x in removed)} tracks, {old[0]:.0f} mm, and {old[1]} vias that are there, of {some(sorted({x.net.name for x in removed}))}')
-        planned = set()
-        for f in glob.glob(f'{glob.escape(os.path.dirname(d))}/*/plan.json'):
-            with open(f) as g:
-                planned |= set(json.load(g)['new'])
-        if by_hand := [x for x in removed if x.id.value not in planned]:
-            lines.append(f'{sum(x.length() for x in by_hand if not isinstance(x, Via)) / MM:.0f} mm and {sum(isinstance(x, Via) for x in by_hand)} vias of that no plan of the last day has laid: a hand has, or an older plan. '
-                         '--leave NET or --leave X1,Y1,X2,Y2 spares what is to stay')
-        if not wanted and (more := [f'{x - y:.0f} {what}' for x, y, what in ((sum(t.length() for t in tracks) / MM, old[0], 'mm'), (len(vias), old[1], 'vias')) if x - y >= 1]):
-            lines.append(f'MORE THAN WAS THERE: {" and ".join(more)}. Joins no more than that did, so apply it only if it is better in another way')
-    if moved := sorted({x.net.name for x in removed} & give):
-        lines.append(f'moved to make room: {some(moved)}')
-    for why, cure in STAYS.items():
-        if those := {n: at for n, (reason_, at) in sorted(held.items()) if reason_ == why}:
-            lines.append(f'could not be moved, {why.format(step=step)}: {some([n + (f" ({at[0]:.4g},{at[1]:.4g})" if at else "") for n, at in those.items()], 8)}. {cure}')
-    zones = [z for z in api.get_zones() if z.proto.type == bt.ZT_COPPER and z.net and z.net.name]
-    for n in sorted(names & poured):
-        own = [x for x in new if x.net.name == n]
-        unreached = [str(p) for p in pads if p.net == n and not any(z.net.name == n and set(z.layers) & on_layers(p.item) and in_zone(p.at, z) for z in zones)]
-        lines.append((f'{n} has a zone, which joins its pads' if not unreached else f'{n} has a zone, which does not reach {some(unreached, 8)} (outside it, or on another layer)') +
-                      ': ' + (f'{sum(isinstance(x, Via) for x in own)} vias and {sum(not isinstance(x, Via) for x in own)} tracks' + (' to it' if not unreached else '')
-                              if own else 'nothing to add'))
-    if own := [x for x in vias if x.net.name not in poured]:
-        lines.append(f'{len(own)} vias in nets without a zone; ' + ('with the other lines as they lie, fewer would do in ' + some(
-            [f'{n} ({least} for {has}, {more:.0f} mm more)' for more, n, has, least in sorted(spare)], 8) if spare else 'no net can do with fewer as the other lines lie') + f'. {unasked} nets were not asked, the time was up' * bool(unasked))
-    if hopping := advice.hops(new, after.values(), names - poured):
-        lines.append('WIDE LINES THAT HOP over thin ones: ' + some([f'{n} ({w:g} mm): {k} vias in a row from {a[0]:.1f},{a[1]:.1f} to {b[0]:.1f},{b[1]:.1f}, {mm:.0f} mm of track' for n, w, k, a, b, mm in hopping], 6) +
-                     '. Lay such a line first and alone, or by hand, and the thin ones after it; or a higher --cost via')
-    if small := [New(v, layers) for v in vias if (v.diameter - v.drill_diameter) / MM / 2 < PASTE]:  # the copper of the others keeps their hole off
-        room = Room(api, [p.item for p in board.parts()])
-        if near := [f'{v.net} at {v.line[0][0]:g},{v.line[0][1]:g} ({found[0][0]:.2g} mm from {found[0][1]})' for v in small if (found := room.beside_paste(v))]:
-            lines.append(f'{len(near)} of {len(vias)} vias have their hole nearer than {PASTE} mm to a pad, whose solder paste runs into it; no better place was found: {some(near, 6)}')
-    by_layer = collections.Counter()
-    for t in tracks:
-        by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
-    if tracks:
-        lines.append('by layer: ' + ', '.join(f'{x}.Cu {by_layer[x]:.0f} mm' for x in costs if by_layer[x]))
-    asked_, thin = dict(widths), collections.defaultdict(list)
-    for t in tracks:
-        if t.width / MM < asked_.get(t.net.name, 0) - 0.0005:
-            thin[t.net.name].append(t)
-    if thin:
-        lines.append('NARROWER than --width, near pads that such a track does not reach: ' + some(
-            [f'{n} {"/".join(f"{w:g}" for w in sorted({t.width / MM for t in ts}))} mm for {sum(t.length() for t in ts) / MM:.1f} of {sum(t.length() for t in tracks if t.net.name == n) / MM:.1f} mm'
-             for n, ts in sorted(thin.items())], 8))
-    if of_power:
-        lines.append(f'no tracks on {", ".join(f"{x}.Cu ({why})" for x, why in of_power.items())}: ' + (f'LEFT ALONE, THOUGH {lines_left} LINE{"S STAY" if lines_left > 1 else " STAYS"} OPEN. ' if lines_left else '') +
-                     f'--cost {next(reversed(of_power))}.Cu=3 opens one to tracks, which cut it; --planes none opens all')
-    if dear:
-        lines.append('tracks avoid ' + ', '.join(f'{x}.Cu ({why})' for x, why in dear.items()) + f': {sum(by_layer[x] for x in dear):.0f} mm went there all the same')
-    lines += advice.cuts(supplies, tracks, costly, SPARED) + current.too_thin(loaded, tracks, poured)
-    if loaded and new:
-        api.save_as(f'{d}/after.kicad_pcb')
-        lines.append(f'whether what carries current still holds: kp power -p {shlex.quote(a.power.removesuffix(".power.toml"))}.kicad_pro --board {d}/after.kicad_pcb')
-    lines += advice.slots(whole_planes, advice.fills(api, own_planes[0]), tracks)
-    thin_between = {k: mm for k, mm in laminates(api).items() if mm <= THIN}
-    if over := [x for x in upon(tracks, after.values(), thin_between, poured) if x[0] >= LONG_OVER]:
-        lines.append(f'{len(over)} pairs of lines run over one another on neighbouring copper layers, with nothing but laminate between, for {LONG_OVER} mm and more: ' +
-                     some([f'{short(a)} on {layer_name(k)} {mm:.1f} mm over {short(b)} on {layer_name(m)} ({h:.2g} mm between)' for mm, a, k, b, m, h in over], 6) +
-                     '. They couple there; clocks and fast lines should cross others instead: --prefer gives each layer its direction')
-    for both, one, other, mm in apart:
-        if near := beside(tracks, after.values(), one, other, mm):
-            lines.append(f'nearer than {mm:g} mm, asked for {both}: ' + some(f'{x} and {y} for {length:.1f} mm' for length, x, y in near))
-    forbidden = collections.defaultdict(list)
-    for what in 'tracks', 'vias':
-        for n in sorted(names):
-            if on := [layer_name(x) for x in layers if getattr(rules.size(rules.group[n], x), f'no_{what}')]:
-                forbidden[f'no {what}' + (f' on {", ".join(on)}' if what == 'tracks' else '')].append(n)
-    lines += [f'a rule allows {what} in: {some(nets, 8)}' for what, nets in forbidden.items()]
-    if rules.everywhere:
-        lines.append(f'rules that hold in some places only and were kept to everywhere: {some(sorted(set(rules.everywhere)))}')
-    if rules.unheeded:
-        lines.append(f'rules that the router does not go by, only the rule check does: {some(sorted(set(rules.unheeded)))}')
-    fresh = [m for key, ms in errors_after.items() for m in ms[len(errors_before.get(key, ())):]]
-    errors = sum(m.severity == RuleSeverity.RS_ERROR for m in fresh)
-    lines.append(f'DRC, zones filled anew: {errors} errors and {len(fresh) - errors} warnings that were not there before')
-    if fresh:
-        lines += ['  ' + x for x in violations(board, fresh)[0]]
-    if errors:
-        lines[0] += f', {errors} ERRORS OF ITS OWN'
-        at = [(m.position.x_nm / 1e6, m.position.y_nm / 1e6) for m in fresh if m.severity == RuleSeverity.RS_ERROR]
-        begun_so = '' if a.pairs or a.match or a.bundle or a.swap or a.inside else f' --from {os.path.basename(d)}'
-        lines.append(f'NOT TO BE APPLIED with these errors: this command again with{begun_so} --keep-off {" ".join(dict.fromkeys(f"{x - AT:.2f},{y - AT:.2f},{x + AT:.2f},{y + AT:.2f}" for x, y in at[:6]))} lays what is there elsewhere' + ', or a smaller --width' * bool(widths))
-    if groups:
-        lines.append('on the open board the meanders will be plain tracks, not tuning patterns that KiCad can change')
-    # What `--apply` needs: the items as KiCad gave them, and what was open and wrong before and after
-    edits = editor_commands_pb2.ApplyEdits(as_read=[api.as_read(removed), api.as_read(new)]).SerializeToString()
-    swapped = dict(part=exchange.part.ref, nets=exchange.nets_at, moves={parts[r].item.id.value: (r, *at) for r, at in moved_to.items()}) if exchange else None
-    if exchange:
-        was = {p.number: p.net for p in exchange.pads}
-        with open(f'{d}/swap.csv', 'w') as f:
-            f.write('pad,net,was\n' + ''.join(f'{k},{n},{was[k]}\n' for k, n in sorted(exchange.nets_at.items(), key=lambda i: natural(i[0]))))
-        lines.append(f'The list as a table: {d}/swap.csv. Nothing in the schematic is changed: give these pads of {exchange.part.ref} these nets there, then `kc sync`. '
-                     'Only then does --apply take this plan')
-    return lines, dict(edits=edits, swap=swapped, seconds=min(FILLED), names=sorted(names), nets={n: (was_open[n], still[n]) for n in sorted({*names, *was_open, *still})},
-                       wrong=[wrong_in(errors_before), wrong_in(errors_after)], picture=picture(c, new, left, names, box, f'{d}/plan'),
-                       errors=errors, open=lines_left, searched=spent[0], new=[x.id.value for x in new], removed=[x.id.value for x in removed],
-                       changed=[i for i in after if i in before and i not in same])
+    def finish(self):
+        """Tracks lead out over the ends of their pads, and what came to lie where it was keeps its id. Then KiCad has the last word"""
+        from .exits import lead_out  # it needs this module
+        lines, errors = lead_out(self.board, [x for i, x in copper(self.api).items() if i not in self.before], same=self.of_groups)
+        self.told += lines
+        now = copper(self.api)
+        lies = lambda x: (alike(x), x.width)
+        anew = {lies(x): x for i, x in now.items() if i not in self.before and not isinstance(x, Via)}
+        if as_before := {i: anew[lies(x)] for i, x in self.before.items() if i not in now and not isinstance(x, Via) and lies(x) in anew}:
+            self.api.remove_items(list(as_before.values()))
+            self.api.create_items([self.before[i] for i in as_before])
+        self.after, self.errors_after = copper(self.api), judged(self.board) if as_before or errors is None else errors
+        self.api.save()
+        self.names |= self.of_pairs
+
+    def tell(self):
+        """(the lines to tell, what is to be kept)"""
+        same = {i for i, x in self.after.items() if i in self.before and as_it_lies(x) == as_it_lies(self.before[i])}  # what KiCad's router pushed aside keeps its id
+        self.new, self.removed = [x for i, x in self.after.items() if i not in same], [x for i, x in self.before.items() if i not in same]
+        self.tracks, vias = [x for x in self.new if not isinstance(x, Via)], [x for x in self.new if isinstance(x, Via)]
+        self.left = ratsnest(self.api)
+        self.still = collections.Counter(e.net.name for e in self.left)
+        wanted = sum(1 for e in self.edges if e.net.name in self.names)
+        self.lines_left = sum(self.still[n] for n in self.names)
+        straight = sum(e.length.value_nm for e in self.edges if e.net.name in self.names) / MM
+        lines = [f'{len(self.names)} net{"s" * (len(self.names) > 1)}, ' + (f'{wanted} lines: {max(wanted - self.lines_left, 0)} laid, {self.lines_left} open' if wanted else f'laid again, {self.lines_left} open') +
+                 f'. {sum(t.length() for t in self.tracks) / MM:.0f} mm' + (f' (straight {straight:.0f})' if wanted else '') + f', {len(vias)} vias']
+        lines += [bundle.told(what, lanes, items, layer_name(on), aside) for what, lanes, items, on, aside in self.bundles]
+        lines += [*self.of_open(), *self.told, *self.of_lengths(), *self.of_copper()]
+        fresh = [m for key, ms in self.errors_after.items() for m in ms[len(self.errors_before.get(key, ())):]]
+        errors = sum(m.severity == RuleSeverity.RS_ERROR for m in fresh)
+        lines.append(f'DRC, zones filled anew: {errors} errors and {len(fresh) - errors} warnings that were not there before')
+        if fresh:
+            lines += ['  ' + x for x in violations(self.board, fresh)[0]]
+        if errors:
+            lines[0] += f', {errors} ERRORS OF ITS OWN'
+            at = [(m.position.x_nm / 1e6, m.position.y_nm / 1e6) for m in fresh if m.severity == RuleSeverity.RS_ERROR]
+            begun_so = '' if self.a.pairs or self.a.match or self.a.bundle or self.a.swap or self.a.inside else f' --from {os.path.basename(self.d)}'
+            lines.append(f'NOT TO BE APPLIED with these errors: this command again with{begun_so} --keep-off {" ".join(dict.fromkeys(f"{x - AT:.2f},{y - AT:.2f},{x + AT:.2f},{y + AT:.2f}" for x, y in at[:6]))} lays what is there elsewhere' + ', or a smaller --width' * bool(self.widths))
+        # What `--apply` needs: the items as KiCad gave them, and what was open and wrong before and after
+        edits = editor_commands_pb2.ApplyEdits(as_read=[self.api.as_read(self.removed), self.api.as_read(self.new)]).SerializeToString()
+        swapped = dict(part=self.exchange.part.ref, nets=self.exchange.nets_at) if self.exchange else None
+        if self.exchange:
+            was = {p.number: p.net for p in self.exchange.pads}
+            with open(f'{self.d}/swap.csv', 'w') as f:
+                f.write('pad,net,was\n' + ''.join(f'{k},{n},{was[k]}\n' for k, n in sorted(self.exchange.nets_at.items(), key=lambda i: natural(i[0]))))
+            lines.append(f'The list as a table: {self.d}/swap.csv. Nothing in the schematic is changed: give these pads of {self.exchange.part.ref} these nets there, then `kc sync`. '
+                         'Only then does --apply take this plan')
+        return lines, dict(edits=edits, swap=swapped, seconds=min(FILLED), names=sorted(self.names), nets={n: (self.was_open[n], self.still[n]) for n in sorted({*self.names, *self.was_open, *self.still})},
+                           wrong=[wrong_in(self.errors_before), wrong_in(self.errors_after)], picture=picture(self.c, self.new, self.left, self.names, self.box, f'{self.d}/plan'),
+                           errors=errors, open=self.lines_left, searched=self.spent, new=[x.id.value for x in self.new], removed=[x.id.value for x in self.removed],
+                           changed=[i for i in self.after if i in self.before and i not in same])
+
+    def of_open(self):
+        """Lines about what is open and why, and what was opened in other nets"""
+        lines = []
+        label = {p.id: str(p) for p in self.pads}
+        is_open = [e for e in self.left if e.net.name in self.names and e.net.name not in self.of_pairs]
+        if self.within:
+            ends_in = lambda e: all(self.within[0] <= p.position.x_nm / MM <= self.within[2] and self.within[1] <= p.position.y_nm / MM <= self.within[3] for p in (e.start, e.end))
+            if out := [e for e in is_open if not ends_in(e)]:
+                lines.append(f'{len(out)} of the open lines lead out of the area')
+            is_open = [e for e in is_open if ends_in(e)]
+        for e in is_open[:FEW]:
+            lines.append('open: ' + reason(e, self.stuck.get(e.net.name), e.net.name in self.late, self.rivals[e.net.name], label, self.pads, self.after, {x.id.value for x in self.new}, self.cost.get(e.net.name, e.net.name if e.net.name in self.kept else ''), e.net.name in self.poured, self.detours.get(e.net.name)))
+        if len(is_open) > FEW:
+            lines.append(f'open: {len(is_open) - FEW} more, in {some(sorted({e.net.name for e in is_open[FEW:]}))}')
+        if is_open:
+            lines += advice.no_via_between(self.parts.values(), self.rules, {e.net.name for e in is_open})
+            ends = [(x.position.x_nm / MM, x.position.y_nm / MM) for e in is_open for x in (e.start, e.end)] + [p for e in is_open if e.net.name in self.stuck for p in self.stuck[e.net.name][1]]
+            near = {}
+            for i in self.loosen({x.net.name for x in self.before.values()} - self.names - self.poured - self.of_pairs - self.give - {''}) & set(self.after):
+                line = line_of(self.after[i])
+                far = min(distance(p, line[0], line[-1]) for p in ends)
+                if far < NEAR:
+                    near[self.after[i].net.name] = min(far, near.get(self.after[i].net.name, NEAR))
+            if near:
+                lines.append(f'within {NEAR} mm of where these begin, end or got stuck lie, neither locked nor of this plan: --may-move {shlex.join(sorted(near, key=near.get)[:15])}')
+        if words := steering.said(self.d):
+            lines.append(f'STEERED while it searched: {"; ".join(words)}')
+        if self.a.keep_off and is_open and (inside_ := [e for e in is_open if any(b[0] <= p.position.x_nm / MM <= b[2] and b[1] <= p.position.y_nm / MM <= b[3] for b in (box_of(x.partition(':')[0]) for x in self.a.keep_off) for p in (e.start, e.end))]):
+            lines.append(f'{len(inside_)} of the open lines end in a --keep-off')
+        if hurried := {n: self.still[n] for n in self.late & self.names if self.still[n] and n not in self.stuck}:
+            lines.append(f'NOT LOOKED FOR to the end, as the time was up: {sum(hurried.values())} open lines in {some(sorted(hurried))}. Give more --seconds than {self.a.seconds}, or fewer nets at once')
+        if more := {n: self.still[n] - self.was_open[n] for n in self.still if n not in self.names and self.still[n] > self.was_open[n]}:
+            of_place = {p.at: str(p) for p in self.pads}
+            at_ = [f'{n}: {of_place.get(at, f"{at[0]:.2f},{at[1]:.2f}")}' for n, at, _ in self.loose_ends([e for n, e in self.torn(True) if n in more], True)]
+            lines.append('WORSE, new open lines in: ' + some(f'{n} ({k})' for n, k in sorted(more.items())) + f'. They are {some(at_, 12)}. A via beside each to where the zone still is mends that; `--apply N --anyway` puts the plan on the board as it is')
+        if self.joins:
+            lines.append('also new, where the tracks cut zones apart: ' + some(f'{n} ({len(items)} tracks and vias)' for n, items in sorted(self.joins.items())) +
+                         (f'. What was open of them before is not laid: {some(f"{n} ({self.was_open[n]})" for n in sorted(self.joins) if self.was_open[n])}' if any(self.was_open[n] for n in self.joins) else ''))
+        if self.searched[1] >= 3:
+            lines.append(f'{self.searched[0]:.0f} s to lay these lines, {self.searched[1]:.0f} s more to see that pads of {some(sorted(self.room_for))} keep room for their vias: --no-keep-room leaves that out')
+        if self.freed > 0:
+            lines.append(f'laid so that {self.freed} lines of {some(sorted(self.room_for))}, still open, keep room for their vias, which the shortest way would have closed in: lay them next' + (f'. FOR THAT {self.paid} more of the lines asked for stay open' if self.paid > 0 else ''))
+        if self.closed > 0:
+            lines.append(f'CLOSES IN {self.closed} lines of {some(sorted(self.room_for))}, still open: no way for them was found with these nets laid. Lay them first, or all together')
+        return lines
+
+    def of_lengths(self):
+        """Lines about the nets of one length and the pairs"""
+        lines = []
+        if self.groups:
+            length = {n.net.name: n.total.value_nm / MM for n in net_lengths(self.api, sorted(self.of_groups))}
+        for what, group, mm in self.groups:
+            self.off[what] |= dict.fromkeys(group & self.kept - set(self.off[what]), '')
+            there = [length[n] for n in group if n not in self.off[what]]
+            lines.append(f'{what}: {len(there)} of {len(group)} nets of one length within {mm:g} mm' + (f', {min(there):.2f} to {max(there):.2f} mm' if there else '') + (f' (tries: {", ".join(self.tries[what])})' if self.off[what] else ''))
+            lines += [f'  NOT MATCHED: {short(n)}, {length[n]:.2f} mm: {"as it was, no better way" if n in self.kept else why}' for n, why in self.off[what].items()]
+        if self.pairs:
+            apart_ = [p for p in self.pairs if self.still[p[0]] or self.still[p[1]] or p[0] in self.kept]
+            length = {n.net.name: n.total.value_nm / MM for n in net_lengths(self.api, sorted(self.of_pairs))}
+            lines.append(f'{len(self.pairs) - len(apart_)} of {len(self.pairs)} differential pairs laid, the most skew first: ' + some([f'{p[0]} {length[p[0]]:.1f} mm, skew {length[p[0]] - length[p[1]]:+.2f}' for p in sorted(self.pairs, key=lambda p: -abs(length[p[0]] - length[p[1]])) if p not in apart_], 8))
+            if apart_:
+                lines.append(f'NO WAY FOUND for the pairs {some([p[0] for p in apart_])}, though what was in their way was laid elsewhere where it could be. ' +
+                             ('Move a part, or let other nets be laid anew with them' if self.a.again else
+                              'If older tracks are named below, it may help to lay these nets anew together with the pair (--again); else move a part'))
+                # Side by side it can't even leave its pads then
+                classes_, tight = self.api.get_netclass_for_nets([self.nets[n] for p in apart_ for n in p]), []
+                for one, other in apart_:
+                    if (of := classes_.get(one)) and (needs := ((of.diff_pair_track_width or 0) + (of.diff_pair_gap or 0)) / MM):
+                        at, pitch = min(((str(p), math.dist(p.at, q.at)) for p in self.pads for q in p.part.pads if p.net == one and q.net == other), key=lambda x: x[1], default=('', math.inf))
+                        if pitch < needs - 0.005:
+                            tight.append(f'{short(one)} at {at}: {pitch:.2f} mm from pad to pad, {needs:.2f} from track to track')
+                if tight:
+                    lines.append(f'WIDER than the pitch of the pads it starts from: {some(tight)}. A rule area at the part with a smaller gap or width, or other sizes for the pair, would let it out')
+            if apart_:
+                lines += ['what was tried with the pairs, step by step:', *(f'  {s.strip()}' for s in self.steps[-FEW:])]
+        return lines
+
+    def of_copper(self):
+        """Lines about what goes, what had to stay, and what lies where"""
+        lines = []
+        if self.removed:
+            mm, old_vias = sum(x.length() for x in self.removed if not isinstance(x, Via)) / MM, sum(isinstance(x, Via) for x in self.removed)
+            lines.append(f'takes up {len(self.removed) - old_vias} tracks, {mm:.0f} mm, and {old_vias} vias that are there, of {some(sorted({x.net.name for x in self.removed}))}')
+        if moved := sorted({x.net.name for x in self.removed} & self.give):
+            lines.append(f'moved to make room: {some(moved)}')
+        for why, cure in STAYS.items():
+            if those := {n: at for n, (reason_, at) in sorted(self.held.items()) if reason_ == why}:
+                lines.append(f'could not be moved, {why.format(step=self.step)}: {some([n + (f" ({at[0]:.4g},{at[1]:.4g})" if at else "") for n, at in those.items()], 8)}. {cure}')
+        by_layer = collections.Counter()
+        for t in self.tracks:
+            by_layer[layer_name(t.layer).removesuffix('.Cu')] += t.length() / MM
+        if self.tracks:
+            lines.append('by layer: ' + ', '.join(f'{x}.Cu {by_layer[x]:.0f} mm' for x in self.costs if by_layer[x]))
+        asked_, thin = dict(self.widths), collections.defaultdict(list)
+        for t in self.tracks:
+            if t.width / MM < asked_.get(t.net.name, 0) - 0.0005:
+                thin[t.net.name].append(t)
+        if thin:
+            lines.append('NARROWER than --width, near pads that such a track does not reach: ' + some(
+                [f'{n} {"/".join(f"{w:g}" for w in sorted({t.width / MM for t in ts}))} mm for {sum(t.length() for t in ts) / MM:.1f} of {sum(t.length() for t in self.tracks if t.net.name == n) / MM:.1f} mm'
+                 for n, ts in sorted(thin.items())], 8))
+        if self.of_power:
+            lines.append(f'no tracks on {", ".join(f"{x}.Cu ({why})" for x, why in self.of_power.items())}: ' + (f'LEFT ALONE, THOUGH {self.lines_left} LINE{"S STAY" if self.lines_left > 1 else " STAYS"} OPEN. ' if self.lines_left else '') +
+                         f'--cost {next(reversed(self.of_power))}.Cu=3 opens one to tracks, which cut it; --planes none opens all')
+        if self.dear:
+            lines.append('tracks avoid ' + ', '.join(f'{x}.Cu ({why})' for x, why in self.dear.items()) + f': {sum(by_layer[x] for x in self.dear):.0f} mm went there all the same')
+        lines += advice.cuts(self.supplies | self.whole_planes, self.tracks, self.costly, SPARED) + current.too_thin(self.loaded, self.tracks, self.poured)
+        if self.loaded and self.new:
+            self.api.save_as(f'{self.d}/after.kicad_pcb')
+            lines.append(f'whether what carries current still holds: kp power -p {shlex.quote(self.a.power.removesuffix(".power.toml"))}.kicad_pro --board {self.d}/after.kicad_pcb')
+        forbidden = collections.defaultdict(list)
+        for what in 'tracks', 'vias':
+            for n in sorted(self.names):
+                if on := [layer_name(x) for x in self.layers if getattr(self.rules.size(self.rules.group[n], x), f'no_{what}')]:
+                    forbidden[f'no {what}' + (f' on {", ".join(on)}' if what == 'tracks' else '')].append(n)
+        lines += [f'a rule allows {what} in: {some(nets, 8)}' for what, nets in forbidden.items()]
+        if self.rules.unheeded:
+            lines.append(f'rules that the router does not go by, only the rule check does: {some(sorted(set(self.rules.unheeded)))}')
+        return lines
 
 
 def wrong_in(markers):
@@ -1424,7 +1384,7 @@ def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone, detou
     end = lambda e: label.get(e.item.value) or '{:.2f},{:.2f}'.format(*at(e.position))
     text = f'{edge.net.name} from {end(edge.start)} to {end(edge.end)}: '
     if detour:
-        return text + f'left open, as the way found is a detour: {detour}. Make room, or lay it so all the same with --far'
+        return text + f'left open, as the way found is a detour: {detour}. Make room'
     if not stuck and late:
         return text + 'not looked for to the end'
     if not stuck:
@@ -1445,69 +1405,6 @@ def reason(edge, stuck, late, rivals, label, pads, items, new, back, zone, detou
             near.append((far, f'{"new " * (i in new)}{"via" if isinstance(x, Via) else "track"} [{short(x.net.name)}]' + ('' if isinstance(x, Via) else f' {layer_name(x.layer)}')))
     around = list(dict.fromkeys(what for far, what in sorted(near) if far < 1.5))[:4]
     return text + '; stuck at {:.2f},{:.2f}'.format(*place) + (f' near {", ".join(around)}' if around else '')
-
-
-def laminates(board):
-    """{(copper layer, the next one below): mm between them}"""
-    out, above, mm = {}, None, 0
-    for x in (x for x in board.get_stackup().layers if x.proto.enabled):
-        if bt.BoardLayer.Name(x.layer).endswith('_Cu'):
-            if above is not None:
-                out[above, x.layer] = mm
-            above, mm = x.layer, 0
-        else:
-            mm += x.thickness / MM
-    return out
-
-
-def upon(new, items, between, quiet):
-    """[(mm, net, layer, net, layer, mm between)]: how far new tracks run along tracks of other nets on the next copper layer, at most their width beside
-    them. between: `laminates`; quiet: nets that don't matter, as supplies"""
-    ends = lambda t: ((t.start.x / MM, t.start.y / MM), (t.end.x / MM, t.end.y / MM))
-    pieces = lambda a, b, long: ((tuple(p + (q - p) * k / n for p, q in zip(a, b)), tuple(p + (q - p) * (k + 1) / n for p, q in zip(a, b))) for n in (max(1, math.ceil(math.dist(a, b) / long)),) for k in range(n))
-    next_to, cells, out = collections.defaultdict(dict), collections.defaultdict(list), collections.Counter()
-    for (one, other), mm in between.items():
-        next_to[one][other] = next_to[other][one] = mm
-    for t in items:
-        if not isinstance(t, Via) and t.layer in next_to and t.net.name not in quiet:
-            for p, q in pieces(*ends(t), 1):
-                cells[t.layer, int(p[0]), int(p[1])].append((t.net.name, t.width / MM, p, q))
-    for t in new:
-        if t.net.name in quiet:
-            continue
-        for p, q in pieces(*ends(t), 0.25) if t.layer in next_to else ():
-            long, (x, y) = math.dist(p, q), ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
-            for layer in next_to[t.layer]:
-                met = {n for i in (-2, -1, 0, 1, 2) for j in (-2, -1, 0, 1, 2) for n, w, a, b in cells[layer, int(x) + i, int(y) + j]
-                       if n != t.net.name and long and abs((q[0] - p[0]) * (b[0] - a[0]) + (q[1] - p[1]) * (b[1] - a[1])) > 0.9 * long * math.dist(a, b) > 0
-                       and distance((x, y), a, b) < w + t.width / MM}
-                for n in met:
-                    out[(t.net.name, t.layer), (n, layer)] += long
-    # Two new ones have met from both sides
-    return sorted(((mm, *a, *b, next_to[a[1]][b[1]]) for (a, b), mm in out.items() if (mm, a) >= (out.get((b, a), 0), b)), reverse=True)
-
-
-def beside(new, items, one, other, gap):
-    """[(mm, net, net)]: how far new tracks run nearer than gap to tracks of the other side of a pair of net sets, on the same layer"""
-    ends = lambda t: ((t.start.x / MM, t.start.y / MM), (t.end.x / MM, t.end.y / MM))
-    out, cells = collections.Counter(), collections.defaultdict(list)
-    for t in items:
-        if not isinstance(t, Via) and t.net.name in one | other:
-            a, b = ends(t)
-            for k in range(n := max(1, int(math.dist(a, b)))):
-                p, q = [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in (k, k + 1)]
-                cells[t.layer, int(p[0]), int(p[1])].append((t.net.name, t.width / MM, p, q))
-    reach = range(-2 - math.ceil(gap), 3 + math.ceil(gap))
-    for t in new:
-        for mine, theirs in ((one, other), (other, one)):
-            if t.net.name in mine:
-                a, b = ends(t)
-                for k in range(n := max(1, round(math.dist(a, b) / 0.2))):
-                    p = (a[0] + (b[0] - a[0]) * (k + 0.5) / n, a[1] + (b[1] - a[1]) * (k + 0.5) / n)
-                    for who in {m for x in reach for y in reach for m, w, c, e in cells[t.layer, int(p[0]) + x, int(p[1]) + y]
-                                if m in theirs and m != t.net.name and distance(p, c, e) < (w + t.width / MM) / 2 + gap - 0.001}:
-                        out[tuple(sorted((t.net.name, who)))] += math.dist(a, b) / n
-    return sorted(((v, *k) for k, v in out.items() if v > 0.05), reverse=True)
 
 
 # ---- the picture: the board as it was in pale colours, the new copper over it in full ones, on layers that the board does not use

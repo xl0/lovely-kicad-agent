@@ -3,12 +3,14 @@
 
     skills/kicad/.venv/bin/python agent-loop/history_test.py BUILD [--minutes 10] [--every 5] [--kills 6] [--no-close] [--heap]
 
-Tells KiCad's CPU time and memory and the size of the history, minute by minute. Then KiCad is killed in the middle of packing, several times.
-At the end the project is closed with a history over its limit, by the cross.
+Tells KiCad's CPU time and memory and the size of the history, minute by minute. Then KiCad is killed in the middle of packing, several times:
+200 MB of loose objects, which set it off, are put in while it is down. At the end they are packed, and the project is closed by the cross, which is
+quick: a history is never trimmed.
 No state may ever be missing: each one that was there stays, in one line, and `git fsck` finds nothing. Fails, too, if KiCad packs for more
 than a quarter of the time.
 """
 import argparse
+import contextlib
 import glob
 import json
 import os
@@ -136,6 +138,34 @@ class Scene:
     def size(self):
         return sum(os.path.getsize(f) for f in glob.glob(f'{self.git}/objects/**/*', recursive=True) if os.path.isfile(f)) / 1e6
 
+    def loose(self):
+        total = 0
+        for f in glob.glob(f'{self.git}/objects/??/*'):
+            with contextlib.suppress(FileNotFoundError):  # KiCad may be taking them away
+                total += os.path.getsize(f)
+        return total / 1e6
+
+    def grow(self):
+        """States by the hundred, loose as KiCad has them, until there is more than it leaves so; KiCad is down meanwhile"""
+        git = lambda *more: subprocess.run(['git', f'--git-dir={self.git}', *more], capture_output=True, text=True, check=True).stdout
+        path, branch = self.bed.project.replace('.kicad_pro', '.kicad_pcb'), git('symbolic-ref', 'HEAD').strip()
+        with open(path, 'rb') as f:
+            content = f.read()
+        while self.loose() < 215:
+            tip = git('rev-parse', 'HEAD').strip()
+            fed = subprocess.Popen(['git', f'--git-dir={self.git}', '-c', 'fastimport.unpackLimit=100000', 'fast-import', '--quiet', '--force'], stdin=subprocess.PIPE)
+            for k in range(40):
+                content = content[:-3] + b'\n' + content[-3:]
+                fed.stdin.write(f'commit {branch}\ncommitter KiCad <noreply@kicad.org> {int(time.time())} +0000\ndata 8\nAutosave\n'.encode() + (f'from {tip}\n'.encode() if not k else b'') +
+                                f'M 100644 inline {os.path.basename(path)}\ndata {len(content)}\n'.encode() + content + b'\n')
+            fed.stdin.close()
+            assert not fed.wait()
+        # As if each had been saved, or KiCad asks whether the unsaved work is wanted
+        with open(path, 'wb') as f:
+            f.write(content)
+        for tag in git('tag', '-l', 'Last_Save_*').split():
+            git('tag', '-f', tag, 'HEAD')
+
     def whole(self, before):
         """That all states of before are there, in their order, and can be read"""
         for _ in range(3):  # a commit that is being written looks like a missing one
@@ -147,7 +177,7 @@ class Scene:
         return now[len(now) - len(before):] == before and not r.returncode and 'missing' not in r.stdout + r.stderr, f'{len(before)} before, {len(now)} now; fsck {r.returncode} {(r.stdout + r.stderr)[-300:]}'
 
 
-s = Scene(f'{source}/video.kicad_pro')
+s = Scene(f'{source}/video.kicad_pro', limit=2_000_000)  # it goes by no limit: see that
 try:
     begun, (cpu, _), n, packed, minute = time.time(), s.used(), 0, 0, 0
     first = cpu
@@ -170,80 +200,40 @@ try:
     known = s.commits()
     ok('all states are there', len(known) >= n * 0.8, f'{len(known)} of {n}')
     ok('  and whole', *s.whole(known))
-    for k in range(a.kills):
-        end = time.time() + 400
-        while not s.packing() and time.time() < end:  # looks every few ms, as it is soon over
-            s.edit(n)
-            n += 1
-            turn = time.time()
-            while not s.packing() and time.time() - turn < 1.5:
-                time.sleep(0.005)
-        time.sleep(dice.choice((0, 0, 0.1, 0.3, 0.6, 1, 3)))
-        before, was = s.commits(), s.packing()
+    def kill():
         os.kill(s.pid, signal.SIGKILL)
         time.sleep(1)
-        ok(f'killed {"in the middle of packing" if was else "just after packing"}: nothing is missing', *s.whole(before))
+
+    def packs():
+        """With an edit, which sets it off"""
+        s.grow()
         s.again()
-        s.edit(n)
-        n += 1
-        time.sleep(6)
-        ok('  nor when it goes on', *s.whole(before))
+        s.edit(k)
+        end = time.time() + 60
+        while not s.packing() and time.time() < end:  # looks every few ms, as it is soon over
+            time.sleep(0.005)
+        return s.packing()
+
+    kill()
+    for k in range(a.kills):
+        ok('200 MB of loose objects are packed', packs())
+        time.sleep(dice.choice((0, 0.1, 0.5, 1, 3, 6, 10)))
+        before, was = s.commits(), s.packing()
+        kill()
+        ok(f'  killed {"in the middle of that" if was else "just after that"}: nothing is missing', *s.whole(before))
     if not a.no_close:
-        s.bed.down()
-        s = Scene(f'{source}/video.kicad_pro', limit=12_000_000)
-        while s.size() < 16 or len(s.commits()) < 8:
-            s.edit(n)
-            n += 1
-            time.sleep(4)
-        time.sleep(5)
+        k = a.kills
+        packs()
+        s.bed.wait(lambda: s.loose() < 50, 'the loose objects to go', 120)
         before, size, begun = s.commits(), s.size(), time.time()
         for title in 'PCB Editor', 'KiCad 11':
             s.bed._ask(s.bed._find(title), '_NET_CLOSE_WINDOW')
             time.sleep(1.5)
         while s.runs(s.pid) and time.time() - begun < 300:
             time.sleep(0.2)
-        ok(f'closed with a history of {size:.0f} MB, over its limit of 12: ended after {time.time() - begun:.0f} s, {s.size():.0f} MB', not s.runs(s.pid))
-        ok('  all states are there', *s.whole(before))
-        # With many states above a small limit all is packed anew, which takes long, and then trimmed, unless they press Cancel
-        s.bed.down()
-        s = Scene(f'{source}/video.kicad_pro', limit=2_000_000)
-        s.edit(0)
-        time.sleep(6)
-        os.kill(s.pid, signal.SIGKILL)
-        time.sleep(1)
-        with open(s.bed.project.replace('.kicad_pro', '.kicad_pcb'), 'rb') as f:
-            content = f.read()
-        fed = subprocess.Popen(['git', f'--git-dir={s.git}', 'fast-import', '--quiet', '--force'], stdin=subprocess.PIPE)
-        branch = subprocess.run(['git', f'--git-dir={s.git}', 'symbolic-ref', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
-        tip = subprocess.run(['git', f'--git-dir={s.git}', 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
-        for k in range(120):
-            content = content[:-3] + b'\n' + content[-3:]
-            fed.stdin.write(f'commit {branch}\ncommitter KiCad <noreply@kicad.org> {int(time.time())} +0000\ndata 8\nAutosave\n'.encode() + (f'from {tip}\n'.encode() if not k else b'') +
-                            f'M 100644 inline video.kicad_pcb\ndata {len(content)}\n'.encode() + content + b'\n')
-        fed.stdin.close()
-        ok('120 states more put in', not fed.wait() and len(s.commits()) > 120, len(s.commits()))
-        # As if each had been saved, or KiCad asks whether the unsaved work is wanted
-        with open(s.bed.project.replace('.kicad_pro', '.kicad_pcb'), 'wb') as f:
-            f.write(content)
-        for tag in subprocess.run(['git', f'--git-dir={s.git}', 'tag', '-l', 'Last_Save_*'], capture_output=True, text=True, check=True).stdout.split():
-            subprocess.run(['git', f'--git-dir={s.git}', 'tag', '-f', tag, 'HEAD'], check=True, capture_output=True)
-        s.again()
-        s.edit(1)
-        time.sleep(8)
-        before, begun = s.commits(), time.time()
-        for title in 'PCB Editor', 'KiCad 11':
-            s.bed._ask(s.bed._find(title), '_NET_CLOSE_WINDOW')
-            time.sleep(1.5)
-        s.bed.wait(lambda: any('Local History' in w[0] for w in s.bed.windows()), 'the window of the packing', 60)
-        time.sleep(2)
-        s.bed.shot(f'{tempfile.gettempdir()}/history-window.png')
-        asked = time.time()
-        while s.runs(s.pid) and time.time() - asked < 300:
-            if any('Local History' in w[0] for w in s.bed.windows()):
-                s.bed.key('Escape', 'Local History')
-            time.sleep(1)
-        ok(f'Cancel pressed {asked - begun:.0f} s after the closing: ended {time.time() - asked:.0f} s later', not s.runs(s.pid))
-        ok('  all states are there, none trimmed', *s.whole(before))
+        took = time.time() - begun
+        ok(f'closed with a history of {size:.0f} MB in {len(glob.glob(s.git + "/objects/pack/*.pack"))} packs, over its limit: {took:.0f} s', not s.runs(s.pid) and took < 15)
+        ok(f'  all {len(before)} states are there', *s.whole(before))
 finally:
     s.bed.down()
     shutil.rmtree(scratch, ignore_errors=True)

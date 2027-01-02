@@ -466,7 +466,7 @@ def net_classes_left(project, before, after):
             keep = ('The pattern' + 's' * (len(wider) > 1) + f' {", ".join(map(repr, wider))} would keep them') if one else 'Patterns for the new names would keep them'
         lines.append(f'net class lost: {olds}{f" ({len(nets)} nets) are" if more else " is"} {news} now and {"have" if more else "has"} left ' +
                      ', '.join(f'{c} (the pattern {pattern!r} does not hold for the new name{"s" * bool(more)})' for c, pattern in lost) +
-                     f', {"they have" if more else "it has"} {", ".join(has) or "Default"}. {keep} (references/board.md, "Net classes")')
+                     f', {"they have" if more else "it has"} {", ".join(has) or "Default"}. {keep} (references/rules.md)')
     return lines
 
 
