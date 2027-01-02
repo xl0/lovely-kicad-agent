@@ -292,6 +292,11 @@ class Commands(unittest.TestCase):
         self.assertIn('$3.51 for one board, $17.55 for 5', out)    # C999 at its page's price of 2 for 1 and for 5
         self.assertIn('from the part page: C999', out)
         self.assertIn('Not in the sum, 1 part ', out)
+        asked.clear()
+        few = '\n'.join(check.check(data.Parts(), d, 5, ask=ask, most=1)[0])
+        self.assertEqual(asked, [999])
+        self.assertIn('NOT ASKED', few)
+        self.assertNotIn('NOT ASKED', out)
         # one with enough by the snapshot, none today; and the number to buy goes before another choice, whatever its digits
         asked.clear()
         none = lambda numbers: asked.extend(numbers) or [(n, {'stock': 0, 'kind': 'extended', 'mfr': 'X', 'package': 'X', 'described': '', 'price': ''}, None) for n in numbers[:1]]

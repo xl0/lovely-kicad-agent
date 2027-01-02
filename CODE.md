@@ -260,7 +260,8 @@
     beside the grid at a pad for the grid's next lines. Nets that the router then leaves alone (`boardio.grid_steps`) are put back as they were, to the nm, unless
     something new has come too near to them: mended once more from the grid they would end some um elsewhere. A price on these gaps for the router (`dear` lines of net 0, 4 mm a mm) was
     tried on five boards: as many tracks in gaps as without, so there is none.
-    `teardrops.py` (`kc teardrops`): `plan` likewise. They are settings of vias and pads (`Spot`), and KiCad's teardrops, zones, are found back by their ids: that of the track XOR that of the
+    `teardrops.py` (`kc teardrops`): `plan` likewise. A rule area named `no teardrops` keeps them out (`kept_out`), by its name alone: KiCad has no such setting.
+    They are settings of vias and pads (`Spot`), and KiCad's teardrops, zones, are found back by their ids: that of the track XOR that of the
     pad, and 2 more for the second of a track across a pad. What the rule check finds goes back: the teardrop's own pad, else the nearest ones, twice as many in each round. The plan holds
     only the settings: `--apply` (`settled`) puts them on the pads as they are then. A pad is sent alone, in board coordinates; one of a part that isn't at a right angle with the whole part,
     as KiCad would round its place in the part's frame to another nm. In a window neither way is the slower: 5 s for 4200, most of it KiCad's own work on the teardrops, and the fill.
@@ -385,7 +386,7 @@
   - Where the names don't settle a leadless package, `package.by_pads` compares pin count and size (pads, Fab outline;
     LGA by outline only, BGA by balls), `package.header` pin headers by rows, pins, pitch: probable at most.
   - The snapshot's stock is two to three months old, and it lacks parts that are on sale. `live.py` asks jlcpcb.com's part
-    page for a few picked numbers only (`check --live`: ten, those not in the snapshot or short, then the lowest in stock, and
+    page for a few picked numbers only (`check --live-all`: all, before an order; `check --live`: ten, those not in the snapshot or short, then the lowest in stock, and
     it names the rest: a part with 4032 in the snapshot had 0 44 days later); `canPresaleNumber` there is taken as the stock. lcsc.com refuses programs but for its data
     sheet pages.
   - `KICAD_PARTS_DB`, `KICAD_PARTS_CACHE`, `KICAD_KC`. Test without KiCad or the real data: `agent-loop/test_parts.py`.

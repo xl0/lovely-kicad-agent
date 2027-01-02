@@ -1,7 +1,9 @@
 """`--live`: today's stock of a few picked parts, from JLCPCB's public part page. One at a time, with a pause, under a name of
 its own and nothing about the person. A refusal is told, and nothing is tried against it."""
 import json
+import math
 import re
+import sys
 import time
 import urllib.request
 
@@ -34,10 +36,12 @@ def read(page, lcsc):
             'price': ','.join(f'{low}-{high}:{one}' for low, (high, one) in sorted(steps.items()))}
 
 
-def ask(numbers):
-    """(number, what `read` gives or None, what went wrong or None) for each of the first MOST, one at a time with a pause.
+def ask(numbers, most=MOST):
+    """(number, what `read` gives or None, what went wrong or None) for each of the first `most` (None: all), one at a time with a pause.
     After a request that is not answered there are no more."""
-    for i, lcsc in enumerate(numbers[:MOST]):
+    if (n := len(numbers[:most])) > MOST:
+        print(f'(asking jlcpcb.com about {n} numbers, one every {PAUSE} s: {math.ceil(n * (PAUSE + 1) / 60)} min or so)', file=sys.stderr, flush=True)
+    for i, lcsc in enumerate(numbers[:most]):
         if i:
             time.sleep(PAUSE)
         try:

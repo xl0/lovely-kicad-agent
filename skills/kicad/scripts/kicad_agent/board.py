@@ -1617,7 +1617,7 @@ class BoardEdit(Edit):
         `solid=True`: it joins its pads with all of their edge, not by thermal spokes: for pins that carry amperes, which are then harder to solder by hand.
         `thermal=(gap, width)` of these spokes, mm; KiCad's own to begin with.
         Filled with the rest of the block's edits. `keepout='copper tracks vias'` (also `pads`, `footprints`) makes it a keep-out area instead:
-        it has no net (`None`) and no fill. `points='outline'`: the board's outline (a new one of this block, if it has one), drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
+        it has no net (`None`) and no fill; `'teardrops'` alone: an area that only `kc teardrops` goes by, which knows it by its name. `points='outline'`: the board's outline (a new one of this block, if it has one), drawn in by `inset` mm (0.5), a rectangle or a closed loop of lines."""
         layers = [layers] if isinstance(layers, str) else layers
         zone, line = Zone(), PolyLine()
         corners = self.document.outline_polygon(inset, self._edges()) if points == 'outline' else [self._point(p) for p in points]
@@ -1630,8 +1630,11 @@ class BoardEdit(Edit):
             if net is not None:
                 raise Problem('a keep-out has no net: e.zone(None, layers, points, keepout=...)')
             kinds = keepout.split()
-            if bad := [k for k in kinds if k not in ('copper', 'tracks', 'vias', 'pads', 'footprints')]:
-                raise Problem(f'keepout {" ".join(bad)}: say copper, tracks, vias, pads or footprints')
+            if bad := [k for k in kinds if k not in ('copper', 'tracks', 'vias', 'pads', 'footprints', 'teardrops')]:
+                raise Problem(f'keepout {" ".join(bad)}: say copper, tracks, vias, pads, footprints or teardrops')
+            if 'teardrops' in kinds:
+                kinds.remove('teardrops')
+                name = f'{name}, no teardrops' if name else 'no teardrops'
             zone.proto.type = ZT_RULE_AREA
             zone.proto.ClearField('copper_settings')
             for k in kinds:

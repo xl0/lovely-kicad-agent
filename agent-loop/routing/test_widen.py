@@ -331,6 +331,20 @@ def teardrops():
     check('  all: no teardrop is left', not any(n or on for n, on, _ in now.values()), now)
     anew()
     check('  on one without it does not', ' 2 vias' in (out := b.kc('route', *under)[1]) and 'teardrops' not in out, out)
+    area = '''
+with pcb.edit('area') as e:
+    e.zone(None, [sys.argv[3]], [(x, y) for x, y in zip(*[iter(map(float, sys.argv[1].split(',')))] * 2)], keepout='teardrops', name=sys.argv[2] or None)'''
+    b.py(area, '6,6,10,6,10,10,6,10', '', 'F.Cu')
+    b.py(area, '7,17,9,17,9,19,7,19', 'here', 'B.Cu')
+    out, now, _ = planned()
+    check('a rule area named `no teardrops` keeps them out, on its layers', has('A')[:2] == [0, False] and has('A', 1)[:2] == [1, True] and not now['via 8.00,18.00'][1] and
+          '`no teardrops`: 1 vias, 1 SMD pads' in out and 'come off' not in out, f'{now}\n{out}')
+    b.py(area, '19,7,21,7,21,9,19,9', '', 'B.Cu')
+    check('  not on another layer', '`no teardrops`: 1 vias, 1 SMD pads\n' in (out := b.kc('teardrops')[1]), out)
+    b.py(area, '20.4,7,21,7,21,9,20.4,9', 'No Teardrops!', 'F.Cu')
+    out, now, _ = planned()
+    check('  one drawn later takes them off what it touches', has('A', 1)[:2] == [0, False] and '1 of them had the setting, which comes off' in out and 'come off 1 SMD pads' in out, f'{now}\n{out}')
+    anew()
     _, now, _ = planned('U1', 'ANT1', '8,12.9', '--leave', '20,44')
     check('parts, nets and places can be named, also what is left out by itself', [k for k, (_, on, _) in now.items() if on] == [f'{ref["ANT1"]}0.1', *(f'U1.{k}' for k in range(9))] or {k for k, (_, on, _) in now.items() if on} == {f'{ref["ANT1"]}0.1', *(f'U1.{k}' for k in range(9))}, now)
     anew()

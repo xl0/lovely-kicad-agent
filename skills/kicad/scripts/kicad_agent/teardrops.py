@@ -5,6 +5,7 @@ but looks neither at keep-outs nor at what it takes from a fill: what its rule c
 import collections
 import fnmatch
 import math
+import re
 import time
 import uuid
 
@@ -26,6 +27,7 @@ from .widen import ANTENNA, apart, cells
 
 KINDS = {'vias': 'vias', 'holes': 'pads with a hole', 'smd': 'SMD pads'}
 BALLS = 9  # round SMD pads that make a part one with solder balls
+NO_DROPS = re.compile(r'\bno[ _-]*(teardrops?|td)\b', re.I)  # the name of a rule area that keeps them out
 CHECKS = 8  # rounds of rule checks at most
 FAR = 5.0  # mm: what is wrong so far from a new teardrop is not because of it
 # Why there is none, the later the nearer it came to one
@@ -94,6 +96,13 @@ def meant(patterns, spots):
                 found = {k for k, s in spots.items() if s.net in of}
         out |= found
     return out
+
+
+def kept_out(api, spots):
+    """The spots that touch a rule area named `no teardrops`, on a layer of it"""
+    areas = [(set(z.proto.layers), flat(q.outline)) for z in api.get_zones() if z.is_rule_area() and NO_DROPS.search(z.name) for q in z.proto.outline.polygons]
+    return {k for k, s in spots.items() if any(layers.intersection(s.item.padstack.layers) and
+                                               (inside(line, s.at) or min(distance(s.at, *side) for side in sides(line)) < s.size / 2) for layers, line in areas)}
 
 
 def settings_of(api, a):
@@ -189,7 +198,12 @@ def drops(c, a, d):
         asked &= meant([a.area], spots)
     asked -= meant(a.leave, spots)
     asked = {k for k in asked if spots[k].kind in (a.only or KINDS)}
-    told = []
+    told, barred = [], set() if a.off else asked & kept_out(api, spots)
+    asked -= barred
+    taken = [spots[k] for k in barred if spots[k].was.mode == bt.PTM_ENABLED]
+    if barred:
+        told.append(f'left out, in a rule area named `no teardrops`: {by_kind([spots[k] for k in barred])}' +
+                    f'; {len(taken)} of them had the setting, which comes off' * bool(taken))
     if not a.off:
         # What is better without, but for what is named itself
         named = lambda *names: any(fnmatch.fnmatchcase(n, p) for n in names for p in a.which)
@@ -205,14 +219,14 @@ def drops(c, a, d):
             told.append(f'left out, an antenna\'s by the name: {some(sorted({short(spots[k].net) for k in antennas}), 8)}. Name such a net to have them there')
         asked -= balls | antennas
     sizes = settings_of(api, a)
-    for k in asked:
+    for k in asked | {number(s.item) for s in taken}:
         s = spots[k]
-        if a.off:
+        if a.off or k in barred:
             s.now = bt.PadTeardropSettings.FromString(s.was.SerializeToString())
             s.now.mode = bt.PTM_DISABLED
         elif s.was.mode != bt.PTM_ENABLED or a.size or a.curved:
             s.now = sizes[is_round(s)]
-    todo = {k for k in asked if spots[k].now != spots[k].was}
+    todo = {k for k in asked | barred if spots[k].now != spots[k].was}
     if not todo:
         return [f'nothing to do: {"none of these has the setting" if a.off else "all of these have the setting already, with sizes of their own"}. {there}', *told], None
 
@@ -266,7 +280,7 @@ def drops(c, a, d):
     now = [s for s in spots.values() if s.drops]
     changed = [spots[i] for i in sorted(todo)]
     new = [s for s in changed if s.drops]
-    summary = [f'teardrops come off {by_kind(changed)}; {len(now)} vias and pads still have some' if a.off else
+    summary = [f'teardrops come off {by_kind(changed)}; {len(now)} vias and pads still have some' if a.off or not new and taken else
                f'{sum(len(s.drops) for s in new)} teardrops at {by_kind(new)}, one for each track that leaves', there]
     if went_back:
         why = collections.defaultdict(list)
@@ -274,7 +288,7 @@ def drops(c, a, d):
             why[x].append(str(spots[i]))
         summary.append(f'{len(went_back)} left as they were, for what the rule check found with them: ' + '; '.join(f'{x}: {some(sorted(v), 12)}' for x, v in why.items()))
     summary += told
-    if not a.off and (none := {i: spots[i] for i in todo if not spots[i].drops}):
+    if not a.off and (none := {i: spots[i] for i in todo - barred if not spots[i].drops}):
         why = collections.defaultdict(list)
         for i, n in reasons(board, none).items():
             why[n].append(spots[i].name)
@@ -314,7 +328,8 @@ def shown(c, plan, out):
     """The `picture` of a plan that is on the board of which `c` has a copy"""
     spots = spots_of(c.pcb)
     found_on(c.pcb.api, spots)
-    return picture(c, [s for s in spots.values() if s.item.id.value in plan['teardrops'] and (s.drops or plan['verb'].endswith('off'))], [], out)
+    of = [s for s in spots.values() if s.item.id.value in plan['teardrops']]
+    return picture(c, [s for s in of if s.drops] or of, [], out)
 
 
 def picture(c, new, back, out):

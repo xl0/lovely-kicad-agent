@@ -44,7 +44,8 @@ command gets a newer one: ask again. A copy the person already has: `KICAD_PARTS
   Say so (also "by the pads", headers, BGAs: counts and pitch). Compare pads with the data sheet where it matters.
 - **Stock is old**, often two to three months, and may be far off either way: say each figure's age. `--live` asks jlcpcb.com,
   one part every 3 s, 10 at most: those `find` and `show` list; in `check` the numbers not in the snapshot, the short ones, then the lowest in stock.
-  It names those **not asked**: parts with thousands in the snapshot had none two months later. Before an order ask for them too, chips first: `kb show C.. --live`.
+  It names those **not asked**: parts with thousands in the snapshot had none two months later. Before an order, and only then or if the person asks:
+  `kb check --boards N --live-all`, all numbers, about 4 minutes for 60. It stops at the first request that is not answered, and says what was not asked.
 - "Not in the snapshot" is no verdict. `--live` says stock and what it is: read that text, it is not compared with the design.
 - On the web (data sheets too) go under an honest name, never as a browser; a refusal is an answer: tell the person.
 

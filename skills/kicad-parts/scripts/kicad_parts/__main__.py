@@ -1,5 +1,6 @@
 """kb: parts that can be bought and assembled by JLCPCB, for an agent."""
 import argparse
+import functools
 import importlib.util
 import json
 import os
@@ -35,6 +36,7 @@ c.add_argument('-p', dest='p', help=argparse.SUPPRESS)
 c.add_argument('--boards', type=int, default=1)
 c.add_argument('--volts', action='extend', nargs='+', default=[], metavar='NET=V', help="nets' volts where their names don't say them: several, or repeated")
 c.add_argument('--live', action='store_true', help=f"ask jlcpcb.com about the {live.MOST} numbers most in doubt: not in the snapshot, short, then the lowest in stock")
+c.add_argument('--live-all', action='store_true', help=f'about all of them, one every {live.PAUSE} s: before an order')
 c.add_argument('--design', help=argparse.SUPPRESS)    # a JSON as read.py writes it, instead of KiCad
 c = commands.add_parser('cost', help="what a design's parts cost at several numbers of boards, the dearest first")
 c.add_argument('project', nargs='?', help="as kc's -p: any file of the project or its directory; before --boards")
@@ -172,7 +174,7 @@ def main(a):
             out = cost(parts, design, a.boards)
         else:
             try:
-                out, _ = check(parts, design, a.boards, told(a.volts), live.ask if a.live else None)
+                out, _ = check(parts, design, a.boards, told(a.volts), functools.partial(live.ask, most=None) if a.live_all else live.ask if a.live else None, None if a.live_all else live.MOST)
             except ValueError as e:
                 sys.exit(f'kb: {e}')
         print(f'Design: {design["project"]} (as open in KiCad)')

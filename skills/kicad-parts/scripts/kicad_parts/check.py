@@ -441,8 +441,8 @@ def today(line, got, need, said):
     return 'short' if short else 'look', text + footprint
 
 
-def check(parts, design, boards, told=None, ask=None):
-    """The answer's lines, and {ref: (section, reasons, C number)} for the tests."""
+def check(parts, design, boards, told=None, ask=None, most=live.MOST):
+    """The answer's lines, and {ref: (section, reasons, C number)} for the tests. most: so many numbers are asked about, None: all"""
     lines, skipped = lines_of(design, told)
     better, results, unseen = [], {}, collections.defaultdict(list)
     kinds, ages = {}, []
@@ -456,7 +456,7 @@ def check(parts, design, boards, told=None, ask=None):
     short = lambda n: n not in stock or stock[n] < needs[n]
     order = sorted(needs, key=lambda n: (n in stock, not short(n), stock.get(n, 0) / (needs[n] if short(n) else 1), n))
     answers, silent, said = {}, [], {}
-    for lcsc, got, wrong in ask(order[:live.MOST]) if ask and order else ():
+    for lcsc, got, wrong in ask(order[:most]) if ask and order else ():
         if got:
             answers[lcsc] = got
         else:
@@ -559,9 +559,9 @@ def check(parts, design, boards, told=None, ask=None):
         out.append('Asked live, without an answer: ' + '; '.join(silent))
     if ask and (left := [n for n in order if n not in answers and not any(s.startswith(f'C{n}:') for s in silent)]):
         out.append(textwrap.fill(f'Asked today: {len(answers) + len(silent)} of {len(order)} numbers, those most in doubt. NOT ASKED, so by the old figure only, and any of them may have none left today '
-                                 f'(`kb show C.. --live`, {live.MOST} at a time): {" ".join(f"C{n}" for n in left)}', 110, subsequent_indent='  '))
+                                 f'(`--live-all` asks about all): {" ".join(f"C{n}" for n in left)}', 110, subsequent_indent='  '))
     elif order and not ask:
-        out.append(f'`--live` asks the part page today about {min(len(order), live.MOST)} number{"s" * (len(order) != 1)}: ' + (f'the {doubtful} short or not in the snapshot first, then ' if doubtful else '') + 'the lowest in stock.')
+        out.append(f'`--live` asks the part page today about {min(len(order), live.MOST)} number{"s" * (len(order) != 1)}: ' + (f'the {doubtful} short or not in the snapshot first, then ' if doubtful else '') + 'the lowest in stock.' + ' `--live-all`: about all, before an order' * (len(order) > live.MOST))
     if ages:
         out.append(f'Stock is {min(ages)} to {max(ages)} days old: what was in stock then may have none today' + ('.' if ask else ', and nothing here tells it.'))
     if skipped:

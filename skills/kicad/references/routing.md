@@ -207,6 +207,9 @@ changes: they are a setting of each via and pad, and no work to redo. So they co
 - KiCad fits each to the clearance of its neighbours, but looks neither at keep-outs nor at the spokes that it takes from a pad beside it. What the rule check finds so that was not there
   before is `left as they were`, named with why; the rest is made.
 - `get none`, by why: no track; a track nearly as wide as the pad (over 90 %); the fill of its zone joins the pad already; too little room.
+- For good, and for the person to see and draw: a rule area named `no teardrops` that forbids nothing else (Place > Draw Rule Areas), or
+  `e.zone(None, ['F.Cu'], corners, keepout='teardrops')`. What touches it on a layer of it gets none, and loses those it has. KiCad itself does not know the name:
+  its own dialog (Edit > Edit Teardrops) puts them there all the same.
 - Left out unless named itself: pads for solder balls (nine round SMD pads or more on a part), as the copper within the opening of the mask takes solder from the ball; antennas by the name.
   Not left out: pairs, lines of one length and pads of fine pitch. A teardrop is no wider than its pad and half as long, some 0.02 pF at a via, which no line below some GHz notices, and
   changes no length. At the vias of a pair one line's can come out smaller than the other's for want of room: `--leave` those nets if that matters.
